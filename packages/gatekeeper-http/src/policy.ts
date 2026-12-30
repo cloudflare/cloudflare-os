@@ -108,8 +108,8 @@ export type PendingWrite<I = Input> = {
 /** What a change replaces, for the approver who opens it. Drawn from live data and never stored. */
 export type Comparison = { label: string; before: string; after: string }[];
 /**
- * What `compare` found, and whose data that is: an ID for every item it read that the rule's own
- * `subresources` do not name, or `[]`. Only who may see all of them is shown the comparison.
+ * What `compare` found, and whose data that is: an ID for every item it or `state` read that the rule's
+ * own `subresources` do not name, or `[]`. The preview also says whether what `state` read has changed. Only who may see all of them is shown the comparison.
  */
 export type Compared = { comparison: Comparison; subresources: readonly string[] };
 

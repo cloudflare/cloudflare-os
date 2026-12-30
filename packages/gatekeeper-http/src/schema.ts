@@ -12,6 +12,8 @@ export type JsonSchema = {
   enum?: unknown[];
   readOnly?: boolean;
   writeOnly?: boolean;
+  /** Marked `x-forge-sensitive`: the policy has to hide it or say why not. Only in testing data. */
+  sensitive?: boolean;
   /** A file's bytes, in a form body. */
   binary?: boolean;
   properties?: Record<string, JsonSchema>;
@@ -47,6 +49,11 @@ export const MAX_DEPTH = 32;
 
 export const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** JSON with object fields in one order, so that equal values compare equal. */
+export const canonical = (value: unknown): string => JSON.stringify(value, (_, inner: unknown) =>
+  typeof inner === "object" && inner !== null && !Array.isArray(inner)
+    ? Object.fromEntries(Object.entries(inner).toSorted(([a], [b]) => (a < b ? -1 : 1))) : inner) ?? "";
 
 /** `schema`, or the definition it names. */
 export function resolveSchema(schema: JsonSchema, definitions: Definitions): JsonSchema {
@@ -141,6 +148,8 @@ function unknownField(
     return first(Object.entries(value), ([name, inner]) => {
       const path = at ? `${at}.${name}` : name;
       const known = named.get(name) ?? others;
+      // One part may restate a field another marks read-only, to have it sent: PagerDuty names what a
+      // change is about by the `id` of a shared reference, which is read-only there.
       const settable = known.filter(field => !isReadOnly(field, definitions));
       if (settable.length > 0) return unknownField(settable, inner, path, definitions);
       return open && known.length === 0 ? undefined : path;
@@ -178,14 +187,14 @@ function mismatch(schema: JsonSchema, value: unknown, at: string, definitions: D
   const name = at || "the body";
   if (value === null && s.nullable) return undefined;
   if (s.type !== undefined && !hasType(value, s.type)) return `${name} must be of type ${s.type}`;
-  if (s.enum && !s.enum.includes(value)) return `${name} must be one of ${s.enum.join(", ")}`;
+  if (s.enum && !s.enum.some(one => canonical(one) === canonical(value))) return `${name} must be one of ${s.enum.join(", ")}`;
   if (s.not && mismatch(s.not, value, at, definitions) === undefined) {
     return `${name} has a form the API does not allow`;
   }
   const bounds = boundsProblem(s, value, name);
   if (bounds) return bounds;
   if (Array.isArray(value)) {
-    if (s.uniqueItems && new Set(value.map(item => JSON.stringify(item))).size < value.length) {
+    if (s.uniqueItems && new Set(value.map(canonical)).size < value.length) {
       return `${name} lists something twice`;
     }
     const { items } = s;

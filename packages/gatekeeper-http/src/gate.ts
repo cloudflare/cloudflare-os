@@ -16,9 +16,10 @@ import { checkBounds, checkPins, OutOfBounds, reader, refusalOf } from "./bounds
 import { bindingNames, bindSources, type Binding, type Compared, type Comparison, type Input, type Read, type ReadRule, type Source, type Subresource } from "./policy";
 import { HIDDEN, redact } from "./redact";
 import { encodeBody, fillPath, MissingValue, misnamed, parseRequest, subresourceIds, type Limits, type Parsed, type QueryRule, type Values } from "./routes";
+import { canonical } from "./schema";
 import { baseOf, follow, NotSent, saysMissing, send, type Connection, type Fetch } from "./send";
 import {
-  asPending, canonical, createWrites, parse, pendingId, PENDING_ID, providerDetail, whileAsked, type GateDeps, type QueuedWrite,
+  asPending, createWrites, parse, pendingId, PENDING_ID, providerDetail, whileAsked, type GateDeps, type QueuedWrite,
 } from "./writes";
 
 export { NotSent, type Connection, type Fetch } from "./send";
@@ -301,7 +302,11 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
       let shown: unknown;
       let ids: string[];
       if (rule.text) {
-        ids = reportedIds(rule.subresources, values, undefined);
+        // A provider that answers one route with either would get its fields past `redact` this way.
+        if (/^application\/json\b/i.test(headers.get("content-type") ?? "")) {
+          throw new NotSent(`${policy.provider} answered with JSON where text was asked for, so it was withheld`);
+        }
+        ids = reportedIds(rule.subresources, values, text);
         shown = text;
       } else {
         let data: unknown;
@@ -329,11 +334,13 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
         shown = redact(data, policy.redact ?? [], Object.keys(rule.waive ?? {}));
       }
       await checkPins(policy, binding, read);
+      // Neither says that an item another read vouched for is still where it was.
+      if (bindSources(rule.bind).some(([, source]) => typeof source !== "string")) await checkBounds(rule, parsed.compiled, policy, values, read);
       await record(ids);
       const passed = pick(headers, [...RESPONSE_HEADERS, ...(rule.headers ?? [])]);
       // These statuses allow no body, not even an empty one.
       if (rule.text) return new Response(status === 204 || status === 205 ? null : shown as string, { status, headers: { ...passed, "content-type": "text/plain" } });
-      return shown === undefined ? new Response(null, { status: 204, headers: passed })
+      return shown === undefined ? new Response(null, { status, headers: passed })
         : Response.json(shown, { status, headers: passed });
     }
 

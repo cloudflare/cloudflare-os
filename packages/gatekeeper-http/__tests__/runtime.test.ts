@@ -5,7 +5,7 @@ import { reader as readerOf } from "../src/bounds";
 import { createHttpGate, NotSent, type HttpGateOptions } from "../src/gate";
 import type { AnyPolicy } from "../src/policy";
 import { fillPath, type CompiledRoute } from "../src/routes";
-import { bodyProblem, textProblem } from "../src/schema";
+import { bodyProblem, textProblem, type JsonSchema } from "../src/schema";
 import { FakeQueue, memoryStorage } from "../src/testing";
 
 const reader = (...args: [Parameters<typeof readerOf>[0], AnyPolicy, Parameters<typeof readerOf>[2]]) =>
@@ -591,4 +591,71 @@ it("sends a body as the type it was approved with, whatever the connection's hea
   await session.request({ route: "POST /f", body: { title: "x" } });
   expect(await gate.applyActions(MAIN, [1, 2])).toMatchObject({ applied: [1, 2] });
   expect(types).toEqual(["application/merge-patch+json", expect.stringContaining("multipart/form-data; boundary=")]);
+});
+
+it.each([{}, { text: true as const }])("shows nothing of an item that left the binding while it was read (%j)", async rule => {
+  let live = "one";
+  const { session, queue } = await over({
+    reads: { "GET /i/{i}": everything, "GET /i/{i}/log": { ...everything, ...rule, unbound: {}, bind: { project: { read: "GET /i/{i}", from: "response:project" } } } },
+  }, { "GET /i/{i}": { path: { i: { schema: text } } }, "GET /i/{i}/log": { path: { i: { schema: text } } } }, {
+    fetch: async request => {
+      if (!request.url.endsWith("/log")) return Response.json({ project: live });
+      live = "two";
+      return "text" in rule ? new Response("private") : Response.json({ note: "private" });
+    },
+  });
+  await expect(session.request({ route: "GET /i/{i}/log", path: { i: "1" } })).rejects.toThrow("no such item");
+  expect(queue.observations).toEqual([]);
+});
+
+it("lets a part of an allOf restate a field that another leaves to the provider", () => {
+  const schema: JsonSchema = { allOf: [
+    { type: "object", properties: { id: { type: "string", readOnly: true } } },
+    { type: "object", required: ["id"], properties: { id: text } },
+  ] };
+  expect(bodyProblem(schema, { id: "x" }, {})).toBeUndefined();
+  expect(bodyProblem({ allOf: [schema.allOf![0]!] }, { id: "x" }, {})).toContain("id");
+});
+
+it("compares values in an enum and a list by what they hold", () => {
+  const pair = { type: "object", additionalProperties: true };
+  expect(bodyProblem({ ...pair, enum: [{ a: 1, b: [1, 2] }] }, { b: [1, 2], a: 1 }, {})).toBeUndefined();
+  expect(bodyProblem({ enum: [[1, 2]] }, [2, 1], {})).toContain("must be one of");
+  expect(bodyProblem({ type: "array", items: pair, uniqueItems: true }, [{ a: 1, b: 2 }, { b: 2, a: 1 }], {})).toContain("twice");
+});
+
+it("counts files towards how many fields a form has", async () => {
+  const schema = { type: "object", minProperties: 2, maxProperties: 2, properties: { file: { type: "string", binary: true }, note: text, more: text } };
+  const { session } = await over({ writes: { "POST /a": change } }, { "POST /a": { body: { form: true, schema } } });
+  const send = async (fields: Record<string, string>) => {
+    const body = new FormData();
+    body.append("file", new File(["x"], "a.txt"));
+    for (const [name, value] of Object.entries(fields)) body.append(name, value);
+    return (await session.fetch(new Request(`${policy.baseUrl}/a`, { method: "POST", body }))).ok;
+  };
+  expect([await send({}), await send({ note: "1" }), await send({ note: "2", more: "3" })]).toEqual([false, true, false]);
+});
+
+it("offers the base URL itself, and no other path with an empty part", async () => {
+  const { session } = await over({ reads: { "GET /": everything, "GET /{i}": everything } }, { "GET /": {}, "GET /{i}": { path: { i: { schema: text } } } });
+  const status = async (path: string) => (await session.fetch(new Request(policy.baseUrl + path))).status;
+  expect([await status("/"), await status("/a"), await status("//"), await status("/a/")]).toEqual([200, 200, 422, 422]);
+  const only = await over({ reads: { "GET /{i}": everything } }, { "GET /{i}": { path: { i: { schema: text } } } });
+  expect((await only.session.fetch(new Request(`${policy.baseUrl}/`))).ok).toBe(false);
+});
+
+it("passes on the status of an answer that has no body", async () => {
+  const { session } = await over({ reads: { "GET /a": everything } }, { "GET /a": {} }, { fetch: async () => new Response(null, { status: 202 }) });
+  expect((await session.fetch(new Request(`${policy.baseUrl}/a`))).status).toBe(202);
+});
+
+it("gives a text answer to the rules that say whose it is, and withholds JSON in its place", async () => {
+  const seen: unknown[] = [];
+  let answer = new Response("owner: 7");
+  const { session } = await over({ reads: { "GET /log": { ...everything, text: true, subresources: [(_: unknown, given: unknown) => { seen.push(given); return ["owner/7"]; }] } } as never },
+    { "GET /log": {} }, { fetch: async () => answer });
+  await session.request({ route: "GET /log" });
+  expect(seen).toEqual(["owner: 7"]);
+  answer = Response.json({ recovery: "private" });
+  await expect(session.request({ route: "GET /log" })).rejects.toThrow("answered with JSON");
 });

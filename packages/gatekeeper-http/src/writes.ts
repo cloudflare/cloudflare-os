@@ -15,6 +15,7 @@ import type { GateCall } from "./gate";
 import { checkBounds, checkPins, OutOfBounds, reader, refusalOf } from "./bounds";
 import type { AnyPolicy, Comparison, Input, PendingWrite, Read, WriteRule } from "./policy";
 import { redact } from "./redact";
+import { canonical } from "./schema";
 import { encodeBody, encodingOf, misnamed, withoutUnsent, type CompiledRoutes, type Limits, type Parsed, type Values } from "./routes";
 import { type Answer, baseOf, type Connection, type Fetch, isLimited, NotSent, send } from "./send";
 
@@ -64,10 +65,6 @@ export type GateDeps = {
   limits: Limits;
 };
 
-/** JSON with object fields in one order, so that equal values compare equal. */
-export const canonical = (value: unknown): string => JSON.stringify(value, (_, inner: unknown) =>
-  typeof inner === "object" && inner !== null && !Array.isArray(inner)
-    ? Object.fromEntries(Object.entries(inner).toSorted(([a], [b]) => (a < b ? -1 : 1))) : inner) ?? "";
 
 /** Stands for the ID of what a waiting change creates. Never one of the provider's. */
 export const pendingId = (action: number): string => `waiting-for-approval-${action}`;

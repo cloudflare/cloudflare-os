@@ -50,6 +50,8 @@ export type Parsed = {
 
 /** The segments of a path, or `undefined` when a server could read them differently than the gate. */
 function decodePath(pathname: string): string[] | undefined {
+  // The base URL itself, which is a route like any other where a description has `/`.
+  if (pathname === "/") return [""];
   try {
     const segments = pathname.split("/").slice(1).map(decodeURIComponent);
     return segments.some(s => s === "" || s === "." || s === ".." || /[\\\p{Cc}]/u.test(s)) ? undefined : segments;
@@ -155,8 +157,12 @@ async function readForm(
 export function withoutFiles(schema: JsonSchema, files: readonly Pick<UploadedFile, "field">[], definitions: Definitions): JsonSchema {
   const values = Object.entries(schema.properties ?? {}).filter(([, s]) => !filesOf(s, definitions));
   const given = new Set(files.map(file => file.field));
+  // Taken out of the value too, so they still count towards how many fields it has.
+  const { minProperties, maxProperties } = schema;
   return {
     ...schema, properties: Object.fromEntries(values),
+    ...(minProperties !== undefined && { minProperties: Math.max(minProperties - given.size, 0) }),
+    ...(maxProperties !== undefined && { maxProperties: maxProperties - given.size }),
     required: schema.required?.filter(name => !given.has(name)),
   };
 }
