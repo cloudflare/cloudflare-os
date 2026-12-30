@@ -77,7 +77,7 @@ export const policy = definePolicy<Api>()({
 | `retryPolicy` | changes | `"idempotent"` sends once more after a lost answer. Only for a request that leaves the same result twice. |
 | `state` | changes | What the change relies on: `(input, read, binding)`, read when queued and again before it is sent. Different means not sent, so leave out fields that another waiting change may set: approving the first of two edits would refuse the second. An edit that replaces a whole text overwrites what someone wrote meanwhile: show the old text with `compare`. |
 | `overlay` | changes | How each read looks while this waits. Runs where path parameters of the same name agree. Return it unchanged where the change does not show, or its `subresources` are reported there too. Without one, the agent waits for the decision. |
-| `compare` | changes | Before and after, for the preview the card opens. |
+| `compare` | changes | Before and after, for the preview the card opens: `{ comparison: [{ label, before, after }], subresources }`. `subresources` holds the ID of everything it read that the rule's own `subresources` do not name, or `[]`; only people who may see all of them are shown it. |
 | `refusedBy` | changes | For an API that answers 200 with `ok: false`. |
 | `query` | both | Query parameters a caller may set. A change offers none unless listed. A read offers all unless this is there, and has to have it where one carries a credential or shapes the answer, such as `key` or `fields`. |
 | `fixedQuery` | both | Query parameters the gate always sends, such as `{ supportsAllDrives: "true" }`. The caller cannot set them, and the card shows them. |
@@ -85,13 +85,13 @@ export const policy = definePolicy<Api>()({
 
 **Lists.** In a `bind`, `response:items[].project.id` holds every item of a page to the binding, and an empty page passes. Write `[*]` for a list one item belongs to: `response:items[].teams[*].id` needs one of the item's teams to be the binding's, so an item with no team is refused.
 
-**Cards.** The gate adds the exact request. The card still has to say in labelled fields who is paged, mailed or given access, since an ID deep in a body is easy to miss. When the request holds only an ID, `compare` can show whom it affects.
+**Cards.** The gate adds the exact request. If a release changes the policy so that the same call would send something else, the waiting change is refused and has to be asked for again. The card still has to say in labelled fields who is paged, mailed or given access, since an ID deep in a body is easy to miss. When the request holds only an ID, `compare` can show whom it affects.
 
 **Text that acts.** Some providers run what a text field says: a slash command, a closing keyword, a mention that notifies. If one can do what another route would ask approval for, refuse it in `check` or do not auto-approve it.
 
 A pattern for the text as written is not enough. Providers clean text up before they read it: GitLab drops `\r`, so `/\rapprove` runs `/approve`, and others drop zero-width characters, decode `&commat;` to `@`, or fold look-alike letters. So have `autoApprovable` say yes only to text that holds none of the characters a command needs (`/`, `@`, `#`, `&`) and nothing in `/[\p{Cc}\p{Cf}]/u` but `\n` and `\t`, compared after `normalize("NFKC")`. The rest waits for a person. Test it with each of these.
 
-**Several sources.** A name can take a list, and all have to agree. A change that can move an item needs both where it is and where it goes: `{ project: [{ read: "GET /issues/{issue}", from: "response:project.id" }, "body:project?"] }`. When the body names the item, `with` fills the path: `{ read: "GET /services/{id}", from: "response:team.id", with: { id: "body:service.id" } }`.
+**Several sources.** A name can take a list, and all have to agree. A change that can move an item needs both where it is and where it goes: `{ project: [{ read: "GET /issues/{issue}", from: "response:project.id" }, "body:project?"] }`. When the body names the item, `with` fills the path: `{ read: "GET /services/{id}", from: "response:team.id", with: { id: "body:service.id" } }`. The source in `with` has to name one item: a list of several is refused. A read that needs a query parameter has to fix it in `fixedQuery`.
 
 **Several kinds of binding.** One policy serves the kinds that narrow each other, such as a project and its issues. Services with nothing in common, such as mail and files, need a policy and a compile each: `undefined` limits nothing, so a mailbox binding would reach every file. Put every name in `bind`, and give each class only its own, with `undefined` for the rest. A binding is refused every route that does not hold its names, and the compiler lists them. Read that list.
 
@@ -148,7 +148,7 @@ const cases = createGateSecurityTests({
 for (const { name, run } of cases) test(name, run);
 ```
 
-They cover refusals, credentials, reported IDs, bounds, queueing, duplicates, stopped turns, reconnects, crashes and lost answers. They cannot tell whether your policy is *right*. A read with a function in `subresources` fails until `reports` holds answers that make each function find something, and every ID each answer shows beside `everyRead`. Work those out from the answer, not from what the function returns, and give one answer for each kind of object it can hold.
+They cover refusals, credentials, reported IDs, bounds, comparisons, queueing, duplicates, stopped turns, reconnects, crashes and lost answers. They cannot tell whether your policy is *right*. A read with a function in `subresources` fails until `reports` holds answers that make each function find something, and every ID each answer shows beside `everyRead`. Work those out from the answer, not from what the function returns, and give one answer for each kind of object it can hold.
 
 Test by hand: `canRead`, each `check`, and what an overlay shows.
 
@@ -207,7 +207,7 @@ A git push, a page read and then written back, a change to something not created
 ```ts
 actions: {
   append: {
-    kind: { tag: "edit-page", label: "Edit pages" }, autoApprovable: true, delivery: "continue-with-simulation",
+    kind: { tag: "edit-page", label: "Edit pages" }, autoApprovable: true, delivery: "await-decision",
     describe: ({ id, text }) => ({ title: `Append to ${id}`, implementsRevert: true, ...buildDescription("Adds text.").verbatim("Text", text).finish() }),
     async apply({ id, text }, gate) {
       const { body, version } = await gate.read(`/pages/${id}`) as Page;
@@ -219,7 +219,7 @@ actions: {
 }
 ```
 
-- `session.submit(read => ({ kind: "append", payload }))` queues one. `session.pending()` lists those waiting, to lay over what a read shows: gate reads leave them out.
+- `session.submit(read => ({ kind: "append", payload }))` queues one. `session.pending()` lists those waiting, to lay over what a read shows: gate reads leave them out. Skip one whose `generation` is not that of the connection you read with: it can no longer be approved.
 - `gate.request` in a handler sends one of the policy's change routes now, with its bounds and `check`. A generated class takes `gate` as its session.
 - It throws `SendFailed`: `refused`, `not-sent` or `unknown`. Left alone, that settles the change. After one step has worked, any failure settles it as unknown. Throw `Retry` only when the handler put everything back or can find it again.
 - `recover(payload, gate, ctx)` is asked what became of a change cut short: at once when `apply` throws an unknown outcome, or on the next approval after a crash. It only looks, and answers `{ outcome }`:
@@ -231,6 +231,7 @@ actions: {
 - A raw `fetch` in a handler is outside every bound. It has to use `ctx.fence.generation`'s credentials, and throw `ActionOutcomeUnknownError` when an answer is lost.
 - `session.observe({ title, description, subresources })` reports a read made beside the gate, such as of a log or a git pack. Call it before showing any of it.
 - `session.readTogether(async gate => ({ report, answer }))` makes several reads one report, for a wrapper that reworks an answer, such as storage markup into Markdown. Pass `gate` to the generated class inside it.
+- `revert` runs under the sign-in that made the change; after a reconnect it is refused. One cut short, or that throws an unknown outcome, is not run again. Throw `Retry` when nothing happened.
 - An action no read shows needs `delivery: "await-decision"`.
 
 ## Markers in what an agent sends

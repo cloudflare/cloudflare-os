@@ -373,7 +373,7 @@ describe("a check that finds no such item", () => {
   it("shows no preview of an item that moved out while the change waits", async () => {
     let moved = false;
     const { reads, writes } = only(() => moved);
-    const compare = async () => [{ label: "Title", before: "Layoffs", after: "x" }];
+    const compare = async () => ({ comparison: [{ label: "Title", before: "Layoffs", after: "x" }], subresources: [] });
     const rules = { reads, writes: { "PUT /i/{i}": { ...writes["PUT /i/{i}"], compare } } };
     const { ask, gate, queue } = await start(paths, rules, () => Response.json({}));
     using session = await gate.open(queue.stub());
@@ -487,5 +487,82 @@ describe("generated request and observation controls", () => {
     expect(problems).toEqual([]);
     const cases = createGateSecurityTests({ policy, routes: compiled.routes, testing: compiled.testing, binding: { account: "a" } });
     await cases.find(({ name }) => name.includes("can show it while it waits"))!.run();
+  });
+});
+
+describe("generated cases on requests of every shape", () => {
+  const list = (items: object) => ({ type: "array", items });
+  const inQuery = (name: string, extra: object) => ({ name, in: "query", ...extra });
+  const suite = (paths: object, rules: object, options: object = {}) => {
+    const { policy, compiled, problems } = build(paths, rules);
+    expect(problems).toEqual([]);
+    return createGateSecurityTests({ policy, routes: compiled.routes, testing: compiled.testing, binding: { account: "a", project: "7" }, ...options });
+  };
+  const item = { type: "object", required: ["project", "tags"], properties: { project: { type: "integer" }, tags: list(text), title: { type: "string", minLength: 1 } } };
+  const guarded = { get: { parameters: [path("i")], ...json(item) } };
+  const inProject = { project: { read: "GET /items/{i}", from: "response:project" } };
+  const readItem = { "GET /items/{i}": { ...read, bind: { project: "response:project" } } };
+
+  const shapes: [string, object, object, object?][] = [
+    // Two values, since one is written the same whichever way a list is.
+    ["a list joined by commas", {
+      "/items": { get: { parameters: [inQuery("ids", { required: true, explode: false, schema: { ...list({ type: "integer" }), minItems: 2 } }), inQuery("project", { schema: { type: "integer" } })], ...json() } },
+    }, { bind: ["project"], reads: { "GET /items": { ...read, bind: { project: "query:project" }, query: ["ids", "project"] } } },
+    { samples: { "GET /items": { query: { ids: [1, 2] } } } }],
+    ["a fixed list its function reads", {
+      "/items": { get: { parameters: [inQuery("kinds", { explode: false, schema: list(text) })], ...json() } },
+    }, { reads: { "GET /items": { ...read, fixedQuery: { kinds: "first,second" }, subresources: [
+      { kind: "query:kinds" }, ({ query }: { query: { kinds: string | string[] } }) => Array.isArray(query.kinds) ? query.kinds.map(kind => `seen/${kind}`) : [],
+    ] } } }, { binding: { account: "a" }, reports: { "GET /items": [{ answer: {}, ids: ["kind/first", "kind/second", "seen/first", "seen/second"] }] } }],
+    ["a number that is the binding's", { "/items": { post: { ...body(item.properties), ...json() } } },
+      { bind: ["project"], writes: { "POST /items": { ...write, bind: { project: "body:project" } } } }, { samples: { "POST /items": { body: { project: 7, tags: ["a"] } } } }],
+    ["a form", { "/items/{project}/files": { post: { parameters: [path("project"), inQuery("note", { schema: text })], ...json(), requestBody: { required: true, content: { "multipart/form-data": {
+      schema: { type: "object", required: ["file", "count"], properties: { file: { type: "string", format: "binary" }, count: { type: "integer" } } } } } } } } },
+    { bind: ["project"], writes: { "POST /items/{project}/files": { ...write, query: ["note"] } } },
+    { samples: { "POST /items/{project}/files": { query: { note: "a b" } } } }],
+    ["a form of text", { "/notes": { post: { ...json(), requestBody: { required: true, content: { "multipart/form-data": {
+      schema: { type: "object", required: ["note"], properties: { note: text, count: { type: "integer", maximum: 2 ** 63 }, tags: list(text) } } } } } } } },
+    { writes: { "POST /notes": write } }, { binding: { account: "a" }, samples: { "POST /notes": { body: { note: "a", count: 3, tags: ["b"] } } } }],
+    ["several files, each by reference", { "/files": { post: { ...json(), requestBody: { required: true, content: { "multipart/form-data": {
+      schema: { type: "object", required: ["files"], properties: { files: { allOf: [{ ...list({ type: "string", format: "binary" }), minItems: 2 }] } } } } } } } } },
+    { writes: { "POST /files": write } }, { binding: { account: "a" } }],
+    ["a list with a least length, and a neighbour in another case", {
+      "/Items/{i}": { get: { parameters: [path("i"), inQuery("ids", { required: true, schema: { ...list({ type: "integer" }), minItems: 2 } })], ...json() } },
+      "/items/export": { get: json() },
+    }, { reads: { "GET /Items/{i}": { ...read, query: ["ids"] } } }, { binding: { account: "a" } }],
+    ["an item only the provider can place", { "/items/{i}": { ...guarded, patch: { parameters: [path("i")], ...body({ title: text }), ...json() } } },
+      { bind: ["project"], reads: readItem, writes: { "PATCH /items/{i}": { ...write, bind: inProject } } }],
+    ["a comparison", { "/items/{i}": { ...guarded, patch: { parameters: [path("i")], ...body({ title: text }), ...json() } } },
+      { bind: ["project"], reads: readItem, writes: { "PATCH /items/{i}": { ...write, bind: inProject, subresources: [{ item: "path:i" }],
+        compare: async (_: unknown, live: (path: string) => Promise<{ project: number }>) => ({ comparison: [{ label: "Project", before: String((await live("/items/1")).project), after: "7" }], subresources: ["live/1"] }),
+      } } }],
+  ];
+  describe.each(shapes)("%s", (_, paths, rules, options) => {
+    for (const { name, run } of suite(paths, rules, options)) it(name, run);
+  });
+
+  it("tries a check with the names it stands for, not one another source of the route holds", async () => {
+    const paths = { "/files/{f}": { get: { parameters: [path("f")], ...json() } }, "/mail/{mailbox}": { get: { parameters: [path("mailbox")], ...json() } } };
+    const cases = (check: (...given: any[]) => unknown, more: object = {}) => suite(paths, { bind: ["folder", "file", "mailbox"], reads: {
+      "GET /files/{f}": { ...read, bind: { folder: "binding:folder", file: "path:f" }, check, ...more },
+      "GET /mail/{mailbox}": read,
+    } }, { binding: { account: "a", folder: "d1", file: "f1", mailbox: "me" }, outside: { "GET /files/{f}": [{ path: { f: "elsewhere" } }] } })
+      .find(({ name }) => name.includes("its check refuses"))!.run();
+    await cases(() => ({ missing: true }));
+    // One that looks its file up on the route it guards, with a report that is guarded as well.
+    await cases(async (_, look) => { await look("/files/elsewhere"); return { missing: true }; }, { subresources: [() => { throw new Error("outside"); }] });
+    await expect(cases(() => undefined)).rejects.toThrow("was let through");
+  });
+
+  it("says so when another value is refused for a reason that is not the binding", async () => {
+    const cases = suite({ "/items": { post: { ...body({ project: { type: "integer", maximum: 7 } }), ...json() } } },
+      { bind: ["project"], writes: { "POST /items": { ...write, bind: { project: "body:project" } } } });
+    await expect(cases.find(({ name }) => name.includes("refuses another project"))!.run()).rejects.toThrow("proves nothing");
+  });
+
+  it("says so when a comparison cannot be made", async () => {
+    const cases = suite({ "/items": { post: { ...body({ title: text }), ...json() } } },
+      { writes: { "POST /items": { ...write, subresources: [], compare: async () => { throw new Error("down"); } } } });
+    await expect(cases.find(({ name }) => name.includes("compares only"))!.run()).rejects.toThrow("cannot be compared");
   });
 });

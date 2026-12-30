@@ -91,12 +91,15 @@ describe("custom actions", () => {
     await session.submit(add("c"));
     expect((await put({ body: "x" })).data).toMatchObject({ actionId: 3, repeated: false });
   });
-  it("can be undone once, under the sign-in of that moment", async () => {
+  it("can be undone once, under the sign-in that made it", async () => {
     const { gate, session, world, writes, put } = await start();
     const id = await session.submit(add("b"));
     await put({ body: "z" }, "2");
     await gate.applyActions(MAIN, [id!, 2]);
     world.generation = "two";
+    expect(await gate.revertAction(id!)).toMatchObject({ canRetry: false, message: expect.stringContaining("reconnected") });
+    expect(writes()).toBe(2);
+    world.generation = "one";
     expect(await gate.revertAction(id!)).toBeUndefined();
     expect(world.page).toEqual({ body: "a" });
     expect(await gate.revertAction(id!)).toBeUndefined();
@@ -228,10 +231,10 @@ async function interrupted(
   recover: GateAction<Actions["append"]>["recover"],
   apply: GateAction<Actions["append"]>["apply"] = append.apply,
 ) {
-  const dead = await start(once(async (payload, host, ctx) => {
+  const dead = await start({ append: { ...append, ...(recover && { recover }), apply: async (payload, host, ctx) => {
     await apply(payload, host, ctx);
     return new Promise(() => {});
-  }));
+  } } });
   const id = (await dead.session.submit(add("b")))!;
   void dead.gate.applyActions(MAIN, [id]);
   await new Promise(resolve => { setTimeout(resolve, 5); });

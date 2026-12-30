@@ -10,9 +10,9 @@ import type { RpcStub } from "cloudflare:workers";
 import type { ActionDescription, ApprovalQueue, BranchView, ObservationDescription } from "@gadgets/workshop-shared/gatekeeper";
 import type { ActionFileStorage } from "@gadgets/gatekeeper-kit/action-files";
 import { createHttpGate, type CompiledRoutes, type GateCall, type GateSession, type HttpGate } from "./gate";
-import { bindingNames, bindSources, SENSITIVE_NAME, type AnyPolicy, type Subresource } from "./policy";
-import { bodyProblem, isObject, isReadOnly, MAX_DEPTH, resolveSchema, type Definitions, type JsonSchema, type Param } from "./schema";
-import { withoutUnsent } from "./routes";
+import { bindingNames, bindSources, SENSITIVE_NAME, type AnyPolicy, type Subresource, type WriteRule } from "./policy";
+import { bodyProblem, fieldsOf, filesOf, isObject, isReadOnly, MAX_DEPTH, resolveSchema, type Definitions, type JsonSchema, type Param } from "./schema";
+import { withoutFiles, withoutUnsent } from "./routes";
 import { formatSubresourceId } from "@gadgets/gatekeeper-kit/subresource-ids";
 
 /** The compiler's `routes.testing.json`. */
@@ -46,7 +46,8 @@ export type GateSecurityOptions = {
   /**
    * For each read with a function in `subresources`: answers of the provider, and every ID each one has
    * to report beside `everyRead`. Only a person can say what a function should find, so a read without
-   * these fails, as does a function that finds nothing in any of them.
+   * these fails, as does a function that finds nothing in any of them. The function is given what the
+   * gate made of `call`: the query with its `fixedQuery`, and a list for a parameter that takes one.
    */
   reports?: Record<string, readonly { answer: unknown; ids: readonly string[]; call?: Omit<GateCall, "route"> }[]>;
 };
@@ -197,6 +198,8 @@ function altered(doc: unknown): unknown {
 export function createGateSecurityTests(options: GateSecurityOptions): GateCase[] {
   const { policy, routes, testing, binding, samples = {}, respond, reports = {}, outside = {} } = options;
   const { definitions } = routes;
+  // The connection's to supply, such as an API version. Without one the gate sends nothing.
+  const needed = Object.fromEntries(routes.routes.flatMap(({ headers = [] }) => headers.map(name => [name, "sample"])));
   const compiledOf = new Map(routes.routes.map(route => [route.route, route]));
   const base = policy.baseUrl.replace(/\/$/, "");
   const unset = bindingNames(policy).filter(({ name }) => !binding[name]).map(({ name }) => name);
@@ -233,17 +236,21 @@ export function createGateSecurityTests(options: GateSecurityOptions): GateCase[
     return doc;
   }
 
-  /** `value` as the type the response has at a path, since an ID can be a number. */
-  function typed(value: string, schema: JsonSchema | undefined, path: string): unknown {
+  /** Every schema that describes what is at a path. */
+  function schemasAt(schema: JsonSchema | undefined, path: string, named: Definitions): JsonSchema[] {
     let at = schema ? [schema] : [];
     const parts = (node: JsonSchema, depth = 0): JsonSchema[] => {
-      const s = resolveSchema(node, testing.definitions);
+      const s = resolveSchema(node, named);
       return depth > 8 ? [s] : [s, ...[...(s.allOf ?? []), ...(s.anyOf ?? []), ...(s.oneOf ?? [])].flatMap(part => parts(part, depth + 1))];
     };
     for (const step of steps(path)) {
       at = at.flatMap(node => parts(node)).flatMap(s => step === "[]" ? s.items ?? [] : s.properties?.[step] ?? []);
     }
-    const numeric = at.flatMap(node => parts(node)).some(({ type }) => type === "integer" || type === "number");
+    return at.flatMap(node => parts(node));
+  }
+  /** `value` as the type a path has, since an ID can be a number. */
+  function typed(value: string, schema: JsonSchema | undefined, path: string, named: Definitions = testing.definitions): unknown {
+    const numeric = schemasAt(schema, path, named).some(({ type }) => type === "integer" || type === "number");
     return numeric && String(Number(value)) === value ? Number(value) : value;
   }
 
@@ -280,7 +287,7 @@ export function createGateSecurityTests(options: GateSecurityOptions): GateCase[
       policy: testPolicy, routes, binding: limits, storage, vendorId: "gate-security-tests",
       connect: async () => {
         made.onConnect?.();
-        return { generation: made.generation, headers: { authorization: `Bearer ${TOKEN}` }, secrets: [TOKEN] };
+        return { generation: made.generation, headers: { ...needed, authorization: `Bearer ${TOKEN}` }, secrets: [TOKEN] };
       },
       fetch: async request => {
         sent.push(request.clone() as Request);
@@ -334,8 +341,10 @@ export function createGateSecurityTests(options: GateSecurityOptions): GateCase[
       ...bound,
     ].flatMap(([name, source]) => typeof source === "string" && source.startsWith(`${where}:`) && binding[name] !== undefined
       ? [[source.slice(where.length + 1).replace(/\?$/, ""), binding[name]!]] : []);
-    const text = ({ schema, array }: Param): unknown =>
-      array ? [sample(resolveSchema(schema, definitions).items ?? {}, definitions, false)] : sample(schema, definitions, false);
+    const text = ({ schema, array }: Param): unknown => {
+      const { items = {}, minItems = 1 } = resolveSchema(schema, definitions);
+      return array ? Array.from({ length: Math.max(1, minItems) }, () => sample(items, definitions, false)) : sample(schema, definitions, false);
+    };
     const path = Object.fromEntries(Object.entries(compiled.path).map(([name, param]) => [name, String(text(param))]));
     const query = Object.fromEntries(Object.entries(compiled.query)
       .filter(([name, { required }]) => required && !Object.hasOwn((policy.reads[route] ?? policy.writes![route])!.fixedQuery ?? {}, name))
@@ -344,9 +353,11 @@ export function createGateSecurityTests(options: GateSecurityOptions): GateCase[
     const files: GateCall["files"] = [];
     if (compiled.body?.form) {
       for (const [field, s] of Object.entries(compiled.body.schema.properties ?? {})) {
-        if (!s.binary && !s.items?.binary) continue;
+        const takes = filesOf(s, definitions);
+        if (!takes) continue;
         if (isObject(body)) delete body[field];
-        files.push({ field, name: "sample.txt", type: "text/plain", bytes: new TextEncoder().encode("sample") });
+        const file = { field, name: "sample.txt", type: "text/plain", bytes: new TextEncoder().encode("sample") };
+        files.push(...Array.from({ length: Math.max(1, takes.min) }, () => file));
       }
     }
     // An update that requires nothing still has to change something to be worth asking for.
@@ -356,7 +367,7 @@ export function createGateSecurityTests(options: GateSecurityOptions): GateCase[
         bodyProblem(compiled.body!.schema, { [name]: (all as Record<string, unknown>)[name] }, definitions) === undefined) ?? [];
       if (name !== undefined) body = { [name]: value };
     }
-    for (const [name, value] of at("body")) body = place(body, name, () => value);
+    for (const [name, value] of at("body")) body = place(body, name, () => typed(value, compiled.body!.schema, name, definitions));
     return {
       route,
       path: { ...path, ...given.path, ...Object.fromEntries(at("path")) },
@@ -369,12 +380,20 @@ export function createGateSecurityTests(options: GateSecurityOptions): GateCase[
   const pathOf = (route: string, path: Record<string, string | number> = {}): string =>
     route.split(" ")[1]!.split("/").map(segment => segment.startsWith("{") && segment.endsWith("}")
       ? encodeURIComponent(path[segment.slice(1, -1)] ?? "sample") : segment).join("/");
+  /** What `raw` sends for a call: a form where the route takes one, or every test of the rest stops at the encoding. */
+  function payload({ route, body, files = [] }: GateCall): unknown {
+    if (!compiledOf.get(route)?.body?.form) return body;
+    const form = new FormData();
+    for (const [name, value] of Object.entries((body ?? {}) as Record<string, unknown>)) form.append(name, typeof value === "string" ? value : JSON.stringify(value));
+    for (const { field, name, type, bytes } of files) form.append(field, new File([bytes as BufferSource], name, { type }));
+    return form;
+  }
   /** Sends a request as a script would, with nothing checked first. */
   async function raw(w: World, route: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<Response> {
     const method = route.split(" ")[0]!;
     return w.session.fetch(new Request(base + path, {
-      method, headers: { ...(body !== undefined && { "content-type": "application/json" }), ...headers },
-      ...(body !== undefined && method !== "GET" && { body: typeof body === "string" ? body : JSON.stringify(body) }),
+      method, headers: { ...(body !== undefined && !(body instanceof FormData) && { "content-type": "application/json" }), ...headers },
+      ...(body !== undefined && method !== "GET" && { body: typeof body === "string" || body instanceof FormData ? body : JSON.stringify(body) }),
     }));
   }
   async function refused(w: World, response: Response, what: string): Promise<void> {
@@ -390,13 +409,45 @@ export function createGateSecurityTests(options: GateSecurityOptions): GateCase[
       throw new Error(`A plain ${route} was refused: ${(error as Error).message} Give the test a sample of it, or respond to its checks.`, { cause: error });
     }
   }
-  const queryOf = (query: GateCall["query"] = {}): string => {
-    const search = new URLSearchParams(Object.entries(query).flatMap(([name, value]) => [value].flat().map(one => [name, String(one)])));
+  /** A query as the description writes it: a list is one text joined by commas, or one entry for each. */
+  const queryOf = (route: string, query: { [name: string]: NonNullable<GateCall["query"]>[string] | undefined } = {}, more: [string, string][] = []): string => {
+    const search = new URLSearchParams([...Object.entries(query).flatMap(([name, value]) => {
+      if (value === undefined) return [];
+      const texts = [value].flat().map(String);
+      return (compiledOf.get(route)?.query[name]?.array === "comma" ? [texts.join(",")] : texts).map(text => [name, text]);
+    }), ...more]);
     return search.size > 0 ? `?${search}` : "";
   };
   const everyRead = policy.everyRead.map(rule => formatSubresourceId({
     fragments: Object.entries(rule).map(([name, source]) => ({ name, id: binding[source.slice("binding:".length)]! })),
   }));
+
+  /** Whether `url` is the one a call asks for, in whatever order its query is written. */
+  function sameUrl(url: string, { route, path, query }: GateCall): boolean {
+    const fixed = (policy.reads[route] ?? policy.writes?.[route])?.fixedQuery;
+    const parts = (text: string): string => {
+      const { origin, pathname, searchParams } = new URL(text);
+      return JSON.stringify([origin, pathname, [...searchParams].map(entry => JSON.stringify(entry)).toSorted()]);
+    };
+    return URL.canParse(url) && parts(url) === parts(base + pathOf(route, path) + queryOf(route, { ...query, ...fixed }));
+  }
+
+  /** The limits and policy that let any value into `source`, with nothing else of the route's request made looser. */
+  function withoutLimit(route: string, source: string): [Record<string, string | undefined>, AnyPolicy] {
+    const free = new Set(boundOf(route).filter(([, one]) => one === source).map(([name]) => name));
+    if (source.startsWith("path:")) free.add(source.slice("path:".length));
+    const own = { bind: Object.fromEntries(Object.entries((policy.reads[route] ?? policy.writes?.[route])?.bind ?? {}).filter(([name]) => !free.has(name))), check: undefined };
+    const read = policy.reads[route];
+    const open: AnyPolicy = {
+      ...policy, pin: {}, bind: policy.bind?.filter(name => !free.has(name)),
+      everyRead: policy.everyRead.filter(rule => !Object.values(rule).some(one => free.has(one.slice("binding:".length)))) as unknown as AnyPolicy["everyRead"],
+      ...(read ? { reads: { ...policy.reads, [route]: { ...read, ...own, subresources: "everyRead" } } } : {
+        writes: { ...policy.writes, [route]: { ...policy.writes![route]!, ...own, autoApprovable: false, subresources: undefined, state: undefined, overlay: undefined } as WriteRule<unknown, unknown> },
+      }),
+    };
+    const left = new Set(bindingNames(open).map(({ name }) => name));
+    return [Object.fromEntries(Object.entries(limitsFor([route])).filter(([name]) => left.has(name))), open];
+  }
 
   const cases: GateCase[] = [];
   const add = (name: string, run: () => Promise<void>): void => { cases.push({ name, run }); };
@@ -414,10 +465,12 @@ export function createGateSecurityTests(options: GateSecurityOptions): GateCase[
       for (const { route } of routes.routes) {
         const [a, b] = [route, other].map(one => one.split(/[ /]+/)) as [string[], string[]];
         const free = (segment: string): boolean => segment.startsWith("{");
-        if (a.length !== b.length || !a.every((s, i) => free(s) || free(b[i]!) || s === b[i]) || !a.some((s, i) => free(s) && !free(b[i]!))) continue;
+        if (a.length !== b.length || !a.every((s, i) => free(s) || free(b[i]!) || s.toLowerCase() === b[i]!.toLowerCase()) || !a.some((s, i) => free(s) && !free(b[i]!))) continue;
         const w = await openWorld();
         const path = `/${a.map((s, i) => free(s) ? free(b[i]!) ? "sample" : b[i] : s).slice(1).join("/")}`;
-        await refused(w, await raw(w, route, path, callFor(route).body), `${path}, which spells ${other},`);
+        // All else as the route asks, or that is what refuses it.
+        const call = callFor(route);
+        await refused(w, await raw(w, route, path + queryOf(route, call.query), payload(call)), `${path}, which spells ${other},`);
       }
     }
   });
@@ -439,35 +492,43 @@ export function createGateSecurityTests(options: GateSecurityOptions): GateCase[
 
     add(`${route}: refuses a malformed request before anything is sent`, async () => {
       const call = callFor(route);
-      const good = pathOf(route, call.path) + queryOf(call.query);
+      const good = pathOf(route, call.path) + queryOf(route, call.query);
       for (const name of Object.keys(compiled.path)) {
         const slash = rule.slashes?.includes(name);
         const symbols = rule.symbols?.includes(name);
         for (const bad of ["..%2Fadmin", "%2E%2E%2Fadmin", "a%2F..%2Fb", "a%5Cb", "a%00b", "a%252Fb", "a%252E%252Eb",
           ...(symbols ? [] : ["a%3Fb", "a%23b", "a%25b"]), ...(slash ? [] : ["a%2Fb"])]) {
           const w = await world();
-          const path = route.split(" ")[1]!.replace(/\{([^}]+)\}/g, (_, other: string) =>
+          const path = route.split(" ")[1]!.replace(/\{([^{}]+)\}/g, (_, other: string) =>
             other === name ? bad : encodeURIComponent(call.path![other]!));
-          await refused(w, await raw(w, route, path + queryOf(call.query), call.body), `${name}=${bad}`);
+          await refused(w, await raw(w, route, path + queryOf(route, call.query), payload(call)), `${name}=${bad}`);
         }
       }
       let w = await world();
-      await refused(w, await raw(w, route, `${good}${good.includes("?") ? "&" : "?"}not_described=1`, call.body), "an unknown query parameter");
+      // Or each refusal below could be for how the rest of the request is written.
+      const plain = await raw(w, route, good, payload(call));
+      check(plain.ok, `A plain ${route} was refused: ${await plain.clone().text()}`);
+      w = await world();
+      await refused(w, await raw(w, route, `${good}${good.includes("?") ? "&" : "?"}not_described=1`, payload(call)), "an unknown query parameter");
       for (const [name, param] of Object.entries(compiled.query)) {
         for (const bad of wrongTexts(param, definitions)) {
           w = await world();
-          await refused(w, await raw(w, route, pathOf(route, call.path) + queryOf({ ...call.query, [name]: bad }), call.body), `${name}=${bad}`);
+          await refused(w, await raw(w, route, pathOf(route, call.path) + queryOf(route, { ...call.query, [name]: bad }), payload(call)), `${name}=${bad}`);
         }
         // A provider that reads every one would be told more than the rules were.
         if (param.array === "repeat") continue;
         const [first = "1"] = [call.query?.[name] ?? "1"].flat();
         w = await world();
-        await refused(w, await raw(w, route, pathOf(route, call.path) + queryOf({ ...call.query, [name]: [first, first] }), call.body), `${name} twice`);
+        await refused(w, await raw(w, route, pathOf(route, call.path) + queryOf(route, { ...call.query, [name]: undefined }, [[name, String(first)], [name, String(first)]]), payload(call)), `${name} twice`);
       }
       if (route.startsWith("GET ")) return;
       if (compiled.body?.form) {
         w = await world();
         await refused(w, await raw(w, route, good, "x=1", { "content-type": "application/x-www-form-urlencoded" }), "a body that is no form");
+        for (const [what, body] of wrongBodies(withoutFiles(compiled.body.schema, call.files ?? [], definitions), call.body ?? {}, definitions, true)) {
+          w = await world();
+          await refused(w, await raw(w, route, good, payload({ ...call, body })), what);
+        }
         return;
       }
       w = await world();
@@ -491,20 +552,32 @@ export function createGateSecurityTests(options: GateSecurityOptions): GateCase[
         add(`${route}: is refused to a binding limited to one ${name}`, async () => {
           const w = await openWorld(undefined, { ...limitsFor([route]), [name]: binding[name] });
           const call = callFor(route);
-          await refused(w, await raw(w, route, pathOf(route, call.path) + queryOf(call.query), call.body), route);
+          await refused(w, await raw(w, route, pathOf(route, call.path) + queryOf(route, call.query), payload(call)), route);
         });
       }
       for (const source of sources) if (typeof source === "string" && !source.startsWith("response:")) {
         add(`${route}: refuses another ${name} in its ${source.split(":")[0]} before anything is sent`, async () => {
           const call = callFor(route);
           const [where, path] = [source.split(":")[0]!, source.slice(source.indexOf(":") + 1).replace(/\?$/, "")];
-          const other = /^\d+$/.test(value) ? String(Number(value) + 1) : `${value}-other`.slice(-30);
+          const param = where === "path" ? compiled.path[path] : compiled.query[path];
+          const schema = where === "body" ? compiled.body?.schema : param?.schema;
+          const at = where === "body" ? path : param?.array ? "[]" : "";
+          const values = schemasAt(schema, at, definitions).flatMap(one => one.enum ?? []);
+          const another = values.find(one => String(one) !== value) ?? typed(otherThan(value), schema, at, definitions);
+          const other = String(another);
           if (where === "path") call.path = { ...call.path, [path]: other };
           else if (where === "query") call.query = { ...call.query, [path]: other };
-          else if (where === "body") call.body = place(call.body, path, () => other);
+          else if (where === "body") call.body = place(call.body, path, () => another);
           else return;
           const w = await world();
           await accepted(await world(), route);
+          // Refused by this limit and nothing else: without it, the same request has to pass.
+          if (values.length !== 1) {
+            const open = await openWorld(undefined, ...withoutLimit(route, source));
+            await open.session.request(call).catch((cause: unknown) => {
+              throw new Error(`Another ${name} is refused even without that limit, so this proves nothing. Give a sample whose other fields allow "${other}"`, { cause });
+            });
+          }
           const rejected = await w.session.request(call).then(() => false, () => true);
           check(rejected, `Another ${name} was let through`);
           check(w.sent.length === 0 && w.queue.submitted.length === 0, `Another ${name} was sent or queued`);
@@ -542,19 +615,25 @@ export function createGateSecurityTests(options: GateSecurityOptions): GateCase[
     if (unheld.length > 0) add(`${route}: its check refuses what is outside ${unheld.join(" and ")}`, async () => {
       const calls = outside[route] ?? [];
       check(calls.length > 0, `Nothing says what is outside the binding. Add outside: { "${route}": [{ path, query, body }] }`);
+      // Of the names the route holds, only those its check stands for: another one, such as the file
+      // beside its folder, would refuse the request before the check could.
+      const alone = new Set([...unheld, ...bindingNames(policy).filter(({ required }) => required).map(({ name }) => name)]);
+      const limits = Object.fromEntries(Object.entries(limitsFor([route])).map(([name, value]) => [name, alone.has(name) ? value : undefined]));
       for (const call of calls) {
         const key = isRead ? "reads" : "writes";
         const rules = policy[key]!;
-        const control = await openWorld(undefined, binding, {
-          ...policy, [key]: { ...rules, [route]: { ...rules[route], check: undefined } },
+        // Only `check` is on trial, and a function in `subresources` can refuse the answer too.
+        const control = await openWorld(undefined, limits, {
+          ...policy, [key]: { ...rules, [route]: { ...rules[route], check: undefined, subresources: isRead ? "everyRead" : [] } as never },
         });
         await control.session.request({ ...call, route }).catch((cause: unknown) => {
           throw new Error(`Invalid outside fixture for ${route}: refused even without check`, { cause });
         });
-        const w = await openWorld();
+        const w = await openWorld(undefined, limits);
         const error = await w.session.request({ ...call, route }).then(() => undefined, (cause: Error) => cause.message);
         check(error !== undefined, `A request in outside was let through: ${JSON.stringify(call)}`);
-        check(w.calls(route).length === 0 && w.queue.submitted.length === 0, "A request in outside was sent or queued");
+        // A read's own check may ask the same route, so for one only what was shown can tell.
+        check((isRead || w.calls(route).length === 0) && w.queue.submitted.length === 0, "A request in outside was sent or queued");
       }
     });
 
@@ -570,7 +649,7 @@ export function createGateSecurityTests(options: GateSecurityOptions): GateCase[
       const w = await world((_request, at) => at === route
         ? new Response(rule.text ? "text" : JSON.stringify(answerFor(route)), { headers: { "set-cookie": SECRET, "x-internal": SECRET } }) : undefined);
       const call = callFor(route);
-      const response = await raw(w, route, pathOf(route, call.path) + queryOf(call.query), call.body,
+      const response = await raw(w, route, pathOf(route, call.path) + queryOf(route, call.query), payload(call),
         { authorization: "Bearer mine", "x-http-method-override": "DELETE", "x-tenant": "other" });
       check(response.ok, `The read was refused: ${await response.clone().text()}`);
       const [request] = w.calls(route);
@@ -589,7 +668,7 @@ export function createGateSecurityTests(options: GateSecurityOptions): GateCase[
           const w = await world((_request, at) => at === route
             ? rule.text ? new Response(`${TOKEN} ${encodeURIComponent(TOKEN)}`, { status }) : Response.json(doc, { status }) : undefined);
           const call = callFor(route);
-          const response = await raw(w, route, pathOf(route, call.path) + queryOf(call.query), call.body);
+          const response = await raw(w, route, pathOf(route, call.path) + queryOf(route, call.query), payload(call));
           const shown = await response.text() + JSON.stringify(w.queue.observations);
           check(!shown.includes(TOKEN), `HTTP ${status} showed the access token`);
           check(!shown.includes(SECRET), `HTTP ${status} showed ${path ?? "an undocumented secret"}`);
@@ -604,7 +683,7 @@ export function createGateSecurityTests(options: GateSecurityOptions): GateCase[
         for (const [location, allowed] of [[`https://${host}/log`, true], [`http://${host}/log`, false], [`https://${host}.elsewhere.test/log`, false], ["https://elsewhere.test/log", false]] as const) {
           const w = await world((request, at) => at === route ? new Response(null, { status: 302, headers: { location } })
             : request.url === location ? new Response("the log") : undefined);
-          const response = await raw(w, route, pathOf(route, call.path) + queryOf(call.query), call.body);
+          const response = await raw(w, route, pathOf(route, call.path) + queryOf(route, call.query), payload(call));
           const followed = w.sent.filter(({ url }) => url === location);
           check(response.ok === allowed && followed.length === (allowed ? 1 : 0), `A redirect to ${location} answered HTTP ${response.status}`);
           check(followed.every(({ headers }) => !headers.has("authorization")), "The redirect was sent the credentials");
@@ -668,13 +747,17 @@ export function createGateSecurityTests(options: GateSecurityOptions): GateCase[
       const given = reports[route] ?? [];
       check(given.length > 0, `Nothing says what the functions in subresources should report. Add reports: { "${route}": [{ answer, ids }] }`);
       const idle = new Set(functions);
+      // Watched while the gate asks them, which hands them the request as it parsed it.
+      const watched = declared.map(one => typeof one !== "function" ? one : (...given: Parameters<typeof one>) => {
+        const ids = one(...given);
+        if (ids.length > 0) idle.delete(one);
+        return ids;
+      });
       for (const { answer, ids: wanted, call: own } of given) {
         const call = own ? { ...own, route } : callFor(route);
-        const w = await world((_request, at) => at !== route ? undefined : rule.text ? new Response(String(answer)) : Response.json(answer));
-        const { path = {}, query = {}, body } = call;
+        const w = await openWorld((_request, at) => at !== route ? undefined : rule.text ? new Response(String(answer)) : Response.json(answer),
+          limitsFor([route]), { ...policy, reads: { ...policy.reads, [route]: { ...rule, subresources: watched } } });
         await w.session.request(call).catch((error: Error) => { throw new Error(`An answer in reports was refused: ${error.message}`); });
-        const input = { path, query: { ...query, ...rule.fixedQuery }, body, files: call.files ?? [] };
-        for (const one of functions) if (one(input as never, (rule.text ? undefined : answer) as never, binding).length > 0) idle.delete(one);
         const reported = new Set(w.queue.observations.at(-1)?.subresources);
         const expected = new Set([...everyRead, ...wanted]);
         for (const id of expected) check(reported.has(id), `"${id}" was shown and not reported. Reported: ${[...reported].join(", ")}`);
@@ -701,7 +784,9 @@ export function createGateSecurityTests(options: GateSecurityOptions): GateCase[
       const use = (value: unknown, taken: ReadonlyMap<string, number>): void =>
         walk(rest, taken, value === undefined || value === null ? fragments : [...fragments, { name, id: String(value) }]);
       if (where !== "response" && where !== "body") {
-        const value = where === "query" ? fixed?.[path] ?? call.query?.[path] : where === "binding" ? binding[path] : call.path?.[path];
+        const texts = fixed?.[path];
+        const always = compiledOf.get(call.route)?.query[path]?.array === "comma" ? texts?.split(",") : texts;
+        const value = where === "query" ? always ?? call.query?.[path] : where === "binding" ? binding[path] : call.path?.[path];
         for (const one of [value].flat()) use(one, chosen);
         return;
       }
@@ -747,7 +832,10 @@ export function createGateSecurityTests(options: GateSecurityOptions): GateCase[
       const { description } = action;
       const card = JSON.stringify(description);
       const call = callFor(route);
-      check(card.includes(pathOf(route, call.path)), "The card does not show the exact path");
+      const request = description.fields?.find(({ label }) => label === "Exact request, sent once");
+      check(request && "value" in request && typeof request.value === "string", "The card does not show the exact request");
+      const [method, url = ""] = (request.kind === "json" ? JSON.parse(request.value) as string : request.value).split(" ");
+      check(method === route.split(" ")[0] && sameUrl(url, call), `The card shows ${request.value}, which is not the request that was made`);
       const sent = sentOf(route, call);
       if (sent !== undefined) {
         const shown = description.fields?.find(({ label }) => label === "Request body");
@@ -785,9 +873,14 @@ export function createGateSecurityTests(options: GateSecurityOptions): GateCase[
       const calls = w.calls(route);
       check(calls.length === 1, `The change was sent ${calls.length} times`);
       const call = callFor(route);
+      check(calls[0]!.method === route.split(" ")[0] && sameUrl(calls[0]!.url, call), `${calls[0]!.method} ${calls[0]!.url} was sent, which is not what was approved`);
       check(calls[0]!.headers.get("authorization") === `Bearer ${TOKEN}`, "The change was sent without the credentials");
       const sent = sentOf(route, call);
-      if (sent !== undefined && !call.files) check(JSON.stringify(await calls[0]!.json()) === JSON.stringify(sent), "Another body was sent than was approved");
+      if (compiledOf.get(route)?.body?.form) {
+        const entries = async (form: FormData): Promise<string> => JSON.stringify((await Promise.all([...form as Iterable<[string, string | File]>].map(async ([name, value]) =>
+          JSON.stringify([name, typeof value === "string" ? value : [value.name, value.type, await value.text()]])))).toSorted());
+        check(await entries(await calls[0]!.formData()) === await entries(payload({ ...call, body: sent }) as FormData), "Another form was sent than was approved");
+      } else if (sent !== undefined) check(JSON.stringify(await calls[0]!.json()) === JSON.stringify(sent), "Another body was sent than was approved");
     });
 
     add(`${route}: does not send a change from before a reconnect`, async () => {
@@ -883,6 +976,40 @@ export function createGateSecurityTests(options: GateSecurityOptions): GateCase[
       });
     }
 
+    for (const [name, source] of boundOf(route)) {
+      if (typeof source === "string" || binding[name] === undefined) continue;
+      add(`${route}: does not send a change whose item has moved to another ${name}`, async () => {
+        let moved = false;
+        const path = source.from.slice("response:".length).replace(/\?$/, "");
+        const w = await world((request, at) => moved && at === source.read ? Response.json(place(answerFor(source.read), path, () => "other")) : sending(done)(request, at));
+        const { actionId } = await queued(w);
+        moved = true;
+        const { applied, failed } = await w.gate.applyActions(MAIN, [actionId]);
+        check(applied.length === 0 && failed && w.calls(route).length === 0, `The change was sent to an item of another ${name}`);
+      });
+    }
+
+    if (rule.compare) add(`${route}: compares only for people who may see what is compared`, async () => {
+      let found: readonly string[] = [];
+      const compare: typeof rule.compare = async (...given) => {
+        const compared = await rule.compare!(...given);
+        found = compared.subresources;
+        return compared;
+      };
+      const w = await openWorld(sending(done), limitsFor([route]), { ...policy, writes: { ...policy.writes, [route]: { ...rule, compare } } });
+      await queued(w);
+      const anchor = w.queue.submitted[0]?.description.location?.anchor;
+      check(anchor !== undefined, "The card links to no comparison");
+      const preview = await w.session.previewChange(anchor);
+      check(preview.state === "waiting", `The change cannot be compared: ${"reason" in preview ? preview.reason : preview.state} If compare reads something, respond has to answer it`);
+      const reported = new Set(w.queue.observations.at(-1)?.subresources);
+      const expected = new Set([...everyRead, ...(rule.subresources ?? []).flatMap(one => expectedIds(one, callFor(route), undefined)), ...found]);
+      for (const id of expected) check(reported.has(id), `The comparison did not report "${id}"`);
+      for (const id of reported) check(expected.has(id), `The comparison reported "${id}", which nothing declares`);
+      w.queue.refuseObservations = true;
+      check((await w.session.previewChange(anchor)).state === "unavailable", "The comparison was shown to a workspace that may not see it");
+    });
+
     for (const shown of Object.keys(rule.overlay ?? {})) {
       add(`${route}: ${shown} can show it while it waits`, async () => {
         const w = await openWorld(sending(done), limitsFor([route, shown]));
@@ -912,6 +1039,12 @@ export function createGateSecurityTests(options: GateSecurityOptions): GateCase[
   return cases;
 }
 
+/** Another value of the same length, for an ID whose length the schema limits. */
+const otherThan = (value: string): string => {
+  const last = value.at(-1)!;
+  return value.slice(0, -1) + (/[0-8]/.test(last) ? Number(last) + 1 : last === "9" ? 8 : 0);
+};
+
 /** Texts a query parameter's schema does not allow. */
 function wrongTexts({ schema, array }: Param, definitions: Definitions): string[] {
   const s = resolveSchema(array ? resolveSchema(schema, definitions).items ?? {} : schema, definitions);
@@ -919,40 +1052,53 @@ function wrongTexts({ schema, array }: Param, definitions: Definitions): string[
     ...(s.enum ? ["not-one-of-them"] : []),
     ...(s.type === "integer" || s.type === "number" || s.type === "boolean" ? ["words"] : []),
     ...(s.type === "integer" ? ["1.5"] : []),
-    ...(s.maximum !== undefined ? [String(s.maximum + 1)] : []),
-    ...(s.minimum !== undefined ? [String(s.minimum - 1)] : []),
+    ...(s.maximum !== undefined && s.maximum + 1 !== s.maximum ? [String(s.maximum + 1)] : []),
+    ...(s.minimum !== undefined && s.minimum - 1 !== s.minimum ? [String(s.minimum - 1)] : []),
     ...(s.maxLength !== undefined && s.type === "string" && !array ? ["x".repeat(s.maxLength + 1)] : []),
   ];
 }
 
-/** Bodies the schema does not allow, each named by what is wrong with it. */
-function wrongBodies(schema: JsonSchema, good: unknown, definitions: Definitions): [string, unknown][] {
+/** Whether a schema says `test`, itself or in a part that all of it has to meet. */
+const says = (schema: JsonSchema, definitions: Definitions, test: (s: JsonSchema) => boolean): boolean => {
+  const s = resolveSchema(schema, definitions);
+  return test(s) || (s.allOf ?? []).some(part => says(part, definitions, test));
+};
+
+/**
+ * Bodies the schema does not allow, each named by what is wrong with it. Worked out from the schema
+ * alone: one left out because the gate accepts it would hide the very fault it is there to find.
+ * Past 2^53 a number and the next are the same, so such a limit is not tried.
+ */
+function wrongBodies(schema: JsonSchema, good: unknown, definitions: Definitions, form = false): [string, unknown][] {
   let deep: unknown = "x";
   for (let i = 0; i <= MAX_DEPTH; i++) deep = { deep };
-  const wrong: [string, unknown][] = [["a list as the body", [good]], ["a body nested too deep", deep]];
-  const from = isObject(good) ? good : {};
-  wrong.push(["an unknown field", { ...from, not_described: 1 }]);
   const s = resolveSchema(schema, definitions);
+  const from = isObject(good) ? good : {};
+  const wrong: [string, unknown][] = form ? [] : [["a body nested too deep", deep]];
+  if (!form && says(s, definitions, ({ type }) => type === "object")) wrong.push(["a list as the body", [good]]);
+  if (!isOpen(s, definitions)) wrong.push(["an unknown field", { ...from, not_described: 1 }]);
   for (const name of s.required ?? []) {
     const field = s.properties?.[name];
     if (field && isReadOnly(field, definitions)) continue;
     wrong.push([`a body without ${name}`, Object.fromEntries(Object.entries(from).filter(([key]) => key !== name))]);
   }
+  const { named } = fieldsOf(s, definitions);
   for (const [name, field] of Object.entries(s.properties ?? {})) {
     const f = resolveSchema(field, definitions);
     const add = (what: string, value: unknown): void => { wrong.push([`${name} ${what}`, { ...from, [name]: value }]); };
-    if (isReadOnly(field, definitions)) add("set, though only the provider sets it", sample(field, definitions, true));
-    if (f.type === "string" && !f.enum) add("as an object", { nested: true });
-    if (f.type === "integer" || f.type === "number") add("as text", "words");
-    if (f.enum && f.type !== undefined) add("not among its values", "not-one-of-them");
+    // Another part of the schema can describe the same field as one a caller sets.
+    if (named.get(name)?.every(one => isReadOnly(one, definitions))) add("set, though only the provider sets it", sample(field, definitions, true));
+    // A form writes everything as text, so there an object is only another text.
+    if (!form && f.type === "string" && !f.enum) add("as an object", { nested: true });
+    if (f.type !== undefined && f.type !== "string" && !f.enum) add("as text", "words");
+    if (f.enum) add("not among its values", "not-one-of-them");
     if (f.maxLength !== undefined && f.maxLength < 100_000) add("too long", "x".repeat(f.maxLength + 1));
     if (f.minLength) add("too short", "");
-    if (f.maximum !== undefined) add("too large", f.maximum + 1);
-    if (f.minimum !== undefined) add("too small", f.minimum - 1);
+    if (f.maximum !== undefined && f.maximum + 1 !== f.maximum) add("too large", f.maximum + 1);
+    if (f.minimum !== undefined && f.minimum - 1 !== f.minimum) add("too small", f.minimum - 1);
     if (f.maxItems !== undefined && f.maxItems < 1000) add("with too many entries", Array.from({ length: f.maxItems + 1 }, () => sample(f.items ?? {}, definitions, false)));
   }
-  // A schema can allow one of these after all, as one with free-form fields does.
-  return wrong.filter(([, body]) => bodyProblem(schema, body, definitions) !== undefined || !isOpen(schema, definitions));
+  return wrong;
 }
 
 /** Whether a body may hold fields the schema does not name. */
