@@ -1,7 +1,7 @@
 /** Keeps a request inside what the binding is to. */
 
 import { bindSources, type AnyPolicy, type Bind, type Read, type Refusal } from "./policy";
-import { fillPath, MissingValue, readSource, type CompiledRoute, type Values } from "./routes";
+import { fillPath, MissingValue, parseRequest, readSource, type CompiledRoute, type CompiledRoutes, type Values } from "./routes";
 import { baseOf, NotSent, saysMissing, send, type Connection, type Fetch } from "./send";
 import { isObject } from "./schema";
 
@@ -20,18 +20,28 @@ export function refusalOf(checked: Refusal): string | undefined {
   return checked?.refuse;
 }
 
-/** Reads for the gate's own checks. `used` says whether one ran, since a refusal may then show its result. */
-export function reader(connection: Connection, policy: AnyPolicy, fetch: Fetch): Read & { used: boolean } {
+/**
+ * Reads for the gate's own checks. `used` says whether one ran, since a refusal may then show its
+ * result. `ask` asks one route by name, for what its answer proves about the binding.
+ */
+export type Reader = Read & { used: boolean; ask(route: string, path: Readonly<Record<string, string>>): Promise<unknown> };
+
+export function reader(connection: Connection, policy: AnyPolicy, fetch: Fetch, routes: CompiledRoutes): Reader {
   const base = baseOf(connection, policy.baseUrl);
   const root = new URL(base);
-  const read = async (path: string): Promise<unknown> => {
+  const read = (async (path: string): Promise<unknown> => {
     const url = new URL(base + path);
     // A hook builds the path from a request's values. One left unencoded would move it elsewhere.
     if (!path.startsWith("/") || url.origin !== root.origin ||
         !url.pathname.startsWith(root.pathname.replace(/\/$/, "") + "/") ||
         `${url.origin}${url.pathname}${url.search}` !== base + path) throw new Error("A check needs an encoded path.");
     read.used = true;
-    const { status, headers, text } = await send({ method: "GET", url: url.href }, connection, fetch);
+    const { status, headers, text } = await send({ method: "GET", url: url.href }, connection, fetch).catch((error: unknown) => {
+      // Its message is written to be shown, as when the `fetch` it was given stops for its own reason.
+      if (error instanceof NotSent) throw error;
+      // A custom action's failure is kept with its message, and this one can hold an address or a header.
+      throw new Error("A check of what is live got no answer.");
+    });
     // "You may not see it" gets the answer of "it is not yours", in a hook as in a binding. An outage stays an outage.
     if (saysMissing({ status, headers, text })) throw new OutOfBounds();
     if (status !== 200 || text === undefined) throw new Error(`a check of what is live answered HTTP ${status}`);
@@ -41,8 +51,16 @@ export function reader(connection: Connection, policy: AnyPolicy, fetch: Fetch):
       // A parser's own message quotes the text, and this one reaches logs and approval cards.
       throw new Error("A check of what is live was not answered with JSON.");
     }
-  };
+  }) as Reader;
   read.used = false;
+  read.ask = async (route, path) => {
+    // The values can come from a request. One that makes this the path of another route would have
+    // that route's answer taken for proof. It names no item here, and is told no more than that.
+    const parsed = await parseRequest(new Request(base + fillPath(route, path)), base, routes,
+      name => policy.reads[name] ?? {}, { maxBodyBytes: 0, maxFiles: 0 });
+    if ("refuse" in parsed || parsed.compiled.route !== route) throw new OutOfBounds();
+    return await read(parsed.target);
+  };
   return read;
 }
 
@@ -52,7 +70,7 @@ export function reader(connection: Connection, policy: AnyPolicy, fetch: Fetch):
  */
 export async function checkBounds(
   { bind = {}, unbound }: { bind?: Bind; unbound?: Readonly<Record<string, string>> }, compiled: CompiledRoute,
-  policy: AnyPolicy, values: Values, read: Read,
+  policy: AnyPolicy, values: Values, read: Reader,
 ): Promise<void> {
   const { binding, input, response } = values;
   // Every rule the request itself can break is checked before the first question, so that a refused
@@ -83,7 +101,7 @@ export async function checkBounds(
           return [param, id];
         }));
         asks.push(async () => {
-          const asked = await read(guardPath(policy, source.read, { ...input.path, ...named }));
+          const asked = await read.ask(source.read, { ...input.path, ...named });
           expectAll(source.from, { ...values, response: asked }, fixed);
         });
       } else if (source.startsWith("response:")) {
@@ -105,19 +123,13 @@ export async function checkBounds(
   for (const ask of asks) await ask();
 }
 
-/** Where a check asks one of the policy's reads, with what that read always sends. */
-function guardPath(policy: AnyPolicy, route: string, path: Readonly<Record<string, string>>): string {
-  const query = new URLSearchParams(policy.reads[route]?.fixedQuery).toString().replaceAll("+", "%20");
-  return fillPath(route, path) + (query && `?${query}`);
-}
-
 /** Fails when a name the binding holds now leads to something else. */
-export async function checkPins(policy: AnyPolicy, binding: Values["binding"], read: Read): Promise<void> {
+export async function checkPins(policy: AnyPolicy, binding: Values["binding"], read: Reader): Promise<void> {
   for (const [name, { read: route, from }] of Object.entries(policy.pin ?? {})) {
     // An account-wide binding has no one item to check. `createHttpGate` had it say so.
     if (binding[name] === undefined) continue;
     const input = { path: binding, query: {}, body: undefined, files: [] };
-    const asked = await read(guardPath(policy, route, binding));
+    const asked = await read.ask(route, binding);
     expectAll(from, { input, binding, response: asked }, binding[name]!);
   }
 }

@@ -1,13 +1,15 @@
 import { expect, it, vi } from "vitest";
 import { ActionApplyError, ActionOutcomeUnknownError } from "@gadgets/gatekeeper-kit/actions";
 import { ActionFileStore } from "@gadgets/gatekeeper-kit/action-files";
-import { reader } from "../src/bounds";
-import { createHttpGate, type HttpGateOptions } from "../src/gate";
+import { reader as readerOf } from "../src/bounds";
+import { createHttpGate, NotSent, type HttpGateOptions } from "../src/gate";
 import type { AnyPolicy } from "../src/policy";
 import { fillPath, type CompiledRoute } from "../src/routes";
 import { bodyProblem, textProblem } from "../src/schema";
 import { FakeQueue, memoryStorage } from "../src/testing";
 
+const reader = (...args: [Parameters<typeof readerOf>[0], AnyPolicy, Parameters<typeof readerOf>[2]]) =>
+  readerOf(...args, { source: "fixture", definitions: {}, reserved: [], routes: [] });
 const connection = { generation: "1", headers: {}, secrets: ["private-marker"] };
 const policy: AnyPolicy = {
   provider: "Example", baseUrl: "https://example.test", bind: ["project"],
@@ -526,4 +528,67 @@ it("passes on an answer of text that has no body", async () => {
   const { session } = await over({ reads: { "GET /log": { ...everything, text: true } } }, { "GET /log": {} }, { fetch: async () => new Response(null, { status: 204 }) });
   const answer = await session.fetch(new Request(`${policy.baseUrl}/log`));
   expect([answer.status, await answer.text()]).toEqual([204, ""]);
+});
+
+it("takes no other route's answer for proof of what an item belongs to", async () => {
+  const asked: string[] = [];
+  const { session } = await over({
+    reads: { "GET /i/{i}": everything, "GET /i/all": everything },
+    writes: { "POST /a": { ...change, unbound: {}, bind: { project: { read: "GET /i/{i}", from: "response:project", with: { i: "body:item" } } } } },
+  }, { "GET /i/{i}": { path: { i: { schema: text } } }, "POST /a": { body: { schema: { type: "object", properties: { item: text } } } } }, {
+    fetch: async request => { asked.push(request.url); return Response.json({ project: "one" }); },
+    routes: { source: "fixture", definitions: {}, reserved: ["GET /i/mine"], routes: [
+      { route: "GET /i/{i}", path: { i: { schema: text } }, query: {} },
+      { route: "GET /i/all", path: {}, query: {} },
+      { route: "POST /a", path: {}, query: {}, body: { schema: { type: "object", properties: { item: text } } } },
+    ] },
+  });
+  for (const item of ["mine", "all", "a/b"]) {
+    await expect(session.request({ route: "POST /a", body: { item } })).rejects.toThrow("no such item");
+  }
+  expect(asked).toEqual([]);
+  await expect(session.request({ route: "POST /a", body: { item: "7" } })).resolves.toBeDefined();
+});
+
+it("does not send a change whose item left the binding while its state was read", async () => {
+  let live = "one";
+  const sent = vi.fn();
+  const { gate, session } = await over({
+    reads: { "GET /i/{i}": everything },
+    writes: { "PUT /i/{i}": { ...change, unbound: {}, bind: { project: { read: "GET /i/{i}", from: "response:project" } }, state: async () => { if (approving) live = "two"; return 1; } } },
+  }, { "GET /i/{i}": { path: { i: { schema: text } } }, "PUT /i/{i}": { path: { i: { schema: text } } } },
+  { fetch: async request => { if (request.method === "PUT") sent(); return Response.json({ project: live }); } });
+  let approving = false;
+  await session.request({ route: "PUT /i/{i}", path: { i: "1" } });
+  approving = true;
+  expect((await gate.applyActions(MAIN, [1])).failed?.message).toContain("no longer in this connection");
+  expect(sent).not.toHaveBeenCalled();
+});
+
+it("keeps what a failed connection says out of a hook's error", async () => {
+  const check = reader(connection, policy, async () => { throw new Error("connect 10.0.0.1 private-marker"); });
+  expect(await check("/items").catch(String)).toBe("Error: A check of what is live got no answer.");
+  const stopped = reader(connection, policy, async () => { throw new NotSent("the command stopped waiting"); });
+  await expect(stopped("/items")).rejects.toThrow("the command stopped waiting");
+});
+
+it("reads on while a change waits whose route a release removed", async () => {
+  const storage = memoryStorage();
+  const old = await over({ reads: { "GET /a": everything }, writes: { "POST /a": change } }, { "GET /a": {}, "POST /a": {} }, { storage });
+  await old.session.request({ route: "POST /a" });
+  const { gate, session } = await over({ reads: { "GET /a": everything } }, { "GET /a": {} }, { storage, fetch: async () => Response.json({ id: 1 }) });
+  expect((await session.request({ route: "GET /a" })).status).toBe(200);
+  expect((await gate.applyActions(MAIN, [1])).failed?.message).toContain("no longer supports");
+});
+
+it("sends a body as the type it was approved with, whatever the connection's headers say", async () => {
+  const types: (string | null)[] = [];
+  const { gate, session } = await over({ writes: { "POST /a": change, "POST /f": change } }, {
+    "POST /a": { body: { schema: { type: "object", properties: { title: text } }, type: "application/merge-patch+json" } },
+    "POST /f": { body: { form: true, schema: { type: "object", properties: { title: text } } } },
+  }, { connect: async () => ({ ...connection, headers: { "Content-Type": "application/json" } }), fetch: async request => { types.push(request.headers.get("content-type")); return Response.json({}); } });
+  await session.request({ route: "POST /a", body: { title: "x" } });
+  await session.request({ route: "POST /f", body: { title: "x" } });
+  expect(await gate.applyActions(MAIN, [1, 2])).toMatchObject({ applied: [1, 2] });
+  expect(types).toEqual(["application/merge-patch+json", expect.stringContaining("multipart/form-data; boundary=")]);
 });

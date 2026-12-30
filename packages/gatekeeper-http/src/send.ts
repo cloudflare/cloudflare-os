@@ -39,8 +39,10 @@ export async function send(out: Outgoing, connection: Connection, fetch: Fetch):
   // Built here rather than copied from the caller, whose own headers could override the method or
   // name another tenant.
   const headers = new Headers({ accept: out.accept ?? "application/json" });
-  if (out.contentType) headers.set("content-type", out.contentType);
   for (const [name, value] of Object.entries(connection.headers)) headers.set(name, value);
+  // The type belongs to the body, which was approved with it. `fetch` writes that of a form itself.
+  if (out.body !== undefined) headers.delete("content-type");
+  if (out.contentType) headers.set("content-type", out.contentType);
   // Following a redirect would send the credentials wherever it points.
   const response = await fetch(new Request(out.url, {
     method: out.method, headers, body: out.body, redirect: "manual",

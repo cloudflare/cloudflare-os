@@ -252,7 +252,7 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
       // asked for before a reconnect would alter, and approving that one is refused.
       const waiting = session.pending().filter(({ id, action }) => action.kind.includes(" ")
         && writes.isCurrent(id, action.payload, connection));
-      const read = reader(connection, policy, sending);
+      const read = reader(connection, policy, sending, routes);
       const values: Values = { input: parsed.input, binding };
       await checkBounds(rule, parsed.compiled, policy, values, read);
       await checkPins(policy, binding, read);
@@ -314,6 +314,8 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
         // From the answer as it came: an overlay can move an item elsewhere, and hiding can hide an ID.
         ids = reportedIds(rule.subresources, values, data);
         for (const { id, action: { payload } } of waiting) {
+        // One left over from an earlier release, whose route is gone. It is refused when it is applied.
+        if (!own(policy.writes ?? {}, payload.route)) continue;
           const { overlay = {}, subresources = [] } = writes.ruleOf(payload.route);
           const show = own(overlay, parsed.compiled.route) as ((...given: unknown[]) => unknown) | undefined;
           if (!show || !agrees(payload.input.path, parsed.input.path)) continue;
@@ -337,7 +339,7 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
 
     async function queueWrite(connection: Connection, parsed: Parsed, authorize: Report): Promise<Response> {
       const rule = writes.ruleOf(parsed.compiled.route);
-      const read = reader(connection, policy, sending);
+      const read = reader(connection, policy, sending, routes);
       const values = { input: parsed.input, binding };
       const ids = (rule.subresources ?? []).flatMap(one => subresourceIds(one, values));
       await checkBounds(rule, parsed.compiled, policy, values, read);
@@ -402,7 +404,7 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
         live();
         const connection = await connect();
         return writes.submit(session, connection, async () => {
-          const made = await prepare(reader(connection, policy, sending));
+          const made = await prepare(reader(connection, policy, sending, routes));
           live();
           return made as { kind: string; payload: unknown } | undefined;
         });
@@ -413,9 +415,10 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
         const found = await writes.find(anchor, session.undecided());
         if (!found) return { state: "settled" };
         const { write, generation } = found;
+      const unavailable = (reason: string): ChangePreview => ({ state: "unavailable", reason });
+      if (!own(policy.writes ?? {}, write.route)) return unavailable("This change is no longer offered, so approving it will not send it.");
         const { compare, state, subresources = [], bind, unbound } = writes.ruleOf(write.route);
-        const unavailable = (reason: string): ChangePreview => ({ state: "unavailable", reason });
-        if (!compare) return unavailable("This change has nothing to compare.");
+          if (!compare) return unavailable("This change has nothing to compare.");
         const title = writes.titleOf(write);
         let preview: ChangePreview;
         let compared: Compared;
@@ -426,7 +429,7 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
           }
           const absent = absentHeader(write.route, connection);
           if (absent) return unavailable(`The API requires a "${absent}" header, which the connection does not supply.`);
-          const read = reader(connection, policy, sending);
+          const read = reader(connection, policy, sending, routes);
           await checkPins(policy, binding, read);
           await checkBounds({ bind, unbound }, routes.routes.find(({ route }) => route === write.route)!, policy,
             writes.valuesOf(write), read);

@@ -192,7 +192,7 @@ export function createWrites(
     if (write.queuedAt && !await stillStands(write, connection, files)) {
       return stop("this gatekeeper's rules for it have changed since it was asked for");
     }
-    const read = reader(connection, policy, fetch);
+    const read = reader(connection, policy, fetch, routes);
     const inBounds = async (): Promise<void> => {
       await checkPins(policy, binding, read);
       await checkBounds(rule, compiledFor.get(write.route)!, policy, valuesOf(write), read);
@@ -205,6 +205,8 @@ export function createWrites(
       if (write.queuedAt && rule.state && canonical(state) !== write.state) {
         return stop("what it was prepared against has changed since");
       }
+      // It can have left the binding while `state` was read.
+      if (rule.state) await inBounds();
       // The Workshop may be applying this without a person, on a verdict an earlier release gave.
       if (unasked && !needsNoOne(rule, write.input, state)) return stop("this gatekeeper now wants a person to approve it");
     } catch (error) {
@@ -296,7 +298,7 @@ export function createWrites(
       }
       return connection;
     };
-    const read: Read & { used?: boolean } = async path => reader(await current(), policy, fetch)(path);
+    const read: Read & { used?: boolean } = async path => reader(await current(), policy, fetch, routes)(path);
     return {
       binding, read,
       async request(call) {
