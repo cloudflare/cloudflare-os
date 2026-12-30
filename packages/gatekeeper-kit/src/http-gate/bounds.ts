@@ -1,0 +1,127 @@
+/** Keeps a request inside what the binding is to. */
+
+import { bindSources, type AnyPolicy, type Bind, type Read, type Refusal } from "./policy";
+import { fillPath, MissingValue, readSource, type CompiledRoute, type Values } from "./routes";
+import { baseOf, NotSent, saysMissing, send, type Connection, type Fetch } from "./send";
+import { isObject } from "./schema";
+
+/** The item is another binding's, or is not there. Both get one answer, so neither can be probed. */
+export class OutOfBounds extends NotSent {
+  constructor() {
+    super("this connection has no such item");
+    // A hook cannot import this class, since the compiler loads the policy without the Workers runtime.
+    this.name = "NoSuchItem";
+  }
+}
+
+/** Why a `check` refuses. Throws where it says the item is not there. */
+export function refusalOf(checked: Refusal): string | undefined {
+  if (checked && "missing" in checked) throw new OutOfBounds();
+  return checked?.refuse;
+}
+
+/** Reads for the gate's own checks. `used` says whether one ran, since a refusal may then show its result. */
+export function reader(connection: Connection, policy: AnyPolicy, fetch: Fetch): Read & { used: boolean } {
+  const base = baseOf(connection, policy.baseUrl);
+  const read = async (path: string): Promise<unknown> => {
+    const url = new URL(base + path);
+    // A hook builds the path from a request's values. One left unencoded would move it elsewhere.
+    if (`${url.origin}${url.pathname}${url.search}` !== base + path) throw new Error("A check needs an encoded path.");
+    read.used = true;
+    const { status, headers, text } = await send({ method: "GET", url: url.href }, connection, fetch);
+    // "You may not see it" gets the answer of "it is not yours", in a hook as in a binding. An outage stays an outage.
+    if (saysMissing({ status, headers, text })) throw new OutOfBounds();
+    if (status !== 200 || text === undefined) throw new Error(`a check of what is live answered HTTP ${status}`);
+    return JSON.parse(text);
+  };
+  read.used = false;
+  return read;
+}
+
+/**
+ * Compares each value the binding fixes with the request's, asking the provider where only it knows.
+ * Call again with `response` for the rules that name one. A value that is not there is refused.
+ */
+export async function checkBounds(
+  { bind = {}, unbound }: { bind?: Bind; unbound?: Readonly<Record<string, string>> }, compiled: CompiledRoute,
+  policy: AnyPolicy, values: Values, read: Read,
+): Promise<void> {
+  const { binding, input, response } = values;
+  // Every rule the request itself can break is checked before the first question, so that a refused
+  // request never reaches the provider, in whichever order the policy lists its names.
+  const asks: (() => Promise<void>)[] = [];
+  const names = new Set([...(policy.bind ?? []), ...Object.keys(bind)]);
+  for (const name of names) {
+    const fixed = Object.hasOwn(binding, name) ? binding[name] : undefined;
+    if (fixed === undefined) continue;
+    const given = bindSources(bind).filter(([held]) => held === name).map(([, source]) => source);
+    const sources = given.length > 0 || !Object.hasOwn(compiled.path, name) ? given : [`path:${name}` as const];
+    if (sources.length === 0) {
+      if (unbound && Object.hasOwn(unbound, name) && unbound[name]) continue;
+      throw new NotSent(`this route reads beyond this connection's ${name}`);
+    }
+    for (const source of sources) {
+      if (isObject(source)) {
+        if (response !== undefined) continue;
+        const named = Object.fromEntries(Object.entries(source.with ?? {}).map(([param, from]) => {
+          const [id] = attempt(() => readSource(from, values)) ?? [];
+          if (id === undefined) throw new NotSent(`this connection covers one ${name}: ${from.replace(":", " ")} has to say which item this is`);
+          return [param, id];
+        }));
+        asks.push(async () => {
+          const asked = await read(fillPath(source.read, { ...input.path, ...named }));
+          expectAll(source.from, { ...values, response: asked }, fixed);
+        });
+      } else if (source.startsWith("response:")) {
+        if (response !== undefined) expectAll(source as `response:${string}`, values, fixed);
+      } else if (response === undefined) {
+        const held = attempt(() => readSource(source, values)) ?? [];
+        // A value may be left out only where another source still says which item this is.
+        const left = held.length === 0 && source.endsWith("?") && sources.length > 1;
+        if (!left && (held.length === 0 || held.some(value => value !== fixed))) {
+          throw new NotSent(`this connection covers one ${name}: set ${source.replace(":", " ").replace(/\?$/, "")} to "${fixed}"`);
+        }
+      }
+    }
+  }
+  for (const ask of asks) await ask();
+}
+
+/** Fails when a name the binding holds now leads to something else. */
+export async function checkPins(policy: AnyPolicy, binding: Values["binding"], read: Read): Promise<void> {
+  for (const [name, { read: route, from }] of Object.entries(policy.pin ?? {})) {
+    // An account-wide binding has no one item to check. `createHttpGate` had it say so.
+    if (binding[name] === undefined) continue;
+    const input = { path: binding, query: {}, body: undefined, files: [] };
+    const asked = await read(fillPath(route, binding));
+    expectAll(from, { input, binding, response: asked }, binding[name]!);
+  }
+}
+
+function expectAll(source: `response:${string}`, values: Values, fixed: string): void {
+  const steps = source.slice("response:".length).split(/\.|(?=\[[*]?\])/).filter(Boolean);
+  if (!holds(values.response, steps, fixed, false)) throw new OutOfBounds();
+}
+
+/**
+ * Whether an answer is only of what the binding fixes. `[]` is a page of items: each has to hold the
+ * value, and an empty page shows nothing of anyone's. `[*]` is what one item belongs to: some entry
+ * has to be the value, and an item that belongs to nothing is not the binding's.
+ */
+function holds(value: unknown, [step, ...rest]: readonly string[], fixed: string, inItem: boolean): boolean {
+  if (step === undefined) return (typeof value === "string" || typeof value === "number") && String(value) === fixed;
+  if (step === "[*]") return Array.isArray(value) && value.some(one => holds(one, rest, fixed, true));
+  if (step === "[]") {
+    return Array.isArray(value) && (value.length > 0 || !inItem) && value.every(one => holds(one, rest, fixed, true));
+  }
+  return isObject(value) && Object.hasOwn(value, step) && holds(value[step], rest, fixed, inItem);
+}
+
+function attempt<T>(run: () => T): T | undefined {
+  try {
+    return run();
+  } catch (error) {
+    if (error instanceof MissingValue) return undefined;
+    throw error;
+  }
+}

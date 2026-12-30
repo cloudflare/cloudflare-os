@@ -451,7 +451,8 @@ export type Step = [method: string, ...args: unknown[]];
  * binding a hook, a host returns a subclass from {@link GatekeeperTestHost.newQueue}.
  */
 export class RecordingQueue extends RpcTarget
-  implements Pick<ApprovalQueue, "submitAction" | "authorizeObservation" | "holdsAction"> {
+  implements Pick<ApprovalQueue,
+    "submitAction" | "authorizeObservation" | "holdsAction" | "requireLive"> {
   /** Each action submitted for approval, oldest first (append-only history). */
   readonly submitted: { actionId: number; description: ActionDescription }[] = [];
   /** Each observation authorized, oldest first. */
@@ -468,6 +469,9 @@ export class RecordingQueue extends RpcTarget
   async holdsAction(actionId: number): Promise<boolean> {
     return this.#held.has(actionId);
   }
+
+  /** The turn a scenario runs in never ends. */
+  async requireLive(): Promise<void> {}
 
   async authorizeObservation(description: ObservationDescription): Promise<void> {
     if (this.refuseObservations) throw new Error("The approval queue refused this observation.");

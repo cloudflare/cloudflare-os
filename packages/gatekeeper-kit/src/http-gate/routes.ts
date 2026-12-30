@@ -1,0 +1,321 @@
+/** Reads a request against the compiled routes, and finds the values that rules name in it. */
+
+import { pathSegment } from "../endpoint";
+import type { FileInfo, Input, ReadRule, Source, Subresource } from "./policy";
+import { bodyProblem, isObject, queryProblem, textProblem, type Definitions, type JsonSchema, type Param } from "./schema";
+import { formatSubresourceId } from "../subresource-ids";
+
+/** What the compiler keeps of one operation the policy names. */
+export type CompiledRoute = {
+  /** `METHOD /path`, exactly as the description writes it. */
+  route: string;
+  path: Record<string, Param>;
+  query: Record<string, Param>;
+  /** Headers the description requires, which the connection has to supply. */
+  headers?: string[];
+  /** `unsentOnly` is for a route that takes no body, whose policy adds fields for `check` alone. */
+  body?: { form?: true; required?: boolean; unsentOnly?: true; schema: JsonSchema };
+};
+
+/** The compiler's `routes.json`. */
+export type CompiledRoutes = {
+  /** SHA-256 of the description it was compiled from. */
+  source: string;
+  definitions: Record<string, JsonSchema>;
+  routes: CompiledRoute[];
+  /** Routes the policy leaves out that a parameter could spell, as `/items/export` is one of `/items/{id}`. */
+  reserved: string[];
+};
+
+/** A file as it was given. */
+export type UploadedFile = FileInfo & { bytes: Uint8Array };
+
+export type Limits = {
+  /** The most a request can hold, files and all. Defaults to 5 MiB. */
+  maxBodyBytes: number;
+  /** The most files in one form. Defaults to 20. */
+  maxFiles: number;
+};
+
+export type Parsed = {
+  compiled: CompiledRoute;
+  input: Input;
+  files: UploadedFile[];
+  /** The path and query the gate builds from the checked values, which is all that is ever sent. */
+  target: string;
+};
+
+/** The segments of a path, or `undefined` when a server could read them differently than the gate. */
+function decodePath(pathname: string): string[] | undefined {
+  try {
+    const segments = pathname.split("/").slice(1).map(decodeURIComponent);
+    return segments.some(s => s === "" || s === "." || s === ".." || /[\\\p{Cc}]/u.test(s)) ? undefined : segments;
+  } catch {
+    return undefined;
+  }
+}
+
+const paramName = (segment: string): string | undefined => /^\{(.+)\}$/.exec(segment)?.[1];
+
+/**
+ * Matches a method and path to a route. One that spells out more of the path wins. A path that also
+ * spells a word of another route, where this one has a parameter, is refused: which of the two the
+ * provider would take it for is its own affair, and the other may be one the policy leaves out.
+ */
+export function findRoute(
+  { routes, reserved }: Pick<CompiledRoutes, "routes" | "reserved">, method: string, segments: readonly string[],
+): { compiled: CompiledRoute; path: Record<string, string> } | undefined {
+  /** The route's own segments, if the path is one of its paths in any case. */
+  const match = (route: string): string[] | undefined => {
+    const [verb, path = ""] = route.split(" ");
+    const template = path.split("/").slice(1);
+    const fits = verb === method && template.length === segments.length
+      && template.every((s, i) => paramName(s) !== undefined || s.toLowerCase() === segments[i]!.toLowerCase());
+    return fits ? template : undefined;
+  };
+  const literals = (template: string[]): number => template.filter(s => paramName(s) === undefined).length;
+  const [found] = routes.flatMap(compiled => {
+    const template = match(compiled.route);
+    return template ? [{ compiled, template }] : [];
+  }).toSorted((a, b) => literals(b.template) - literals(a.template));
+  // Matched in any case to find another route however a lenient server would, but only the exact
+  // spelling is ever offered.
+  if (!found || !found.template.every((s, i) => paramName(s) !== undefined || s === segments[i])) return undefined;
+  const others = [...reserved, ...routes.map(({ route }) => route)].map(match);
+  if (others.some(other => other?.some((s, i) => paramName(s) === undefined && paramName(found.template[i]!) !== undefined))) {
+    return undefined;
+  }
+  const path = found.template.flatMap((s, i) => {
+    const name = paramName(s);
+    return name === undefined ? [] : [[name, segments[i]!] as const];
+  });
+  return { compiled: found.compiled, path: Object.fromEntries(path) };
+}
+
+/** Fills a route's path, encoding each value so that it stays one segment. */
+export const fillPath = (route: string, path: Readonly<Record<string, string>>): string =>
+  route.slice(route.indexOf(" ") + 1).replace(/\{([^}]+)\}/g, (_, name: string) => {
+    if (!Object.hasOwn(path, name)) throw new Error(`"${route}" needs a ${name}.`);
+    return pathSegment(path[name]!);
+  });
+
+const FILE_NAME = /^[\w@-][\w@ .-]*(\/[\w@-][\w@ .-]*)*$/;
+
+async function readForm(
+  bytes: Uint8Array, contentType: string, schema: JsonSchema, definitions: Definitions, maxFiles: number,
+): Promise<{ body: Record<string, unknown>; files: UploadedFile[] } | { refuse: string }> {
+  let form: FormData;
+  try {
+    form = await new Response(bytes, { headers: { "content-type": contentType } }).formData();
+  } catch {
+    return { refuse: "the body is not a form that can be read" };
+  }
+  const body: Record<string, unknown> = {};
+  const files: UploadedFile[] = [];
+  for (const [field, part] of form as unknown as Iterable<[string, string | File]>) {
+    const described = Object.hasOwn(schema.properties ?? {}, field) ? schema.properties![field]! : undefined;
+    if (!described) return { refuse: `the form cannot set ${field}` };
+    const binary = described.binary ?? described.items?.binary ?? false;
+    if (typeof part === "string") {
+      if (binary) return { refuse: `${field} has to be a file` };
+      if (Object.hasOwn(body, field)) return { refuse: `${field} is given more than once` };
+      // A form writes numbers and objects as text, so a value is read as what its schema allows.
+      let value: unknown = part;
+      if (textProblem({ schema: described }, field, [part], definitions) !== undefined || /^[[{]/.test(part)) {
+        try { value = JSON.parse(part); } catch { /* Stays text, which the schema then refuses. */ }
+      }
+      body[field] = value;
+      continue;
+    }
+    if (!binary) return { refuse: `${field} cannot be a file` };
+    if (files.length === maxFiles) return { refuse: `a form can hold at most ${maxFiles} files` };
+    if (!FILE_NAME.test(part.name)) return { refuse: `"${field}" needs a plain file name` };
+    if (!described.items && files.some(file => file.field === field)) return { refuse: `${field} is given more than once` };
+    const content = new Uint8Array(await part.arrayBuffer());
+    files.push({ field, name: part.name, type: part.type || "application/octet-stream", size: content.length, bytes: content });
+  }
+  return { body, files };
+}
+
+/** `schema` with the file fields taken out, which are checked as files rather than values. */
+function withoutFiles(schema: JsonSchema, files: readonly UploadedFile[]): JsonSchema {
+  const values = Object.entries(schema.properties ?? {}).filter(([, s]) => !s.binary && !s.items?.binary);
+  const given = new Set(files.map(file => file.field));
+  return {
+    ...schema, properties: Object.fromEntries(values),
+    required: schema.required?.filter(name => !given.has(name)),
+  };
+}
+
+/** The body to send: what the caller gave, without the fields that are only for `check`. */
+export function withoutUnsent(body: unknown, unsent: Readonly<Record<string, string>>, route: CompiledRoute): unknown {
+  if (!isObject(body)) return body;
+  if (route.body?.unsentOnly) return undefined;
+  return Object.fromEntries(Object.entries(body).filter(([name]) => !Object.hasOwn(unsent, name)));
+}
+
+/** What a policy says of a route's path and query. */
+export type QueryRule = Pick<ReadRule<unknown, unknown>, "slashes" | "symbols" | "query" | "fixedQuery">;
+
+/**
+ * Checks a request against the route it names. Everything the description does not cover is refused,
+ * in words that say what to change.
+ */
+export async function parseRequest(
+  request: Request, base: string, compiled: CompiledRoutes, rules: (route: string) => QueryRule, limits: Limits,
+): Promise<Parsed | { refuse: string; status?: number }> {
+  const url = new URL(request.url);
+  const root = new URL(base);
+  const prefix = root.pathname.replace(/\/$/, "");
+  if (url.origin !== root.origin || !url.pathname.startsWith(`${prefix}/`) || url.username || url.password) {
+    return { refuse: `only ${base} can be reached from here` };
+  }
+  const segments = decodePath(url.pathname.slice(prefix.length));
+  if (!segments) return { refuse: "the path is ambiguous" };
+  const match = findRoute(compiled, request.method, segments);
+  if (!match) return { refuse: `${request.method} ${url.pathname.slice(prefix.length)} is not offered here` };
+  const { compiled: route, path } = match;
+  const { definitions } = compiled;
+  const { slashes = [], symbols = [], query: offered, fixedQuery = {} } = rules(route.route);
+  for (const [name, value] of Object.entries(path)) {
+    if (value.includes("/") && !slashes.includes(name)) return { refuse: `${name} cannot contain "/"` };
+    if (/[#%?]/.test(value) && !symbols.includes(name)) return { refuse: `${name} cannot contain "#", "%" or "?"` };
+    // A server that decodes twice would read "%2F" as a slash. A "%" that starts no escape is safe.
+    if (/%[\da-f]{2}/i.test(value)) return { refuse: `${name} cannot contain a percent escape` };
+    if (value.split("/").some(part => part === "" || part === "." || part === "..")) return { refuse: `${name} is not a plain path` };
+    const problem = textProblem(route.path[name]!, name, [value], definitions);
+    if (problem) return { refuse: problem };
+  }
+  for (const name of url.searchParams.keys()) {
+    if (!Object.hasOwn(route.query, name)) continue;
+    if (Object.hasOwn(fixedQuery, name)) return { refuse: `the query cannot set ${name}, which is always "${fixedQuery[name]}"` };
+    if (offered && !offered.includes(name)) return { refuse: `the query cannot set ${name} here` };
+  }
+  // Added before anything is checked or drawn, so the card and the request are the same.
+  for (const [name, value] of Object.entries(fixedQuery)) url.searchParams.set(name, value);
+  const badQuery = queryProblem(route.query, url.searchParams, definitions);
+  if (badQuery) return { refuse: badQuery };
+
+  const bytes = await readBody(request, limits.maxBodyBytes);
+  if (!bytes) return { refuse: `a request can hold at most ${limits.maxBodyBytes} bytes`, status: 413 };
+  let body: unknown;
+  let files: UploadedFile[] = [];
+  if (bytes.length > 0) {
+    if (!route.body) return { refuse: "this route takes no body" };
+    const type = request.headers.get("content-type") ?? "";
+    if (route.body.form) {
+      if (!type.toLowerCase().startsWith("multipart/form-data")) return { refuse: "this route takes a form" };
+      const form = await readForm(bytes, type, route.body.schema, definitions, limits.maxFiles);
+      if ("refuse" in form) return form;
+      ({ body, files } = form);
+    } else {
+      try {
+        body = JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(bytes));
+      } catch {
+        return { refuse: "the body is not JSON" };
+      }
+    }
+    const problem = bodyProblem(route.body.form ? withoutFiles(route.body.schema, files) : route.body.schema, body, definitions);
+    if (problem) return { refuse: problem };
+  } else if (route.body?.required) {
+    return { refuse: "this route needs a body" };
+  }
+  // Sorted, so that one request has one spelling to approve and to compare.
+  const names = [...new Set(url.searchParams.keys())].toSorted();
+  const query = new URLSearchParams(names.flatMap(name => url.searchParams.getAll(name).map(value => [name, value])));
+  const search = query.toString().replaceAll("+", "%20");
+  return {
+    compiled: route,
+    input: {
+      path, body, files: files.map(({ bytes: _, ...info }) => info),
+      query: Object.fromEntries(names.map(name => {
+        const all = query.getAll(name);
+        const { array } = route.query[name]!;
+        return [name, array === "repeat" ? all : array === "comma" ? all[0]!.split(",") : all[0]!];
+      })),
+    },
+    files,
+    target: fillPath(route.route, path) + (search && `?${search}`),
+  };
+}
+
+/** A request's whole body, or `undefined` as soon as it is over `max`. */
+async function readBody(request: Request, max: number): Promise<Uint8Array | undefined> {
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for await (const chunk of request.body ?? []) {
+    size += chunk.byteLength;
+    if (size > max) return undefined;
+    chunks.push(chunk);
+  }
+  const whole = new Uint8Array(size);
+  let at = 0;
+  for (const chunk of chunks) { whole.set(chunk, at); at += chunk.byteLength; }
+  return whole;
+}
+
+/** What rules read values from. `response` is as the provider sent it, before anything is hidden. */
+export type Values = { input: Input; binding: Readonly<Record<string, string>>; response?: unknown };
+
+/** A value, and which entry of each list on the way to it was taken, by the path of the list. */
+type Found = { at: Readonly<Record<string, number>>; value: unknown };
+
+/** Each value at a source, with the list entries that led to it. */
+function valuesAt(source: Source, { input, binding, response }: Values): { found: Found[]; optional: boolean } {
+  const optional = source.endsWith("?");
+  const [, where, path] = /^(\w+):(.*?)\??$/.exec(source)!;
+  // Names of these can hold dots and brackets, as `team_ids[]` does.
+  if (where !== "body" && where !== "response") {
+    const value = (where === "binding" ? binding : where === "query" ? input.query : input.path)[path!];
+    return { found: [value ?? undefined].flat().map((one, i) => ({ at: Array.isArray(value) ? { [source]: i } : {}, value: one })), optional };
+  }
+  let found: Found[] = [{ at: {}, value: where === "body" ? input.body : response }];
+  let walked = `${where}:`;
+  for (const step of path!.split(/\.|(?=\[\])/).filter(Boolean)) {
+    walked += `${step}.`;
+    const list = walked;
+    found = found.flatMap(({ at, value }) => step === "[]"
+      ? Array.isArray(value) ? value.map((item, i) => ({ at: { ...at, [list]: i }, value: item })) : [{ at, value: undefined }]
+      : [{ at, value: isObject(value) && Object.hasOwn(value, step) ? value[step] : undefined }]);
+  }
+  return { found, optional };
+}
+
+const isId = (value: unknown): value is string | number =>
+  (typeof value === "string" && value !== "") || typeof value === "number";
+
+/** A rule named a value that is not there, so nothing can say whose data this is. */
+export class MissingValue extends Error {}
+
+/** Every value at `source`, as text. Throws {@link MissingValue} for one that has to be there and is not. */
+export function readSource(source: Source, values: Values): string[] {
+  const { found, optional } = valuesAt(source, values);
+  return found.flatMap(({ value }) => {
+    if (isId(value)) return [String(value)];
+    if (optional && (value === undefined || value === null)) return [];
+    throw new MissingValue(`There is no ${source}.`);
+  });
+}
+
+/**
+ * The IDs a rule reports. Values from the same entry of the same list go together, so an issue is
+ * never paired with another issue's repository, and values from unrelated lists each go with all of
+ * the other's. Where a list is empty or an optional value is absent, what the rest names is reported.
+ */
+export function subresourceIds(rule: Subresource, values: Values): string[] {
+  let rows: { at: Found["at"]; fragments: { name: string; id: string }[] }[] = [{ at: {}, fragments: [] }];
+  for (const [name, source] of Object.entries(rule)) {
+    const { found, optional } = valuesAt(source, values);
+    rows = rows.flatMap(row => {
+      const joined = found.filter(({ at }) => Object.entries(at).every(([list, i]) => (row.at[list] ?? i) === i));
+      if (joined.length === 0) return [row];
+      return joined.map(({ at, value }) => {
+        const both = { ...row.at, ...at };
+        if (isId(value)) return { at: both, fragments: [...row.fragments, { name, id: String(value) }] };
+        if (optional && (value === undefined || value === null)) return { at: both, fragments: row.fragments };
+        throw new MissingValue(`There is no ${source}.`);
+      });
+    });
+  }
+  return [...new Set(rows.filter(({ fragments }) => fragments.length > 0).map(({ fragments }) => formatSubresourceId({ fragments })))];
+}

@@ -1,0 +1,60 @@
+/**
+ * Changes that no single route of a policy can express -- a git push, a page read and then written
+ * back, a review sent in steps -- in the same queue as the ones that are.
+ */
+
+import type { ActionContext, ActionDefinition, TaggedAction } from "../actions";
+import type { GateCall, GateReply } from "./gate";
+import type { Read } from "./policy";
+
+/** What a custom action's handler may do at the provider through the gate. */
+export type GateHost = {
+  /**
+   * Reads what is live, as a policy's `check` does. Waiting changes are not laid over it and nothing
+   * is reported or hidden, so keep what it says out of cards and error messages.
+   */
+  read: Read;
+  /**
+   * Sends one of the policy's write routes now, under the decision being carried out. The route's
+   * schema, query rules, pins, bounds, `check`, `retryPolicy` and `refusedBy` all apply. Its `card`,
+   * `state` and `overlay` do not. Throws `SendFailed` for anything but success. Refused in `describe` and `recover`.
+   * A generated session class takes this as its gate, for the same calls by name.
+   */
+  request(call: GateCall): Promise<GateReply>;
+  /** What the binding is limited to, by name. */
+  readonly binding: Readonly<Record<string, string>>;
+};
+
+/** Why a send failed. `refused`: nothing changed. `not-sent`: worth trying again. `unknown`: it may have happened. */
+export class SendFailed extends Error {
+  readonly outcome: "refused" | "not-sent" | "unknown";
+  /** What the provider answered, if it did. */
+  readonly status?: number;
+
+  constructor(outcome: SendFailed["outcome"], message: string, status?: number) {
+    super(message);
+    this.name = "SendFailed";
+    this.outcome = outcome;
+    if (status !== undefined) this.status = status;
+  }
+}
+
+/** Thrown by a handler that undid what it did, or can find it again: the change stays waiting, to approve again. */
+export class Retry extends Error {}
+
+/** What `Gatekeeper.revertAction()` answers. A `message` says why nothing was undone. */
+export type RevertOutcome = void | { message?: string; canRetry?: boolean; restart?: boolean };
+
+/**
+ * A kit action beside the policy's routes. The gate always claims it before applying it, so one cut
+ * short stays unknown unless its `recover` can tell what became of it.
+ */
+export type GateAction<P> = Omit<ActionDefinition<P, GateHost>, "claimBeforeApply"> & {
+  /** Undoes an applied change. Declaring it keeps the record, with what `apply` returned as `action`. */
+  revert?(payload: P, gate: GateHost, ctx: ActionContext): Promise<RevertOutcome>;
+};
+
+export type GateActions<M> = { [K in keyof M]: GateAction<M[K]> };
+
+/** A waiting change as `journal` lists it. One of a route has a space in its kind, and its payload is the gate's own. */
+export type AnyAction<M> = TaggedAction<M> | { kind: `${string} ${string}`; payload: unknown };
