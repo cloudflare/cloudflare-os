@@ -1546,6 +1546,24 @@ describe("defineActions", () => {
       expect(journal.wasApplied(1)).toBe(false);
     });
 
+    it("records an unknown outcome without a hook though the record cannot be read again", async () => {
+      const journal = new ActionJournal<TaggedAction<{ execute: Sql }>>(makeKv(), { namespace: "pending" });
+      const run = vi.fn(async () => {
+        vi.spyOn(journal, "get").mockImplementationOnce(() => { throw new Error("storage unavailable"); });
+        throw new ActionOutcomeUnknownError("lost");
+      });
+      const actions = defineActions<Host, { execute: Sql }>({ execute: {
+        kind: { tag: "sql", label: "Run SQL" }, autoApprovable: true, delivery: "await-decision", describe: () => presentation, apply: run,
+      } }, { fence: "none" }).bind(journal, { ran: [] });
+      const id = journal.allocate({ kind: "execute", payload: { sql: "one" } });
+      journal.markSubmitted(id);
+      await actions.apply(id).catch(() => {});
+      vi.restoreAllMocks();
+      await actions.apply(id).catch(() => {});
+      expect(run).toHaveBeenCalledTimes(1);
+      expect(journal.get(id)).toMatchObject({ state: "failed", outcome: "unknown" });
+    });
+
     it("marks a batch that landed though its records cannot be read again", async () => {
       const kv = makeKv();
       const journal = new ActionJournal<TaggedAction<{ execute: Sql }>>(kv, { namespace: "pending" });

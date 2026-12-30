@@ -1002,8 +1002,10 @@ export function defineActions<Host, M extends Record<string, unknown>>(
               journal.markFailed(id, error.message);
               strandDependents(id, record);
             } else if (error instanceof ActionOutcomeUnknownError) {
-              // As stored: `apply` was handed `record`'s payload and may have changed it.
-              const found = await recover(id, journal.get(id) ?? record, context);
+              // As stored: `apply` was handed `record`'s payload and may have changed it. Read only for a
+              // hook, since a read that fails here would leave a change that may have landed pending.
+              const found: ActionRecovery<unknown> = definition.recover
+                ? await recover(id, journal.get(id) ?? record, context) : { outcome: "unknown" };
               if (found.outcome === "applied") return await settleApplied(id, record, found.action);
               if (found.outcome === "not-applied") {
                 journal.restorePending(id);
