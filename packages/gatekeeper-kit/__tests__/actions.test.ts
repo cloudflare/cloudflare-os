@@ -1546,6 +1546,22 @@ describe("defineActions", () => {
       expect(journal.wasApplied(1)).toBe(false);
     });
 
+    it("marks a batch that landed though its records cannot be read again", async () => {
+      const kv = makeKv();
+      const journal = new ActionJournal<TaggedAction<{ execute: Sql }>>(kv, { namespace: "pending" });
+      const run = vi.fn(async () => {
+        vi.spyOn(journal, "get").mockImplementationOnce(() => { throw new Error("storage unavailable"); });
+      });
+      const actions = defineActions<Host, { execute: Sql }>({ execute: {
+        kind: { tag: "sql", label: "Run SQL" }, autoApprovable: true, delivery: "await-decision", describe: () => presentation, apply: async () => {},
+      } }, { fence: "none", batch: { kinds: ["execute"], apply: run } }).bind(journal, { ran: [] });
+      const ids = ["one", "two"].map(sql => journal.allocate({ kind: "execute", payload: { sql } }));
+      for (const id of ids) journal.markSubmitted(id);
+      await actions.applyList({ branch: null }, ids).catch(() => {});
+      vi.restoreAllMocks();
+      expect(ids.map(id => journal.wasApplied(id))).toEqual([true, true]);
+    });
+
     it("marks the rest of a batch that landed, when one of it cannot be marked", async () => {
       const kv = makeKv();
       const journal = new ActionJournal<TaggedAction<{ execute: Sql }>>(kv, { namespace: "pending" });

@@ -310,7 +310,9 @@ export type ActionDefinition<Payload, Host> = {
    * It is asked only about claims made while the kind declared it, and always about the payload as
    * stored, whatever `apply` did to its own copy.
    *
-   * It must only look, since it can itself be cut short and asked again. Throw when the provider
+   * At the provider it must only look, since it can itself be cut short and asked again. An `applied`
+   * answer ends the action, so first finish what `apply` would have recorded here, such as
+   * `ProvisionalIds.bind()`, in a way that can be repeated. Dependents wait on that. Throw when the provider
    * cannot be asked now: nothing is settled, and the next apply asks again.
    * @param payload Stored action payload.
    * @param host Bound provider host.
@@ -1205,6 +1207,8 @@ export function defineActions<Host, M extends Record<string, unknown>>(
             claimedHere.add(id);
           }
         }
+        // Read before it is sent: a record that cannot be read afterwards still landed.
+        const kept = run.map(({ record }) => retains(record.action.kind));
         try {
           try {
             await options.batch!.apply(run.map(({ id, record }) => ({
@@ -1235,9 +1239,9 @@ export function defineActions<Host, M extends Record<string, unknown>>(
           // They all landed, so one record that cannot be cleared must not leave the rest unmarked:
           // the next apply would send those again.
           let unmarked: { error: unknown } | undefined;
-          for (const { id } of run) {
+          for (const [i, { id }] of run.entries()) {
             try {
-              if (retains(journal.get(id)?.action.kind)) journal.retain(id);
+              if (kept[i]) journal.retain(id);
               else journal.retire(id);
             } catch (error) {
               if (!journal.wasApplied(id) && journal.get(id)?.state !== "applied") unmarked ??= { error };
