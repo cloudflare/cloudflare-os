@@ -394,9 +394,9 @@ again.
   sharing.
 - **Not shown while waiting.** Moves, renames, a replaced file's content, copies of Docs, Sheets and
   Slides, and conversions show in listings and file content only once made.
-- **Copies and uploads** that make a new file take only the sharing of its folder. An upload over an
-  existing name needs `overwrite: true`. The file keeps its own sharing, so whoever could read it can
-  read the new content, and Drive keeps the replaced version for good.
+- **Copies and uploads** made through a Drive connection give a new file only the sharing of its
+  folder. An upload over an existing name needs `overwrite: true`. The file keeps its own sharing, so
+  whoever could read it can read the new content, and Drive keeps the replaced version for good.
 - **Another account.** A sharing change, move, copy or upload fails if another Google account is
   connected when it is approved. A comment, a rename or an edit to a Doc, Sheet or presentation is
   made as whichever account is connected then.
@@ -410,14 +410,16 @@ again.
 
 ### Creating, saving and converting files
 
+A file made in one of these ways can get the organization's default visibility for new files, which
+can be the whole organization. Only copies and uploads made through a Drive connection override it.
+
 - **Creating.** A new Doc, spreadsheet, presentation or Drive folder an agent asks for works as an
   empty one at once, but a spreadsheet takes no change until it exists. The approver picks the
   account and the folder. A Doc, Sheet or Slides create whose answer is lost can leave an extra file
   in the approver's Drive. `google.creation.file.created` logs each file's ID once Google answers.
 - **Saving.** A user can save a `.docx`, `.xlsx` or `.pptx` to Drive as a Google file, with no agent
-  and no queue. The new file gets the organization's default visibility for new files, which can be
-  the whole organization. Saving again replaces the content of the file the first save made, edits
-  made in Google included, and of no other file.
+  and no queue. Saving again replaces the content of the file the first save made, edits made in
+  Google included, and of no other file.
 - **Office files.** Google's APIs cannot edit one, so the picker offers **Convert** (`.xlsx`,
   `.xls`, `.xlsm`, `.ods`; `.docx`, `.doc`, `.odt`, `.rtf`; `.pptx`, `.ppt`, `.odp`). Drive makes a
   Google copy next to the original, or in My Drive if that folder takes no files. The original never
@@ -427,9 +429,13 @@ again.
 ## Auto-approval
 
 A user turns on a rule for one kind of action on one connection. A chat in **Auto** mode needs no
-rule: it applies every kind in the second column by itself. Code the workspace owner runs outside a
-chat, such as a gadget, normally applies its changes as it makes them, with no prompt, also those in
-the last column.
+rule. When a turn ends, all the chat's changes are accepted together, and only if every action
+waiting in it is of a kind in the second column: an email waiting to be sent holds back an archive
+too. Other chats do the same only if a rule covers every action and no gadget's code or bindings
+change. An action the agent waits for can apply sooner, with those before it on its connection.
+
+Code the workspace owner runs outside a chat, such as a gadget, normally applies its changes as it
+makes them, with no prompt, also those in the last column.
 
 | Resource | Kinds a rule can cover | Always waits for a person |
 |---|---|---|
