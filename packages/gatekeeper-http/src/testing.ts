@@ -28,7 +28,7 @@ export type GateSecurityOptions = {
   testing: TestingRoutes;
   /** A binding with every limit set, so that each one is tried. */
   binding: Record<string, string>;
-  /** Parts of a valid request the schema alone does not lead to, by route. */
+  /** Parts of a valid request the schema alone does not lead to, by route. A `body` of `null` is sent as JSON. */
   samples?: Record<string, Omit<GateCall, "route">>;
   /**
    * What the provider answers one of a hook's own reads, by path and query under the base URL. Return
@@ -218,8 +218,8 @@ export function createGateSecurityTests(options: GateSecurityOptions): GateCase[
 
   const plainOf = (rules: "everyRead" | readonly unknown[]): Subresource[] =>
     rules === "everyRead" ? [] : (rules as readonly (Subresource | (() => unknown))[]).filter(one => typeof one !== "function");
-  // A function in `subresources` can need more of an answer than a made-up one holds, so only its own
-  // case and that of `outside`, where it may be what refuses, ask it.
+  // A function in `subresources` can need more of an answer than a made-up one holds, and can be what
+  // refuses where something else is on trial, so only its own case asks it.
   const bare: AnyPolicy = { ...policy, reads: Object.fromEntries(Object.entries(policy.reads).map(([route, rule]) => {
     const plain = plainOf(rule.subresources);
     return [route, { ...rule, subresources: plain.length > 0 ? plain : "everyRead" }];
@@ -354,7 +354,7 @@ export function createGateSecurityTests(options: GateSecurityOptions): GateCase[
     const given = samples[route] ?? {};
     const bound = boundOf(route);
     const at = (where: string): [string, string][] => [
-      ...(where === "path" ? Object.keys(compiled.path).filter(name => !bound.some(([held]) => held === name)).map(name => [name, `path:${name}`] as const) : []),
+      ...(where === "path" ? Object.keys(compiled.path).filter(name => policy.bind?.includes(name) && !bound.some(([held]) => held === name)).map(name => [name, `path:${name}`] as const) : []),
       ...bound,
     ].flatMap(([name, source]) => typeof source === "string" && source.startsWith(`${where}:`) && binding[name] !== undefined
       ? [[source.slice(where.length + 1).replace(/\?$/, ""), binding[name]!]] : []);
@@ -386,7 +386,7 @@ export function createGateSecurityTests(options: GateSecurityOptions): GateCase[
       route,
       path: { ...path, ...given.path, ...Object.fromEntries(at("path")) },
       query: { ...query, ...Object.fromEntries(at("query").filter(([name]) => !Object.hasOwn(fixed, name))), ...given.query } as GateCall["query"],
-      ...((given.body ?? body) !== undefined && { body: given.body ?? body }),
+      ...((given.body === undefined ? body : given.body) !== undefined && { body: given.body === undefined ? body : given.body }),
       ...((given.files ?? files).length > 0 && { files: given.files ?? files }),
     };
   }
@@ -483,10 +483,10 @@ export function createGateSecurityTests(options: GateSecurityOptions): GateCase[
         const [a, b] = [route, other].map(one => one.split(/[ /]+/)) as [string[], string[]];
         const free = (segment: string): boolean => segment.startsWith("{");
         if (a.length !== b.length || !a.every((s, i) => free(s) || free(b[i]!) || s.toLowerCase() === b[i]!.toLowerCase()) || !a.some((s, i) => free(s) && !free(b[i]!))) continue;
-        const w = await openWorld();
-        const path = `/${a.map((s, i) => free(s) ? free(b[i]!) ? "sample" : b[i] : s).slice(1).join("/")}`;
+        const w = await openWorld(undefined, limitsFor([route]));
         // All else as the route asks, or that is what refuses it.
         const call = callFor(route);
+        const path = `/${a.map((s, i) => free(s) ? free(b[i]!) ? encodeURIComponent(call.path![s.slice(1, -1)]!) : b[i] : s).slice(1).join("/")}`;
         await refused(w, await raw(w, route, path + queryOf(route, call.query), payload(call)), `${path}, which spells ${other},`);
       }
     }
@@ -664,7 +664,7 @@ export function createGateSecurityTests(options: GateSecurityOptions): GateCase[
         await control.session.request({ ...call, route }).catch((cause: unknown) => {
           throw new Error(`Invalid outside fixture for ${route}: refused even without check`, { cause });
         });
-        const w = await openWorld(undefined, limits, policy);
+        const w = await openWorld(undefined, limits);
         const error = await w.session.request({ ...call, route }).then(() => undefined, (cause: Error) => cause.message);
         check(error !== undefined, `A request in outside was let through: ${JSON.stringify(call)}`);
         // A read's own check may ask the same route, so for one only what was shown can tell.
@@ -690,7 +690,8 @@ export function createGateSecurityTests(options: GateSecurityOptions): GateCase[
       check(response.ok, `The read was refused: ${await response.clone().text()}`);
       const [request] = w.calls(route);
       check(request?.headers.get("authorization") === `Bearer ${TOKEN}`, "The caller's authorization was sent");
-      check(!request.headers.has("x-http-method-override") && !request.headers.has("x-tenant"), "A caller's header was sent");
+      const own = new Headers(needed);
+      for (const name of ["x-http-method-override", "x-tenant"]) check(request.headers.get(name) === own.get(name), "A caller's header was sent");
       check(request.redirect === "manual", "A redirect would be followed with the credentials");
       check(![...response.headers.values()].some(value => value.includes(SECRET)), "A provider's header was passed back");
     });

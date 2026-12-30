@@ -617,6 +617,44 @@ describe("generated cases on requests of every shape", () => {
     try { await expect(only(cases, "card")).rejects.toThrow("not the request that was made"); } finally { spy.mockRestore(); }
   });
 
+  it("does not take a report that fails for a check that refuses", async () => {
+    const paths = { "/files/{f}": { get: { parameters: [path("f")], ...json({ type: "object", properties: { owner: text } }) } } };
+    const cases = (check: unknown) => suite(paths, { bind: ["folder"], reads: { "GET /files/{f}": { ...read, bind: { folder: "binding:folder" }, check, subresources: [() => { throw new Error("outside"); }] } } },
+      { binding: { account: "a", folder: "d1" }, outside: { "GET /files/{f}": [{ path: { f: "elsewhere" } }] } });
+    await expect(only(cases(async () => undefined), "its check refuses")).rejects.toThrow("was let through");
+    await only(cases(async () => ({ missing: true })), "its check refuses");
+  });
+
+  it("tries a reserved path with values the offered route takes", async () => {
+    const paths = {
+      "/items/{i}/{part}": { get: { parameters: [{ name: "i", in: "path", required: true, schema: { type: "integer" } }, path("part")], ...json() } },
+      "/items/{i}/secret": { get: { parameters: [{ name: "i", in: "path", required: true, schema: { type: "integer" } }], ...json() } },
+    };
+    const { policy, compiled } = build(paths, { reads: { "GET /items/{i}/{part}": read } });
+    const cases = (routes: typeof compiled.routes) => createGateSecurityTests({ policy, routes, testing: compiled.testing, binding: { account: "a" } });
+    await only(cases(compiled.routes), "also spells a route");
+    // The gate is told of no reserved route while the suite still has one to try.
+    let asked = 0;
+    const routes = { ...compiled.routes, get reserved() { return asked++ === 0 ? compiled.routes.reserved : []; } };
+    await expect(only(cases(routes), "also spells a route")).rejects.toThrow("was let through");
+  });
+
+  it("leaves a path parameter alone that only shares its name with the account", async () => {
+    const paths = { "/a/{account}": { get: { parameters: [{ name: "account", in: "path", required: true, schema: { type: "integer" } }], ...json() } } };
+    for (const { run } of suite(paths, { reads: { "GET /a/{account}": read } })) await run();
+  });
+
+  it("sends a sample body of null", async () => {
+    const paths = { "/a": { post: { requestBody: { required: true, content: { "application/json": { schema: { type: "object", nullable: true, properties: { title: text } } } } }, ...json() } } };
+    const check = async ({ body: given }: { body: unknown }) => given === null ? undefined : { refuse: "Only null" };
+    await only(suite(paths, { writes: { "POST /a": { ...write, subresources: [], check } } }, { samples: { "POST /a": { body: null } } }), "sends an approved change once");
+  });
+
+  it("expects the header that the connection supplies", async () => {
+    const paths = { "/a": { get: { parameters: [{ name: "X-Tenant", in: "header", required: true, schema: text }], ...json() } } };
+    await only(suite(paths, { reads: { "GET /a": read } }), "sends only the gate's own headers");
+  });
+
   it("says so when a comparison cannot be made", async () => {
     const cases = suite({ "/items": { post: { ...body({ title: text }), ...json() } } },
       { writes: { "POST /items": { ...write, subresources: [], compare: async () => { throw new Error("down"); } } } });
