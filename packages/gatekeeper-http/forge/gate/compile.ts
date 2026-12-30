@@ -27,22 +27,37 @@ export const METHODS = ["get", "post", "put", "patch", "delete", "head", "option
 export const isNode = (value: unknown): value is Node =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
+/** What a `$ref` points to in `doc`. */
+function pointee(ref: string, doc: Node): unknown {
+  if (!ref.startsWith("#/")) throw new Error(`"${ref}" cannot be followed.`);
+  return ref.slice(2).split("/").map(key => decodeURIComponent(key).replaceAll("~1", "/").replaceAll("~0", "~"))
+    .reduce<unknown>((at, key) => (isNode(at) || Array.isArray(at) ? (at as Node)[key] : undefined), doc);
+}
+
 /** `node`, or what its `$ref` points to in `doc`. */
 export function deref(node: unknown, doc: Node): Node {
   for (let hops = 0; isNode(node) && typeof node.$ref === "string"; hops++) {
-    if (hops > 20 || !node.$ref.startsWith("#/")) throw new Error(`"${node.$ref}" cannot be followed.`);
-    node = node.$ref.slice(2).split("/").map(key => decodeURIComponent(key).replaceAll("~1", "/").replaceAll("~0", "~"))
-      .reduce<unknown>((at, key) => (isNode(at) || Array.isArray(at) ? (at as Node)[key] : undefined), doc);
+    if (hops > 20) throw new Error(`"${node.$ref}" cannot be followed.`);
+    node = pointee(node.$ref, doc);
   }
   if (!isNode(node)) throw new Error("A $ref points to nothing.");
   return node;
+}
+
+/** A path item with what its `$ref` names. What stands beside the `$ref` is kept, and wins. */
+function pathItem(node: unknown, doc: Node, hops = 0): Node {
+  if (!isNode(node) || typeof node.$ref !== "string" || hops > 20) return deref(node, doc);
+  const { $ref, ...own } = node;
+  return { ...pathItem(pointee($ref as string, doc), doc, hops + 1), ...own };
 }
 
 /** Every operation of the description, by route. */
 export function operationsOf(doc: Node): Map<string, Operation> {
   const found = new Map<string, Operation>();
   for (const [path, value] of Object.entries(doc.paths as Node)) {
-    const item = deref(value, doc);
+    // An extension beside the paths can hold anything.
+    if (!path.startsWith("/")) continue;
+    const item = pathItem(value, doc);
     for (const method of METHODS) {
       if (!isNode(item[method])) continue;
       const node = item[method];
@@ -77,13 +92,13 @@ export class SchemaReader {
     this.#problem = problem;
   }
 
-  read(schema: unknown): JsonSchema {
+  read(schema: unknown, composed = false): JsonSchema {
     if (schema === true || schema === undefined) return { additionalProperties: true };
     if (!isNode(schema)) return { not: {} };
     const { $ref, ...beside } = schema;
     if (typeof $ref === "string") {
       const named = { $ref: this.#define($ref) };
-      const rest = this.read(beside);
+      const rest = this.read(beside, true);
       // OpenAPI 3.1 lets keywords stand beside a `$ref`, and 3.0 descriptions do it anyway.
       if (Object.keys(rest).length === 0) return named;
       const { nullable, readOnly, writeOnly, ...others } = rest;
@@ -92,6 +107,7 @@ export class SchemaReader {
         ...(nullable && { nullable }), ...(readOnly && { readOnly }), ...(writeOnly && { writeOnly }),
       };
     }
+    composed ||= ["allOf", "anyOf", "oneOf"].some(key => key in schema);
     const kept: Node = {};
     for (const [key, value] of Object.entries(schema)) {
       if (KEPT.includes(key)) kept[key] = value;
@@ -101,6 +117,15 @@ export class SchemaReader {
         kept.properties = Object.fromEntries(Object.entries(value as Node).map(([name, field]) => [name, this.read(field)]));
       } else if (key === "items" || key === "not") kept[key] = this.read(value);
       else if (key === "additionalProperties" || key === "unevaluatedProperties") {
+        // Beside other schemas it leaves out the fields those describe, which `additionalProperties`
+        // does not. An answer is not checked, so there it only has to be looked through.
+        if (key === "unevaluatedProperties" && composed && this.#strict) {
+          // `false` is what the gate does with any field no part describes. Beside alternatives it means
+          // the fields of the one that matched, which the gate does not work out.
+          const plain = value === true || value === false && !("anyOf" in schema || "oneOf" in schema);
+          if (!plain) this.#problem("the gate cannot check unevaluatedProperties beside other schemas");
+          continue;
+        }
         kept.additionalProperties ??= typeof value === "boolean" ? value
           : isNode(value) && Object.keys(value).length === 0 ? true : this.read(value);
       } else if (["allOf", "anyOf", "oneOf"].includes(key)) kept[key] = (value as unknown[]).map(part => this.read(part));
@@ -137,24 +162,37 @@ export class SchemaReader {
   }
 }
 
-const isJson = (type: string): boolean => /^application\/([\w.-]+\+)?json\b/i.test(type);
+const isJson = (type: string): boolean => /^application\/([\w.-]+\+)?json\s*(;|$)/i.test(type);
+const isPlainJson = (type: string): boolean => /^application\/json\s*(;|$)/i.test(type);
+/** The JSON media type to use of those an operation lists, `application/json` where it is one. */
+const jsonType = (content: Node): string | undefined => {
+  const types = Object.keys(content).filter(isJson);
+  return types.find(isPlainJson) ?? types[0];
+};
 export const jsonOf = (content: unknown): Node | undefined => {
   if (!isNode(content)) return undefined;
-  const type = Object.keys(content).find(isJson);
+  const type = jsonType(content);
   return type === undefined ? undefined : content[type] as Node;
 };
 
-/** All declared JSON success variants, including alternate media types and fallback responses. */
-export function responseSchema({ node }: Operation, doc: Node): unknown {
-  const schemas: unknown[] = [];
+/** The JSON an operation answers a success with, one schema per status and media type, and whether one has no body. */
+export function successes({ node }: Operation, doc: Node, counts: (status: string) => boolean): { schemas: unknown[]; empty: boolean } {
+  const schemas = new Map<string, unknown>();
+  let empty = false;
   for (const [status, response] of Object.entries((node.responses ?? {}) as Node)) {
-    if (!status.startsWith("2") && status !== "default") continue;
-    const content = deref(response, doc).content;
-    if (!isNode(content)) continue;
+    if (!counts(status)) continue;
+    const { content } = deref(response, doc);
+    if (!isNode(content) || Object.keys(content).length === 0) { empty = true; continue; }
     for (const [media, variant] of Object.entries(content)) {
-      if (isJson(media) && isNode(variant) && variant.schema !== undefined) schemas.push(variant.schema);
+      if (isJson(media) && isNode(variant) && variant.schema !== undefined) schemas.set(JSON.stringify(variant.schema), variant.schema);
     }
   }
+  return { schemas: [...schemas.values()], empty };
+}
+
+/** Every answer the gate could show as a success, for the audit: `default` covers a 2xx that is not described. */
+export function responseSchema(operation: Operation, doc: Node): unknown {
+  const { schemas } = successes(operation, doc, status => status.startsWith("2") || status === "default");
   return schemas.length > 1 ? { anyOf: schemas } : schemas[0];
 }
 
@@ -174,19 +212,18 @@ function compileRoute(
       continue;
     }
     if (where !== "path" && where !== "query") continue;
-    if (parameter.content || (style !== undefined && style !== (where === "path" ? "simple" : "form"))) {
-      const report = where === "path" || required ? problem : note;
-      report(`${where} parameter "${name}" has a form the gate cannot check, so setting it is refused`);
-      continue;
-    }
+    const refuse = (): void => (where === "path" || required ? problem : note)(
+      `${where} parameter "${name}" has a form the gate cannot check, so setting it is refused`);
+    if (parameter.content || (style !== undefined && style !== (where === "path" ? "simple" : "form"))) { refuse(); continue; }
     const schema = reader.read(parameter.schema);
+    if (!isText(schema, reader.definitions, where === "query")) { refuse(); continue; }
     if (where === "path") path[name] = { schema };
     else {
       const array = isArraySchema(schema, reader.definitions);
       query[name] = { schema, ...(required && { required }), ...(array && { array: explode === false ? "comma" : "repeat" }) };
     }
   }
-  for (const [, name] of operation.route.matchAll(/\{([^}]+)\}/g)) {
+  for (const [, name] of operation.route.matchAll(/\{([^{}]+)\}/g)) {
     if (!path[name!]) { note(`path parameter "${name}" is not described, so any text is accepted`); path[name!] = { schema: { type: "string" } }; }
   }
   let body: CompiledRoute["body"];
@@ -198,7 +235,11 @@ function compileRoute(
     else {
       let schema = reader.read((json ?? form)!.schema);
       if (!json) while (schema.$ref !== undefined) schema = reader.definitions[schema.$ref]!;
-      body = { schema, ...(!json && { form: true }), ...(request.required === true && { required: true }) };
+      if (!json && (schema.allOf ?? schema.anyOf ?? schema.oneOf)) {
+        problem("its form combines schemas, so the gate cannot tell its fields apart");
+      }
+      const type = json && jsonType(request.content as Node);
+      body = { schema, ...(!json && { form: true }), ...(type && !isPlainJson(type) && { type }), ...(request.required === true && { required: true }) };
     }
   }
   return { route: operation.route, path, query, ...(headers.length > 0 && { headers }), ...(body && { body }) };
@@ -217,6 +258,15 @@ function withUnsent(
   return { ...(body ?? { unsentOnly: true }), schema: { ...schema, properties: { ...schema.properties, ...added } } };
 }
 
+/** Whether some value of `schema` can be written as text, or where `list` says so as a list of texts. */
+function isText(schema: JsonSchema, definitions: Record<string, JsonSchema>, list: boolean): boolean {
+  const { type, properties, items, allOf = [], anyOf = [], oneOf = [] } = resolveSchema(schema, definitions);
+  if (type === "object" || properties) return false;
+  if (type === "array") return list && (items === undefined || isText(items, definitions, false));
+  const some = (parts: readonly JsonSchema[]): boolean => parts.length === 0 || parts.some(part => isText(part, definitions, list));
+  return allOf.every(part => isText(part, definitions, list)) && some(anyOf) && some(oneOf);
+}
+
 function isArraySchema(schema: JsonSchema, definitions: Record<string, JsonSchema>): boolean {
   while (schema.$ref !== undefined) schema = definitions[schema.$ref]!;
   return schema.type === "array" || (schema.allOf ?? []).some(part => isArraySchema(part, definitions));
@@ -224,7 +274,8 @@ function isArraySchema(schema: JsonSchema, definitions: Record<string, JsonSchem
 
 /** Whether some path fits both routes, and spells a word of `other` where `offered` has a parameter. */
 function couldSpell(offered: string, other: string): boolean {
-  const [a, b] = [offered, other].map(route => route.split(/[ /]+/)) as [string[], string[]];
+  // In any case, as `findRoute` looks for a conflict: some servers read `/Items` as `/items`.
+  const [a, b] = [offered, other].map(route => route.toLowerCase().split(/[ /]+/)) as [string[], string[]];
   const free = (segment: string): boolean => /^\{[^{}]+\}$/.test(segment);
   return a.length === b.length && a.every((s, i) => free(s) || free(b[i]!) || s === b[i])
     && a.some((s, i) => free(s) && !free(b[i]!));
@@ -256,7 +307,7 @@ export function compile(doc: Node, policy: AnyPolicy, source: string): Compiled 
     const operation = operations.get(route);
     if (!operation) {
       const path = route.split(" ")[1];
-      const near = [...operations.keys()].filter(known => known.split(" ")[1]?.replace(/\{[^}]+\}/g, "{}") === path?.replace(/\{[^}]+\}/g, "{}"));
+      const near = [...operations.keys()].filter(known => known.split(" ")[1]?.replace(/\{[^{}]+\}/g, "{}") === path?.replace(/\{[^{}]+\}/g, "{}"));
       problem(`the API describes no such route${near.length > 0 ? `. It has ${near.join(", ")}` : ""}`);
       continue;
     }
@@ -269,15 +320,22 @@ export function compile(doc: Node, policy: AnyPolicy, source: string): Compiled 
     const schema = responseSchema(operation, doc);
     if (schema !== undefined) answers[route] = responses.read(schema);
   }
-  // Only whole segments can be reserved at runtime. Treat mixed segments as wildcards
-  // when checking for possible overlap, never as literals that the matcher could miss.
+  // Only whole segments can be reserved at runtime. One that mixes text and a parameter, such as
+  // `search(q='{q}')`, is a problem where an offered route could hold it. Text that differs cannot.
+  const parted = (route: string): string[] => route.toLowerCase().split(/[ /]+/);
+  const mixed = (part: string): boolean => /[{}]/.test(part) && !/^\{[^{}]+\}$/.test(part);
+  const meets = (part: string, offered: string): boolean => {
+    if (/[{}]/.test(offered) || /^\{[^{}]+\}$/.test(part)) return true;
+    const [first = "", ...rest] = part.split(/\{[^{}]*\}/);
+    return rest.length === 0 ? part === offered : offered.length >= part.replace(/\{[^{}]*\}/g, "").length
+      && offered.startsWith(first) && offered.endsWith(rest.at(-1)!);
+  };
   for (const route of operations.keys()) {
-    const parts = route.split(/[ /]+/);
-    if (!parts.some(part => /[{}]/.test(part) && !/^\{[^{}]+\}$/.test(part))) continue;
+    const parts = parted(route);
+    if (!parts.some(mixed)) continue;
     const overlaps = named.some(name => {
-      const offered = name.split(/[ /]+/);
-      return offered.length === parts.length && parts.every((part, i) =>
-        part === offered[i] || /[{}]/.test(part) || /[{}]/.test(offered[i]!));
+      const offered = parted(name);
+      return offered.length === parts.length && parts.every((part, at) => meets(part, offered[at]!));
     });
     if (overlaps) problems.push(`${route}: path parameters must occupy a whole segment`);
   }

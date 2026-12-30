@@ -4,7 +4,13 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
+import { parse } from "@cloudflare/forge";
+import { compile, type Node } from "../forge/gate/compile";
+import { describe as describeApi } from "../forge/gate/document";
+import { lint } from "../forge/gate/lint";
+import { files } from "../forge/plugin/index";
 import { doc } from "../forge/plugin/types";
+import type { AnyPolicy } from "../src/policy";
 
 const fixture = join(import.meta.dirname, "fixtures");
 const bin = join(import.meta.dirname, "..", "bin", "gate-routes.ts");
@@ -74,4 +80,143 @@ it("keeps an optional body with required fields separate in the generated method
   const result = spawnSync(process.execPath, [bin, from, "--policy", policy, "--out", out, "--session", "S"], { encoding: "utf8" });
   expect(result.status, result.stderr).toBe(0);
   expect(readFileSync(join(out, "session.d.ts"), "utf8")).toMatch(/recordItems\(request\?:\s*\{\s*body\?:/);
+});
+
+const text = { type: "string" };
+const answers = (schema: object = { type: "object", properties: { id: text } }) => ({ 200: { description: "", content: { "application/json": { schema } } } });
+const query = (name: string, schema: object, required = false) => ({ name, in: "query", required, schema });
+const id = { name: "id", in: "path", required: true, schema: text };
+const plain = { title: "It", subresources: "everyRead" };
+const change = { kind: { tag: "add", label: "Add" }, autoApprovable: false, retryPolicy: "never", card: () => ({ title: "Add" }) };
+const takes = (content: object) => ({ requestBody: { required: true, content }, responses: answers() });
+/** What the compiler makes of `paths` under a policy, and what it says is wrong. */
+function make(paths: object, rules: object, components: object = {}) {
+  const spec: Node = { openapi: "3.1.0", info: { title: "T", version: "1" }, paths, components };
+  const policy = { provider: "T", baseUrl: "https://t.test", everyRead: [{ account: "binding:account" }], reads: {}, ...rules } as unknown as AnyPolicy;
+  const compiled = compile(spec, policy, "");
+  const described = describeApi(spec, policy, compiled, "Session");
+  return { compiled, problems: [...lint(policy, compiled), ...described.problems].join("\n"),
+    types: () => files(parse(JSON.stringify(described.doc))).find(({ path }) => path === "session.d.ts")!.content as string,
+    policyTypes: () => files(parse(JSON.stringify(described.doc))).find(({ path }) => path === "api.d.ts")!.content as string };
+}
+
+describe("what the compiler makes of a description", () => {
+  it("reserves a route that differs from an offered one only in case", () => {
+    const { compiled } = make({ "/Items/{id}": { get: { parameters: [id], responses: answers() } }, "/items/export": { get: { responses: answers() } } },
+      { reads: { "GET /Items/{id}": { ...plain, name: "items.get" } } });
+    expect(compiled.routes.reserved).toEqual(["GET /items/export"]);
+    const mixed = make({ "/Items/{id}": { get: { parameters: [id], responses: answers() } }, "/items/{id}.json": { get: { responses: answers() } } },
+      { reads: { "GET /Items/{id}": { ...plain, name: "items.get" } } });
+    expect(mixed.problems).toContain("GET /items/{id}.json: path parameters must occupy a whole segment");
+  });
+
+  it("passes over a mixed segment whose text no offered route holds", () => {
+    const paths = (offered: string) => ({ "/me/search(q='{q}')": { get: { responses: answers() } }, [offered]: { get: { responses: answers() } } });
+    const problems = (offered: string) => make(paths(offered), { reads: { [`GET ${offered}`]: { ...plain, name: "a.get" } } }).problems;
+    expect(problems("/me/messages")).toBe("");
+    for (const offered of ["/me/{id}", "/me/Search(q='x')"]) expect(problems(offered)).toContain("whole segment");
+  });
+
+  it.each(["allOf", "anyOf", "oneOf"])("asks about a field that is writeOnly inside %s", key => {
+    const schema = { type: "object", properties: { note: { [key]: [{ type: "string" }, { writeOnly: true }] } } };
+    expect(make({ "/a": { get: { responses: answers(schema) } } }, { reads: { "GET /a": { ...plain, name: "a.get" } } }).problems).toContain("note");
+  });
+
+  it("asks about a list or map whose entries are writeOnly", () => {
+    const hidden = { type: "string", writeOnly: true };
+    const schema = { type: "object", properties: { notes: { type: "array", items: hidden }, marks: { type: "object", additionalProperties: hidden } } };
+    const { problems } = make({ "/a": { get: { responses: answers(schema) } } }, { reads: { "GET /a": { ...plain, name: "a.get" } } });
+    expect(problems).toContain("notes");
+    expect(problems).toContain("marks");
+  });
+
+  it("types every success, and one without a body as undefined, but not an error", () => {
+    const of = (name: string) => ({ description: "", content: { "application/json": { schema: { type: "object", required: [name], properties: { [name]: text } } } } });
+    const { types, policyTypes } = make({
+      "/a": { get: { responses: { 200: of("whole"), 204: { description: "" }, 206: of("part"), default: of("error") } } },
+      "/b": { get: { responses: { default: of("only") } } },
+    }, { reads: { "GET /a": { ...plain, name: "a.get" }, "GET /b": { ...plain, name: "b.get" } } });
+    for (const made of [types(), policyTypes()]) {
+      expect(made).toMatch(/whole: string[^]*\|[^]*part: string[^]*\| undefined/);
+      expect(made).not.toContain("error: string");
+      expect(made).toContain("only: string");
+    }
+  });
+
+  it("refuses a needed parameter that no query can write, and leaves out one that is not needed", () => {
+    const rules = { reads: { "GET /a": { ...plain, name: "a.get", query: undefined } } };
+    const where = { type: "object", properties: { name: text } };
+    expect(make({ "/a": { get: { parameters: [query("where", where, true)], responses: answers() } } }, rules).problems).toContain("\"where\" has a form");
+    expect(make({ "/a": { get: { parameters: [query("where", { type: "array", items: where }, true)], responses: answers() } } }, rules).problems).toContain("\"where\" has a form");
+    const { compiled, problems } = make({ "/a": { get: { parameters: [
+      query("where", where), query("ids", { type: "array", items: { type: "integer" } }), query("any", { oneOf: [where, text] }),
+    ], responses: answers() } } }, rules);
+    expect(problems).toBe("");
+    expect(Object.keys(compiled.routes.routes[0]!.query)).toEqual(["ids", "any"]);
+  });
+
+  it("offers a file as a file when a $ref describes it", () => {
+    const schemas = { File: { type: "string", format: "binary" } };
+    const form = { type: "object", required: ["file"], properties: {
+      file: { $ref: "#/components/schemas/File" }, more: { type: "array", items: { $ref: "#/components/schemas/File" } }, note: text,
+    } };
+    const { types, problems } = make({ "/a": { post: takes({ "multipart/form-data": { schema: form } }) } }, { writes: { "POST /a": { ...change, name: "a.add" } } }, { schemas });
+    expect(problems).toBe("");
+    expect(types()).toContain('FormFile<"file" | "more">');
+    expect(types()).not.toMatch(/^ *(file|more)\??: /m);
+    const parts = { allOf: [form, { type: "object" }] };
+    expect(make({ "/a": { post: takes({ "multipart/form-data": { schema: parts } }) } }, { writes: { "POST /a": { ...change, name: "a.add" } } }, { schemas }).problems)
+      .toContain("form combines schemas");
+  });
+
+  it("keeps the operations beside a path's $ref, and passes over extensions", () => {
+    const { compiled, problems } = make({
+      "/a/{id}": { $ref: "#/components/pathItems/Shared", parameters: [id], head: { responses: answers() } }, "x-notes": "not a path",
+    }, { reads: { "GET /a/{id}": { ...plain, name: "a.get" } } }, { pathItems: { Shared: { get: { responses: answers() } } } });
+    expect(problems).toBe("");
+    expect([...compiled.operations.keys()]).toEqual(["GET /a/{id}", "HEAD /a/{id}"]);
+    expect(compiled.testing.denied).toEqual(["HEAD /a/{id}"]);
+  });
+
+  it("sends the JSON media type a route takes, application/json where it is one of them", () => {
+    const schema = { type: "object", properties: { a: text } };
+    const type = (...types: string[]) => make({ "/a": { post: takes(Object.fromEntries(types.map(one => [one, { schema }]))) } },
+      { writes: { "POST /a": { ...change, name: "a.add" } } });
+    expect(type("application/merge-patch+json").compiled.routes.routes[0]!.body).toMatchObject({ type: "application/merge-patch+json" });
+    expect(type("application/json-patch+json", "application/json; charset=utf-8").compiled.routes.routes[0]!.body).not.toHaveProperty("type");
+    expect(type("application/json-seq").problems).toContain("neither JSON nor a form");
+  });
+
+  it("refuses to bind through a read that needs a parameter nothing gives it", () => {
+    const paths = {
+      "/items/{id}": { get: { parameters: [id, query("scope", text, true)], responses: answers({ type: "object", properties: { account: text } }) },
+        delete: { parameters: [id], responses: answers() } },
+    };
+    const rules = (fixed: object) => ({ bind: ["account"], reads: { "GET /items/{id}": { ...plain, name: "items.get", bind: { account: "response:account" }, query: ["scope"], ...fixed } },
+      writes: { "DELETE /items/{id}": { ...change, name: "items.remove", bind: { account: { read: "GET /items/{id}", from: "response:account" } } } } });
+    expect(make(paths, rules({})).problems).toContain('needs the query parameter "scope"');
+    expect(make(paths, rules({ query: undefined, fixedQuery: { scope: "all" } })).problems).toBe("");
+  });
+
+  it.each([
+    [{ allOf: [{ properties: { score: { type: "integer" } } }], unevaluatedProperties: text }, true],
+    [{ allOf: [{ properties: { score: { type: "integer" } } }], unevaluatedProperties: true }, false],
+    [{ $ref: "#/components/schemas/Score", unevaluatedProperties: false }, false],
+    [{ allOf: [{ properties: { score: { type: "integer" } } }], unevaluatedProperties: false }, false],
+    [{ oneOf: [{ properties: { score: { type: "integer" } } }], unevaluatedProperties: false }, true],
+    [{ properties: { score: { type: "integer" } }, unevaluatedProperties: text }, false],
+  ])("refuses unevaluatedProperties only where it means more than additionalProperties", (schema, refused) => {
+    const { problems } = make({ "/a": { post: takes({ "application/json": { schema: { type: "object", ...schema } } }) } }, { writes: { "POST /a": { ...change, name: "a.add" } } },
+      { schemas: { Score: { type: "object", properties: { score: { type: "integer" } } } } });
+    if (refused) expect(problems).toContain("cannot check unevaluatedProperties"); else expect(problems).toBe("");
+  });
+
+  it("gives two groups whose names join to the same word an interface each", () => {
+    const { types } = make({ "/a": { get: { responses: answers() } }, "/b": { get: { responses: answers() } } },
+      { reads: { "GET /a": { ...plain, name: "records.lineItems.first" }, "GET /b": { ...plain, name: "recordsLineItems.second" } } });
+    const made = types();
+    const names = [...made.matchAll(/interface (RecordsLineItemsMethods\d*) /g)].map(([, name]) => name);
+    expect(new Set(names).size).toBe(2);
+    for (const name of names) expect(made.match(new RegExp(`: ${name};`, "g"))).toHaveLength(1);
+  });
 });

@@ -13,6 +13,15 @@ const resolve = (schema: JsonSchema, definitions: Definitions): JsonSchema => {
 };
 const partsOf = ({ allOf = [], anyOf = [], oneOf = [] }: JsonSchema): JsonSchema[] => [...allOf, ...anyOf, ...oneOf];
 
+/** Whether a schema, any it is made of, or the entries it holds are ones the description says are never sent. */
+function isWriteOnly(schema: JsonSchema, definitions: Definitions, seen = new Set<JsonSchema>()): boolean {
+  const s = resolve(schema, definitions);
+  if (seen.has(s)) return false;
+  seen.add(s);
+  const entries = [s.items, s.additionalProperties].filter(one => typeof one === "object");
+  return s.writeOnly === true || [...partsOf(s), ...entries].some(part => isWriteOnly(part, definitions, seen));
+}
+
 /**
  * The path of every field of a response that looks like a credential, or that the description marks
  * `writeOnly` and so should never have sent. A schema that holds itself is walked once.
@@ -29,7 +38,7 @@ export function sensitivePaths(schema: JsonSchema, definitions: Definitions): st
       const path = at === "" ? name : `${at}.${name}`;
       const resolved = resolve(field, definitions);
       // A flag such as `has_password` holds no credential.
-      if (resolved.writeOnly || (SENSITIVE_NAME.test(name) && resolved.type !== "boolean")) found.add(path);
+      if (isWriteOnly(field, definitions) || (SENSITIVE_NAME.test(name) && resolved.type !== "boolean")) found.add(path);
       walk(path, field, inside);
     }
     if (s.items) walk(`${at}[]`, s.items, inside);
@@ -133,6 +142,11 @@ export function lint(policy: AnyPolicy, { routes, testing, operations, problems:
     const guard = compiled.get(read);
     if (!guard || !policy.reads[read]) { say(`asks "${read}", which is not one of the policy's reads`); return; }
     for (const name of Object.keys(guard.path)) if (!given.includes(name)) say(`asks "${read}" without a ${name}`);
+    for (const [name, { required }] of Object.entries(guard.query)) {
+      if (required && !Object.hasOwn(policy.reads[read].fixedQuery ?? {}, name)) {
+        say(`asks "${read}", which needs the query parameter "${name}". Give it in that read's fixedQuery`);
+      }
+    }
     checkSource(from, guard, testing.responses[read], say);
   }
 

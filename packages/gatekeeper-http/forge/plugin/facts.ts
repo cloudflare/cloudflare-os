@@ -6,6 +6,8 @@ export type GateFacts = {
   /** `METHOD /path`, as the policy names it. */
   route: string;
   kind: "read" | "change";
+  /** Some success has no body, which reads as `undefined`. */
+  empty?: true;
   /** Answers with text, not JSON. */
   text?: true;
   /** Response headers the policy passes on. */

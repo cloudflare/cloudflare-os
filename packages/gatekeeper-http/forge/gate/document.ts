@@ -7,7 +7,8 @@
 import { bindSources, type AnyPolicy } from "../../src/policy.ts";
 import type { GateFacts } from "../plugin/facts.ts";
 import { WRITTEN } from "../plugin/types.ts";
-import { deref, isNode, jsonOf, type Compiled, type Node, type Operation } from "./compile.ts";
+import { filesOf } from "../../src/schema.ts";
+import { deref, isNode, jsonOf, successes, type Compiled, type Node, type Operation } from "./compile.ts";
 import { sensitivePaths } from "./lint.ts";
 
 /** Names an RPC stub, a promise or JavaScript itself answers to, so no call would arrive. */
@@ -165,10 +166,10 @@ export function describe(doc: Node, policy: AnyPolicy, compiled: Compiled, sessi
       if (route.body.form) {
         body = isNode(schema) ? structuredClone(copy(deref(schema, doc)) as Node) : {};
         const properties = isNode(body.properties) ? body.properties as Record<string, Node> : {};
-        const files = Object.keys(properties).filter(field => {
-          const one = isNode(properties[field]!.items) ? properties[field]!.items as Node : properties[field]!;
-          return one.format === "binary" || one.contentMediaType === "application/octet-stream";
-        });
+        // As the gate reads them, so a file is never offered as text because a `$ref` describes it.
+        const fields = route.body.schema.properties ?? {};
+        const files = Object.keys(properties).filter(field =>
+          Object.hasOwn(fields, field) && filesOf(fields[field]!, compiled.routes.definitions));
         for (const field of files) delete properties[field];
         if (Array.isArray(body.required)) body.required = body.required.filter(field => !files.includes(field as string));
         facts.files = files;
@@ -180,10 +181,13 @@ export function describe(doc: Node, policy: AnyPolicy, compiled: Compiled, sessi
       }
       made.requestBody = { required: route.body.required ?? false, content: { "application/json": { schema: body } } };
     }
-    const found = Object.entries((node.responses ?? {}) as Node).filter(([status]) => status.startsWith("2"))
-      .map(([, response]) => jsonOf(deref(response, doc).content)).find(Boolean);
-    if (found && !read?.text) {
-      made.responses = { 200: { description: "", content: { "application/json": { schema: copy(found.schema ?? {}) } } } };
+    // Every one the gate may answer with. `default` is what most call an error, unless nothing else is described.
+    const described = Object.keys((node.responses ?? {}) as Node).some(status => status.startsWith("2"));
+    const { schemas: answers, empty } = successes(operation, doc, status => described ? status.startsWith("2") : status === "default");
+    if (answers.length > 0 && !read?.text) {
+      const schema = answers.length > 1 ? { anyOf: answers.map(answer => copy(answer)) } : copy(answers[0]);
+      made.responses = { 200: { description: "", content: { "application/json": { schema } } } };
+      if (empty) facts.empty = true;
     }
     made["x-gate"] = facts;
     const [method, path] = route.route.split(" ") as [string, string];

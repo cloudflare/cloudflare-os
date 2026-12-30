@@ -75,12 +75,30 @@ function callOf(method: Method): Call {
   };
 }
 
-const interfaceName = (group: Group, session: string): string =>
+const baseName = (group: Group, session: string): string =>
   group.parent === undefined ? session : `${group.path.map(name => name.pascal()).join("")}Methods`;
-const answer = ({ method }: Call): Type | undefined => method.responses.find(response => response.json)?.json?.type;
+/** A name for each group's interface. `records.lineItems` and `recordsLineItems` would otherwise share one. */
+function interfaceNames(groups: readonly Group[], session: string): (group: Group) => string {
+  const names = new Map<Group, string>();
+  const taken = new Set([session, ...SHARED]);
+  for (const group of groups) {
+    const base = baseName(group, session);
+    let name = base;
+    if (group.parent !== undefined) for (let n = 2; taken.has(name); n++) name = `${base}${n}`;
+    taken.add(name);
+    names.set(group, name);
+  }
+  return group => names.get(group)!;
+}
+/** What a call answers with, or `undefined` where nothing describes it. */
+function answer({ method, facts }: Call, types: Types, indent: string): string | undefined {
+  if (facts.text) return "string";
+  const type = method.responses.find(response => response.json)?.json?.type;
+  return type && types.print(type, "response", indent) + (facts.empty ? " | undefined" : "");
+}
 
-function sessionTypes(groups: readonly Group[], calls: ReadonlyMap<Method, Call>, { session, provider }: GateFacts): string {
-  const types = new Types({ taken: [...SHARED, ...groups.map(group => interfaceName(group, session))], hidden: true });
+function sessionTypes(groups: readonly Group[], calls: ReadonlyMap<Method, Call>, { provider }: GateFacts, nameOf: (group: Group) => string): string {
+  const types = new Types({ taken: [...SHARED, ...groups.map(group => nameOf(group))], hidden: true });
   const all = [...calls.values()];
   const compares = all.some(({ facts }) => facts.compare);
 
@@ -96,8 +114,7 @@ function sessionTypes(groups: readonly Group[], calls: ReadonlyMap<Method, Call>
     if (facts.files) {
       request += `${inner}files?: FormFile<${facts.files.map(field => JSON.stringify(field)).join(" | ") || "never"}>[];\n`;
     }
-    const type = answer(call);
-    const data = facts.text ? "string" : type ? types.print(type, "response", "  ") : "unknown";
+    const data = answer(call, types, "  ") ?? "unknown";
     const headers = facts.headers?.map(header => `${key(header)}?: string`).join("; ");
     const result = facts.kind === "change" ? `Change<${data}>` : headers ? `Read<${data}> & { headers: { ${headers} } }` : `Read<${data}>`;
     return `${doc([method.summary.replace(new RegExp(`[^.!?](?=${WRITTEN[1]}?$)`), "$&."), method.description].filter(Boolean).join(" ") || facts.route, "  ", "", /^Note:/)}  ${key(name)}(`
@@ -106,7 +123,7 @@ function sessionTypes(groups: readonly Group[], calls: ReadonlyMap<Method, Call>
 
   const interfaces = groups.map(group => {
     const members = group.methods.map(method => signature(calls.get(method)!));
-    const children = group.children.map(child => `  readonly ${key(child.name.camel())}: ${interfaceName(child, session)};\n`);
+    const children = group.children.map(child => `  readonly ${key(child.name.camel())}: ${nameOf(child)};\n`);
     const root = group.parent === undefined;
     const about = root ? `/**
  * ${provider}, as far as this connection reaches. A call that is refused throws, and says why. A value
@@ -116,7 +133,7 @@ function sessionTypes(groups: readonly Group[], calls: ReadonlyMap<Method, Call>
  */\n` : "";
     const preview = root && compares
       ? "  /** Compares a waiting change with what is live, by the anchor its approval card holds. */\n  previewChange(anchor: string): Promise<ChangePreview>;\n" : "";
-    return `${about}export interface ${interfaceName(group, session)} {\n${[...children, ...members].join("")}${preview}}\n`;
+    return `${about}export interface ${nameOf(group)} {\n${[...children, ...members].join("")}${preview}}\n`;
   });
 
   const shared = [
@@ -137,7 +154,7 @@ export type Change<T> = { queued: true; actionId: number; repeated: boolean } | 
 }
 
 /** The classes behind those types. Each method says where its request's fields go, and no more. */
-function callerClasses(groups: readonly Group[], calls: ReadonlyMap<Method, Call>, { session }: GateFacts): string {
+function callerClasses(groups: readonly Group[], calls: ReadonlyMap<Method, Call>, nameOf: (group: Group) => string): string {
   const compares = [...calls.values()].some(({ facts }) => facts.compare);
   const forms = [...calls.values()].some(({ facts }) => facts.files);
   // A class is read by its parent's getters, which run later, so any order would do. Leaves first reads best.
@@ -160,11 +177,11 @@ function callerClasses(groups: readonly Group[], calls: ReadonlyMap<Method, Call
     return call(this.#session, ${JSON.stringify(shape)}, request);
   }\n`;
     });
-    const children = group.children.map(child => `  get ${key(child.name.camel())}(): ${interfaceName(child, session)} {
-    return new ${interfaceName(child, session)}(this.#session);
+    const children = group.children.map(child => `  get ${key(child.name.camel())}(): ${nameOf(child)} {
+    return new ${nameOf(child)}(this.#session);
   }\n`);
     return `@validateRpc()
-${root ? "export " : ""}class ${interfaceName(group, session)} extends RpcTarget {
+${root ? "export " : ""}class ${nameOf(group)} extends RpcTarget {
   readonly #session: GateCaller;
 
   constructor(session: GateCaller) {
@@ -193,13 +210,12 @@ function policyTypes(calls: Iterable<Call>): string {
   const types = new Types({ taken: ["Api"], hidden: false });
   const byMethod = new Map<string, string>();
   for (const call of calls) {
-    const { method, facts, body } = call;
-    const type = answer(call);
+    const { method, body } = call;
     const verb = method.httpMethod.toLowerCase();
     byMethod.set(verb, `${byMethod.get(verb) ?? ""}    {
       path: ${JSON.stringify(method.path)};
 ${body ? `      body${method.body!.required ? "" : "?"}: ${types.print(body, "request", "      ")};\n` : ""}      response: ${
-      facts.text ? "string" : type ? types.print(type, "response", "      ") : "unknown"};
+      answer(call, types, "      ") ?? "unknown"};
     },\n`);
   }
   const verbs = [...byMethod].map(([verb, operations]) => `  ${verb}: [\n${operations}  ];\n`).join("");
@@ -217,11 +233,12 @@ export function files(forge: Forge): File[] {
   if (first === undefined) throw new Error("the policy offers no route");
   // Forge keeps a group for every name on the way to a method, and one with nothing below it is no use.
   const groups = forge.groups.filter(group => [group, ...group.descendants].some(one => one.methods.length > 0));
-  const session = HEADER + sessionTypes(groups, calls, first.facts);
+  const nameOf = interfaceNames(groups, first.facts.session);
+  const session = HEADER + sessionTypes(groups, calls, first.facts, nameOf);
   return [
     { path: "session.d.ts", content: session },
     { path: "session-types.ts", content: `${HEADER}/** \`session.d.ts\` as text, for \`getTypeScriptTypes()\`. */\nexport default ${literal(session)};\n` },
-    { path: "caller.ts", content: HEADER + callerClasses(groups, calls, first.facts) },
+    { path: "caller.ts", content: HEADER + callerClasses(groups, calls, nameOf) },
     { path: "api.d.ts", content: HEADER + policyTypes(calls.values()) },
   ];
 }

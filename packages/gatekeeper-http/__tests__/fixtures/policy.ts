@@ -63,7 +63,10 @@ export const policy = definePolicy<Api>()({
       overlay: { "GET /issues/{issue}": (issue, { input }) => ({ ...issue, ...input.body }) },
       compare: async ({ path, body }, read) => {
         const live = await read(`/issues/${encodeURIComponent(path.issue)}`) as { title?: string };
-        return [{ label: "Title", before: live.title ?? "", after: body.title ?? live.title ?? "" }];
+        return {
+          comparison: [{ label: "Title", before: live.title ?? "", after: body.title ?? live.title ?? "" }],
+          subresources: [],
+        };
       },
       check: ({ body }) => body.title === "forbidden" ? { refuse: "that title is reserved" } : undefined,
     },
