@@ -295,8 +295,9 @@ Disconnecting an account drops its hooks, and its watch or subscription then lap
 - **Can view checks nobody.** It shows what the gadget has stored, such as mail it read, to anyone it
   is given to, whatever Google would let them see.
 - **A write uses the connected account's rights, not those of whoever asks for or approves it.** So a
-  collaborator who can build can change, move or share what Google lets them only view. To prevent
-  that, use a read-only connection, or let them use the gadget but not build.
+  collaborator who can build can change, move or share what Google lets them only view. Only a
+  read-only connection prevents that. Somebody who can use the gadget but not build cannot approve
+  its changes, but those a rule covers still apply while they use it.
 - **BigQuery restricts the workspace for good.** Once anything was read from it, Auto mode and rules
   stop, a gadget's changes wait for review too, and web fetches are limited. Removing the connection
   does not undo this. No other Google resource does it, so with a rule on, a hook can act on a
