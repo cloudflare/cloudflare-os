@@ -283,6 +283,11 @@ Disconnecting an account drops its hooks, and its watch or subscription then lap
 
 ## What each resource does
 
+**A write uses the connected account's rights, not those of whoever asks for or approves it.** So a
+collaborator who can build in the workspace can use its connections to change, move or share what
+Google lets them only view. To prevent that, share the workspace with a connection that is read-only,
+where the resource offers one, or let the collaborator use the gadget but not build.
+
 ### Mail, calendar, chat, tasks and queries
 
 **Gmail** binds all mail, a label or a search. Only **All Gmail** can write new mail and manage labels.
@@ -318,10 +323,8 @@ owner shares the gadget, the group's members can open it and nobody else can.
 
 **Calendar** connects as **Read only** (`access=read` in the URL) or **Read and change events**.
 With `availability=allVisible` it checks the free time of every calendar the account can see. A
-calendar that is not in the list opens by its ID or email address. A change acts with the connected
-account's role, so a collaborator who can build in the workspace can change a calendar Google lets
-them only read. Collaborators who can only read the calendar still see each event's colour, which Google
-shows only to those who can edit it.
+calendar that is not in the list opens by its ID or email address. Collaborators who can only read
+the calendar still see each event's colour, which Google shows only to those who can edit it.
 
 An update to an event that a rule could cover is checked again when it is approved. It fails if it now
 falls under another kind or needs a person, as when the event got its first guest or lost its last, or
@@ -429,13 +432,14 @@ can be the whole organization. Only copies and uploads made through a Drive conn
 ## Auto-approval
 
 A user turns on a rule for one kind of action on one connection. A chat in **Auto** mode needs no
-rule. When a turn ends, all the chat's changes are accepted together, and only if every action
-waiting in it is of a kind in the second column: an email waiting to be sent holds back an archive
-too. Other chats do the same only if a rule covers every action and no gadget's code or bindings
-change. An action the agent waits for can apply sooner, with those before it on its connection.
+rule. In both cases each action must also be one that may apply without a person: replacing a file's
+content waits, although "Drive uploads" is a kind a rule can cover. A chat's changes are accepted
+together, at the end of a turn, so an email waiting to be sent holds back an archive too. `ChatMode`
+in [`api.ts`](../workshop-shared/src/api.ts) has the Workshop's exact rules.
 
 Code the workspace owner runs outside a chat, such as a gadget, normally applies its changes as it
-makes them, with no prompt, also those in the last column.
+makes them, with no prompt, also those in the last column. While a collaborator who can only use the
+gadget has it open, its changes wait for review unless a rule covers them.
 
 | Resource | Kinds a rule can cover | Always waits for a person |
 |---|---|---|
