@@ -108,10 +108,12 @@ export const accountWorkspaceFacts = ({ owner, role, created, lastActive }: Admi
  * The grant that lets admins read a workspace's content at `now`: of those the workspace listed
  * when it was described, the one that lasts longest, and none once each has run out or been
  * ended. An owner's account-wide grant is never among them, as the workspace does not list it.
+ * With a `source` it is the longest of those from there alone: the one the admins approved is
+ * theirs to end, whether or not one from the workspace's side outlasts it.
  */
-export const liveGrant = (grants: readonly AdminAccessGrant[], now: number): AdminAccessGrant | undefined =>
+export const liveGrant = (grants: readonly AdminAccessGrant[], now: number, source?: AdminAccessGrant['source']): AdminAccessGrant | undefined =>
   grants
-    .filter(({ level, revokedAt, expiresAt }) => level === 'content' && revokedAt === undefined && expiresAt.getTime() > now)
+    .filter((grant) => grant.level === 'content' && grant.revokedAt === undefined && grant.expiresAt.getTime() > now && (source === undefined || grant.source === source))
     .reduce<AdminAccessGrant | undefined>((longest, grant) => (longest && longest.expiresAt.getTime() >= grant.expiresAt.getTime() ? longest : grant), undefined)
 
 /** Who a grant came from: whoever gave it from the workspace's side, or the super admin who approved it, and the admin it was approved for where that is another. */
@@ -246,10 +248,13 @@ export const activityFacts = (entry: ActionLogEntry, title: string, chatTitle: s
 ]
 
 /**
- * Why a view, or a call made on one, failed: in words, and whether the deployment refused it
- * (`ADMIN_ACCESS_ERROR_CODES`), which asking the same view again does not get past.
+ * Why a view, or a call made on one, failed: in words, whether the deployment refused it
+ * (`ADMIN_ACCESS_ERROR_CODES`), which asking the same view again does not get past, and whether
+ * it was refused for want of a grant (`needsGrant`), or because the deployment does not let
+ * admins look that far (`levelOff`), neither of which opening the view again gets past: the
+ * grant, or the level, that the page went by is no longer what it was.
  */
-export type ViewFailure = { message: string; refused: boolean }
+export type ViewFailure = { message: string; refused: boolean; needsGrant: boolean; levelOff: boolean }
 
 // The refusals said in this part's own words, which say what to do here: any other is said in the deployment's.
 const REFUSALS: Partial<Record<AdminAccessErrorCode, string>> = {
@@ -259,5 +264,10 @@ const REFUSALS: Partial<Record<AdminAccessErrorCode, string>> = {
 
 export const viewFailureOf = (error: unknown): ViewFailure => {
   const code = getAdminAccessErrorCode(error)
-  return { message: (code && REFUSALS[code]) ?? (error instanceof Error ? error.message : String(error)), refused: code !== undefined }
+  return {
+    message: (code && REFUSALS[code]) ?? (error instanceof Error ? error.message : String(error)),
+    refused: code !== undefined,
+    needsGrant: code === ADMIN_ACCESS_ERROR_CODES.grantRequired,
+    levelOff: code === ADMIN_ACCESS_ERROR_CODES.contentOff || code === ADMIN_ACCESS_ERROR_CODES.accessOff,
+  }
 }

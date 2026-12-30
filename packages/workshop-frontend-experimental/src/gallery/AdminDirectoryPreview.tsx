@@ -6,6 +6,7 @@ import {
   ADMIN_GRANT_ERROR_CODES,
   type ActionLogEntry,
   type AdminApi,
+  type AdminFeedbackReport,
   type AdminGatekeeperInfo,
   type AdminResourceVendor,
   type AdminUserRecord,
@@ -19,7 +20,7 @@ import { Button } from '@gadgets/ui'
 import { AdminCapabilityProvider } from '@/settings/admin/AdminContext'
 import { AdminDirectory, type DirectoryList } from '@/settings/admin/AdminDirectory'
 import { AdminSummaryPreview } from '@/settings/admin/AdminSummary'
-import { targetKey, type InspectTarget } from '@/settings/admin/directory/inspectTarget'
+import { reasonKey, type InspectTarget } from '@/settings/admin/directory/inspectTarget'
 import { never, PREVIEW_ADMIN_SETTINGS, previewAdmin, previewDelay } from './adminPreview'
 import { Section } from './Section'
 
@@ -64,6 +65,12 @@ const WORKSPACES: AdminWorkspaceRecord[] = [
 
 // The one whose owner lets admins read its content, and the one that has read restricted data.
 const [GRANTED, RESTRICTED] = WORKSPACES
+
+// The feedback report the restricted workspace is opened from, which its reason starts from.
+const RESTRICTED_REPORT: AdminFeedbackReport = {
+  id: 'r-notes', text: 'The interview notes are missing', status: 'new', filedAt: new Date(Date.now() - 3_600_000), updatedAt: new Date(Date.now() - 3_600_000),
+  reporter: RESTRICTED.owner, context: { workspaceId: RESTRICTED.id }, images: [], links: [],
+}
 
 const VENDORS: AdminResourceVendor[] = [
   { vendorId: 'google', displayName: 'Google', autoProvisions: false, enabled: true, resources: [] },
@@ -132,7 +139,7 @@ const pageOf = <Row,>(rows: Row[], says: (row: Row) => string[], { query, cursor
 }
 
 // The parts of each view the directory reads.
-type WorkspaceReads = Pick<AdminWorkspaceView, 'describe' | 'getDiagnostics' | 'listChats' | 'listGatekeepers' | 'listActions'>
+type WorkspaceReads = Pick<AdminWorkspaceView, 'describe' | 'getDiagnostics' | 'listChats' | 'listGatekeepers' | 'listActions' | 'listObservers' | 'getChat'>
 type UserReads = Pick<AdminUserView, 'describe' | 'listWorkspaces' | 'listConnectedAccounts' | 'listSessions'>
 
 const workspaceReads = (workspace: AdminWorkspaceRecord, expiresAt: Date): WorkspaceReads => {
@@ -183,6 +190,12 @@ const workspaceReads = (workspace: AdminWorkspaceRecord, expiresAt: Date): Works
       const last = entries.at(-1)
       return { entries, nextBeforeId: last && ACTIONS.some(({ id }) => id < last.id) ? last.id : undefined }
     },
+    // Nobody it is shared with has a record of getting in or of being refused.
+    listObservers: async () => [],
+    // What a grant lets an admin read of a chat: one thing said.
+    getChat: async (chatId) => ({
+      messages: [{ chatId, sequence: 1, timestamp: new Date(Date.now() - 3_600_000), author: by, type: 'message', message: 'Can you draft the summary from last week’s notes?' }],
+    }),
   }
 }
 
@@ -336,8 +349,9 @@ export const AdminDirectoryPreview = () => {
                 target={target}
                 onOpen={setTarget}
                 reasons={reasons}
-                onReason={(opened, reason) => setReasons((given) => new Map(given).set(targetKey(opened), reason))}
-                suggestedReason={(opened) => ('workspace' in opened && opened.workspace === RESTRICTED.id ? 'Feedback report r-notes' : undefined)}
+                onReason={(opened, reason) => setReasons((given) => new Map(given).set(reasonKey(opened, RESTRICTED_REPORT.id), reason))}
+                reportId={RESTRICTED_REPORT.id}
+                knownReport={RESTRICTED_REPORT}
                 onShowWorkspaceAudit={() => {}}
               />
             </AdminCapabilityProvider>

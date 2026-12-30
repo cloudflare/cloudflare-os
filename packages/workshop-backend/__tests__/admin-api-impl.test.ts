@@ -819,13 +819,24 @@ describe("AdminApiImpl.writeWorkspace", () => {
 });
 
 describe("AdminApiImpl.getSettings", () => {
-  it("says whether the caller is a super admin, by its own environment", async () => {
+  it("says who the admins are, who of them is a super admin and whether the caller is one, by its own environment", async () => {
     const { mint } = deployment({
       vars: { ADMINS: [ADMIN, "grace@example.test"], SUPER_ADMINS: ["Admin@Example.test"] },
       handlers: { admin: { getSettings: () => ({ signupsEnabled: true }) } },
     });
-    expect(await mint().getSettings()).toStrictEqual({ signupsEnabled: true, superAdmin: true });
+    expect(await mint().getSettings()).toStrictEqual({
+      signupsEnabled: true, superAdmin: true,
+      admins: [ADMIN, "grace@example.test"], superAdmins: [ADMIN], adminWorkspaceWrites: false,
+    });
     expect((await mint("grace@example.test").getSettings()).superAdmin).toBe(false);
+  });
+
+  it("says admins may change a workspace only while ADMIN_WORKSPACE_WRITES is on", async () => {
+    const handlers = { admin: { getSettings: () => ({}) } };
+    expect((await deployment({ vars: { ADMIN_WORKSPACE_WRITES: "on" }, handlers }).mint().getSettings())
+        .adminWorkspaceWrites).toBe(true);
+    expect((await deployment({ vars: { ADMIN_WORKSPACE_WRITES: "true" }, handlers }).mint().getSettings())
+        .adminWorkspaceWrites).toBe(false);
   });
 });
 

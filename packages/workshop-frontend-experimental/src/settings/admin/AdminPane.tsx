@@ -18,7 +18,7 @@ import { AdminServiceSettings } from './AdminServiceSettings'
 import { AdminSignUpSettings } from './AdminSignUpSettings'
 import { adminNavState, useAdminSummary } from './AdminSummary'
 import { AdminUpdateSettings } from './AdminUpdateSettings'
-import { targetKey, type InspectTarget } from './directory/inspectTarget'
+import { reasonKey, type InspectTarget } from './directory/inspectTarget'
 import { createReportDrafts } from './reports/reportDrafts'
 import type { ReportFilter } from './reports/reportFilter'
 import { useIsAdmin } from './useIsAdmin'
@@ -41,13 +41,19 @@ export type AdminPaneProps = {
   onOpenReport: (report: string | undefined) => void
   /** A feedback report's address in the Reports part, so that it can be opened in another tab. */
   reportHref?: (report: string) => string
-  /** Which of the people and the workspaces are listed, and the account or workspace open among them, from the address. */
-  directory: { list: DirectoryList; target?: InspectTarget }
+  /**
+   * Which of the people and the workspaces are listed, and the account or workspace open among
+   * them with the feedback report it was opened from, by its id, all from the address.
+   */
+  directory: { list: DirectoryList; target?: InspectTarget; report?: string }
   onDirectoryListChange: (list: DirectoryList) => void
-  /** Goes to an account or a workspace among the people and workspaces, or with none back to their listing. */
-  onInspect: (target: InspectTarget | undefined) => void
+  /**
+   * Goes to an account or a workspace among the people and workspaces, from the feedback report
+   * `fromReport` names where it is the way in, or with no target back to their listing.
+   */
+  onInspect: (target: InspectTarget | undefined, fromReport?: string) => void
   /** That account's or workspace's address there, so that it can be opened in another tab. */
-  inspectHref?: (target: InspectTarget) => string
+  inspectHref?: (target: InspectTarget, fromReport?: string) => string
   /** Goes to the Audit log, narrowed to a workspace. */
   onShowWorkspaceAudit?: (workspaceId: string) => void
   /** The Audit log's address narrowed to a workspace, so that it can be opened in another tab. */
@@ -71,7 +77,8 @@ export const AdminPane = ({
   const admin = useIsAdmin()
   const reportsShown = useFeedbackReportsShown()
   const { summary } = useAdminSummary()
-  // Why each account or workspace was opened in this visit, by `targetKey()`: asked once for each.
+  // Why each account or workspace was opened in this visit, by `reasonKey()`: asked once for
+  // each, and again for one opened from a feedback report.
   const [reasons, setReasons] = useState<ReadonlyMap<string, string>>(new Map())
   // What the Reports part is narrowed to, kept here as the part is left by a report's ways out
   // and come back to: the filters last for the visit. It is set from here when the part is come
@@ -81,8 +88,9 @@ export const AdminPane = ({
   // by a report's ways to an account, a workspace and the Audit log, and let go of with the page.
   const [reportDrafts] = useState(createReportDrafts)
   useEffect(() => reportDrafts.clear, [reportDrafts])
-  // The report an account or a workspace was last opened from, for its reason to start from.
-  const [inspectedFrom, setInspectedFrom] = useState<{ key: string; report: AdminFeedbackReport }>()
+  // The report an account or a workspace was last opened from here, which the address names
+  // too: kept so that it is not read again for what is opened in this tab.
+  const [inspectedFrom, setInspectedFrom] = useState<AdminFeedbackReport>()
 
   const shown = narrow ? section : (section ?? FIRST_ADMIN_SECTION)
   const info = shown && adminSectionInfo(shown)
@@ -114,10 +122,10 @@ export const AdminPane = ({
         onShowWorkspaceAudit={onShowWorkspaceAudit}
         workspaceAuditHref={workspaceAuditHref}
         onInspect={(target, from) => {
-          setInspectedFrom({ key: targetKey(target), report: from })
-          onInspect(target)
+          setInspectedFrom(from)
+          onInspect(target, from.id)
         }}
-        inspectHref={inspectHref}
+        inspectHref={inspectHref && ((target, from) => inspectHref(target, from.id))}
         // The people are the listing the part opens on.
         onFindAccount={() => onSectionChange('directory')}
         findAccountHref={sectionHref?.('directory')}
@@ -132,10 +140,9 @@ export const AdminPane = ({
         onOpen={onInspect}
         targetHref={inspectHref}
         reasons={reasons}
-        onReason={(target, reason) => setReasons((given) => new Map(given).set(targetKey(target), reason))}
-        // By the report's id, and not its reporter's words: a reason is kept in the audit log
-        // with every record made under it, for as long as the log keeps them.
-        suggestedReason={(target) => inspectedFrom?.key === targetKey(target) ? `Feedback report ${inspectedFrom.report.id}` : undefined}
+        onReason={(target, reason) => setReasons((given) => new Map(given).set(reasonKey(target, directory.report), reason))}
+        reportId={directory.report}
+        knownReport={inspectedFrom}
         onShowWorkspaceAudit={onShowWorkspaceAudit}
         workspaceAuditHref={workspaceAuditHref}
       />

@@ -22,7 +22,7 @@ import type { AdminAuditDurableObject } from './admin-audit.js';
 import type { OverseerDurableObject } from './overseer.js';
 import type { FeedbackReportsDurableObject } from './feedback-reports.js';
 import { type AdminSettingActor, type AdminWorkspaceViewTerms, adminAccessPolicy, adminAuditStatsDays, adminListLimit, adminSettingChange, adminViewLifetimeMs, adminWorkspaceWritesEnabled, feedbackReportsEnabled, lowerAdminWorkspaceAccess, maxAdminWorkspaceAccess, minAdminAuditRetentionDays, redactAdminAuditArgs, validateAdminAccessReason, type AdminGrantActor, auditOwnerId, cutAdminAuditText, minFeedbackReportRetentionDays, namedUser, type AdminCaller, adminAgentOf } from './admin-access.js';
-import { isDeploymentAdmin, isSuperAdmin } from './auth/config.js';
+import { deploymentAdmins, isDeploymentAdmin, isSuperAdmin } from './auth/config.js';
 import { bundledBlueprintsManifestVersion, installBundledBlueprints } from './bundled-blueprints.js';
 import { BUNDLED_BLUEPRINTS } from './generated/bundled-blueprints.js';
 import { type DeployServiceInstall, NO_ANSWER, type VersionAnswer, deployServiceInstall, deploymentUpdateStatus, fetchLatestRelease, updateCheckDue } from './deployment-updates.js';
@@ -65,6 +65,10 @@ function updateHours(setting: string, hours: number): number {
   }
   return hours;
 }
+
+// What AdminSettingsView says of the deployment's environment, which the AdminApi capability reads
+// from its own (AdminApiImpl.getSettings()) rather than from the AdminSettings object.
+type EnvironmentSetting = "superAdmin" | "admins" | "superAdmins" | "adminWorkspaceWrites";
 
 // One of the tests an admin runs through the gateway: the event and the message of its log line,
 // the response cap of its request (the model's own, where that is lower), whether the request
@@ -580,7 +584,7 @@ export class AdminSettings extends DurableObject<Cloudflare.Env> {
    * Data gatekeeper) only reveal their resources to users with the right permission — so without it
    * they'd be hidden from the admin Gatekeepers tab.
    */
-  async getSettings(adminUserId: string): Promise<Omit<AdminSettingsView, "superAdmin">> {
+  async getSettings(adminUserId: string): Promise<Omit<AdminSettingsView, EnvironmentSetting>> {
     let config = this.#config();
     let policy = adminAccessPolicy(config, this.env);
     return {
@@ -1616,10 +1620,12 @@ export class AdminApiImpl extends RpcTarget implements AdminApi {
   }
 
   async getSettings(): Promise<AdminSettingsView> {
-    // Decided here, by the check approveContentAccess() makes, so that what the caller is offered
-    // matches what this Worker enforces.
+    // Decided here, by the checks approveContentAccess() and writeWorkspace() make, so that what
+    // the caller is offered matches what this Worker enforces.
     return { ...await this.admin.getSettings(this.adminUserId),
-      superAdmin: isSuperAdmin(this.env, this.adminUserId) };
+      superAdmin: isSuperAdmin(this.env, this.adminUserId),
+      ...deploymentAdmins(this.env),
+      adminWorkspaceWrites: adminWorkspaceWritesEnabled(this.env) };
   }
 
   async setSignupsEnabled(enabled: boolean): Promise<void> {

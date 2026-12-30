@@ -3,6 +3,9 @@ import type { AdminCapability } from '@/settings/admin/AdminContext'
 
 const previewAdminSettings = {
   superAdmin: true,
+  admins: ['ada', 'grace'],
+  superAdmins: ['ada'],
+  adminWorkspaceWrites: false,
   signupsEnabled: true,
   userSearchEnabled: false,
   snapshotSharingEnabled: true,

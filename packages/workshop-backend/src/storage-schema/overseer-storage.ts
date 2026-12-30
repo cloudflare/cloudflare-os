@@ -28,6 +28,7 @@ import {
   type BlueprintOutput, type ChatGadgetPinRecord, type ChatTimelineHead, type CollaboratorRole, type GadgetLook,
   type GadgetUpstream, type GatekeeperCreationSpec, type PermissionEdge, type WorkpieceId, type WorkspaceLook,
 } from "@gadgets/workshop-shared/api";
+import type { SharingCause } from "@gadgets/observability/metrics";
 import type { CodeChange } from "@gadgets/workshop-shared/code-change";
 import type {
   ActionDescription, ActionKind, BranchId, Gatekeeper, GitObjectType, GitOid, HookController,
@@ -1309,6 +1310,32 @@ export type ObserverRecord = {
    * which every open re-checks. Stored as a bare account id before version 8.
    */
   accountChoices: { [gatekeeperId: number]: ObserverAccountChoice };
+
+  /**
+   * The connections that refused the collaborator's latest open, so that an admin looking into
+   * the workspace can tell why someone it is shared with cannot get in
+   * (AdminObserver.lastRefusal). It is kept as soon as they fail a verification pass, so it
+   * stands whether the open ends refused there or on a prompt to repair an account that nobody
+   * answers. The next open of the same thing (the workspace, or that gadget) that is admitted
+   * clears it, a repair within the same open and one with nothing left to verify included: an
+   * open of another gadget they hold does not, as each is verified apart. Of opens of the same
+   * thing verified at once, the one that began last decides it. Only an open keeps or clears it:
+   * a turn of theirs that is resumed is verified the same way, and leaves it as it is. An admin
+   * is not told it once they can no longer open what was refused live, as when that gadget is
+   * taken from them, made view-only or deleted (AdminWorkspaceView.listObservers()). It says
+   * what that open found, not what the next will.
+   */
+  lastRefusal?: ObserverRefusal;
+};
+
+/** What refused an open (see ObserverRecord.lastRefusal). */
+export type ObserverRefusal = {
+  /** When the connections failed the open. */
+  at: Date;
+  /** The gadget the open was of (a gadget grant's); absent for an open of the workspace. */
+  gadgetId?: number;
+  /** Each connection that failed the open's last verification pass, and the step it failed at. */
+  connections: { gatekeeperId: number; cause: SharingCause }[];
 };
 
 /** One gatekeeper's entry in ObserverRecord.accountChoices. */

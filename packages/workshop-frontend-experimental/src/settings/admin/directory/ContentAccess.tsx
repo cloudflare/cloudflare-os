@@ -21,6 +21,11 @@ export type ContentAccessProps = {
   reason: string
   /** The live grant the workspace lists, which lets admins read its content while the level in force is Content. */
   grant: AdminAccessGrant | undefined
+  /**
+   * Until when the feedback report it was opened from lets admins read its content, where its
+   * reporter gave access to all their workspaces, which the workspace does not list.
+   */
+  reportGrantUntil?: Date
   /** Whether the level in force is Content, below which nothing can be asked for and no grant lets anyone read. Undefined until the settings are read. */
   contentLevel: boolean | undefined
   /**
@@ -31,15 +36,21 @@ export type ContentAccessProps = {
   /** What came of asking in this visit, which whoever holds the view keeps. */
   asked: string | undefined
   onAsked: (outcome: string) => void
+  /**
+   * The request was approved as it was made, as a super admin's own is, so the workspace may
+   * list a grant that whoever read its description has not seen.
+   */
+  onApproved: () => void
 }
 
 /**
  * What is withheld of a workspace that is open, and what there is to do about it: nothing while
  * a grant lets admins read its content, or while the deployment lets nobody; otherwise the way
  * to ask a super admin for a grant, for a reason. What came of asking takes the button's place,
- * and is announced. This part never reads the content itself, grant or none.
+ * and is announced. This part never reads the content itself: a chat is read from its line in
+ * the list over it (`WorkspaceContent`), while a grant lasts.
  */
-export const ContentAccess = ({ admin, workspaceId, title, reason, grant, contentLevel, superAdmin, asked, onAsked }: ContentAccessProps) => {
+export const ContentAccess = ({ admin, workspaceId, title, reason, grant, reportGrantUntil, contentLevel, superAdmin, asked, onAsked, onApproved }: ContentAccessProps) => {
   const notice = useConnectionNotice()
   const { refresh } = useAdminSummary()
   const [asking, setAsking] = useState(false)
@@ -69,6 +80,8 @@ export const ContentAccess = ({ admin, workspaceId, title, reason, grant, conten
       const request = await admin.requestContentAccess(workspaceId, why)
       // A super admin's own request is approved at once, so it may no longer wait.
       said(request.state === 'pending' ? 'Your request is waiting for a decision.' : requestOutcome(request).text)
+      // One whose grant was not confirmed may have given it all the same.
+      if (request.state === 'approved' || request.state === 'failed') onApproved()
       // The ways to the parts say how many requests wait.
       refresh()
     } catch (error) {
@@ -79,13 +92,18 @@ export const ContentAccess = ({ admin, workspaceId, title, reason, grant, conten
     }
   }
 
-  const offered = grant === undefined && asked === undefined && contentLevel === true
-  // A grant on record lets nobody read while the deployment's level is below Content.
-  const off = contentLevel === false
+  // A grant on record, the report's included, lets nobody read while the deployment's level is
+  // below Content, so what one lets admins do is said only once the level is known to be that.
+  const granted = grant !== undefined || reportGrantUntil !== undefined
+  const readable = granted && contentLevel === true
+  const offered = !granted && asked === undefined && contentLevel === true
+  const but = contentLevel === false ? ', but reading a workspace’s content is turned off on this deployment' : ''
   const standing = grant
-    ? off
-      ? `${grantGiver(grant)}, until ${TIME.format(grant.expiresAt)}, but reading a workspace’s content is turned off on this deployment.`
-      : `A grant lets admins read them until ${TIME.format(grant.expiresAt)}. ${grantGiver(grant)}.`
+    ? readable
+      ? `A grant lets admins read them until ${TIME.format(grant.expiresAt)}. ${grantGiver(grant)}. Each chat read is recorded.`
+      : `${grantGiver(grant)}, until ${TIME.format(grant.expiresAt)}${but}.`
+    : reportGrantUntil
+      ? `Its owner gave admins access with the feedback report this was opened from, until ${TIME.format(reportGrantUntil)}${readable ? '. Each chat read is recorded' : but}.`
     : asked ?? (contentLevel === true
       // Only what the workspace lists is known here: a grant its owner gave for all their
       // workspaces is not listed, and what is asked for is another, of the admins' own.
@@ -96,7 +114,7 @@ export const ContentAccess = ({ admin, workspaceId, title, reason, grant, conten
     <SettingsCard>
       <div ref={outcome} tabIndex={-1} className="flex flex-wrap items-start justify-between gap-x-6 gap-y-3 py-4 outline-none">
         <div className="flex min-w-[min(100%,14rem)] flex-1 flex-col gap-1 leading-snug">
-          <p className="font-medium text-kumo-default">{grant && !off ? 'Messages, files and attachments are not shown here.' : 'Messages, files and attachments are withheld.'}</p>
+          <p className="font-medium text-kumo-default">{readable ? 'A chat’s messages can be read from its line above. Files and attachments are not shown here.' : 'Messages, files and attachments are withheld.'}</p>
           {/* Mounted before anything is asked, so that what came of asking is announced as it lands. */}
           <p role="status" className="text-sm wrap-anywhere text-kumo-subtle">{standing}</p>
         </div>

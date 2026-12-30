@@ -65,6 +65,28 @@ export function isSuperAdmin(env: Cloudflare.Env, name: string | undefined): boo
 
 let reportedInvalidSuperAdmins = false;
 
+/**
+ * The deployment's admins and, of them, its super admins, as the ADMINS and SUPER_ADMINS bindings
+ * name them: each name once, its ASCII letters lowered, as isDeploymentAdmin() matches one. An
+ * entry that is not a name is left out, and so is a SUPER_ADMINS entry ADMINS does not list, which
+ * isSuperAdmin() takes for no super admin. A SUPER_ADMINS that is not a list of names names none,
+ * as isSuperAdmin() reads it; an ADMINS that is not a list is refused as isDeploymentAdmin()
+ * refuses it.
+ */
+export function deploymentAdmins(env: Cloudflare.Env): { admins: string[]; superAdmins: string[] } {
+  let listed = env.ADMINS ? parseUserList(env.ADMINS) : [];
+  if (!listed) throw new TypeError("ADMINS must be configured as an array of usernames.");
+  let admins = namesOf(listed);
+  let raw: unknown = env.SUPER_ADMINS;
+  let superListed = raw === undefined || raw === "" ? [] : parseUserList(raw);
+  let superAdmins = superListed?.every(entry => typeof entry === "string")
+      ? namesOf(superListed).filter(name => admins.includes(name)) : [];
+  return { admins, superAdmins };
+}
+
+const namesOf = (list: unknown[]) => [...new Set(list.flatMap(entry =>
+    typeof entry === "string" && entry !== "" ? [asciiLowerCase(entry)] : []))];
+
 // A list of usernames bound as a JSON array or, since `.env` cannot carry a JSON binding, as a
 // string that parses as one. Undefined for anything else.
 function parseUserList(raw: unknown): unknown[] | undefined {

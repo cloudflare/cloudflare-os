@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { isDeploymentAdmin, isSuperAdmin } from "../src/auth/config.js";
+import { deploymentAdmins, isDeploymentAdmin, isSuperAdmin } from "../src/auth/config.js";
 
 const withAdmins = (admins: unknown) => ({ ADMINS: admins }) as unknown as Cloudflare.Env;
 
@@ -84,5 +84,41 @@ describe("isSuperAdmin", () => {
     expect(error).toHaveBeenCalledTimes(1);
     expect(JSON.stringify(error.mock.calls)).toContain("SUPER_ADMINS");
     expect(JSON.stringify(error.mock.calls)).not.toContain("grace");
+  });
+});
+
+describe("deploymentAdmins", () => {
+  const env = (admins: unknown, superAdmins?: unknown) =>
+      ({ ADMINS: admins, SUPER_ADMINS: superAdmins }) as unknown as Cloudflare.Env;
+
+  it("names each admin once, as a sign-in is matched, and leaves out what is no name", () => {
+    expect(deploymentAdmins(env(["Kim@Example.com", "grace", "kim@example.com", "", 7])))
+        .toEqual({ admins: ["kim@example.com", "grace"], superAdmins: [] });
+    expect(deploymentAdmins(env(JSON.stringify(["Admin"])))).toEqual({ admins: ["admin"], superAdmins: [] });
+  });
+
+  it("names as super admins only those ADMINS lists too", () => {
+    expect(deploymentAdmins(env(["kim@example.com", "grace"], ["Grace", "someone@example.com"])))
+        .toEqual({ admins: ["kim@example.com", "grace"], superAdmins: ["grace"] });
+  });
+
+  it("names every admin isDeploymentAdmin() and isSuperAdmin() would take, and no one else", () => {
+    let configured = env(["Kim@Example.com", "grace"], JSON.stringify(["KIM@example.com"]));
+    let { admins, superAdmins } = deploymentAdmins(configured);
+    expect(admins.every(name => isDeploymentAdmin(configured, name))).toBe(true);
+    expect(admins.filter(name => isSuperAdmin(configured, name))).toEqual(superAdmins);
+  });
+
+  it("names no super admin for a SUPER_ADMINS that is unset or not a list of names", () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    for (let superAdmins of [undefined, "", "kim@example.com", ["kim@example.com", 7], { kim: true }]) {
+      expect(deploymentAdmins(env(["kim@example.com"], superAdmins)).superAdmins).toEqual([]);
+    }
+  });
+
+  it("names no admin while ADMINS is unset, and refuses one that is not a list", () => {
+    expect(deploymentAdmins(env(undefined))).toEqual({ admins: [], superAdmins: [] });
+    expect(() => deploymentAdmins(env(JSON.stringify({ admin: true }))))
+        .toThrow("ADMINS must be configured as an array of usernames.");
   });
 });

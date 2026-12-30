@@ -197,9 +197,12 @@ describe("UseOverseerInterface.getGadget", () => {
     let first: GadgetClient = await client.getGadget(100);
     await expect(client.getGadget(101)).rejects.toThrow(/could not confirm/);
 
-    // Her record (account choices, not a verification result) is untouched, nothing restarted,
-    // and the gadget she already holds -- and a fresh get of it -- still work.
-    expect(impl.storage.observers.get(VIEWER)).toEqual(record);
+    // Her account choices are untouched, with what refused the second gadget noted beside them,
+    // nothing restarted, and the gadget she already holds -- and a fresh get of it -- still work.
+    expect(impl.storage.observers.get(VIEWER)).toEqual({ ...record, lastRefusal: {
+      at: expect.any(Date), gadgetId: 101,
+      connections: [{ gatekeeperId: 2, cause: "add_observer_threw" }],
+    } });
     expect(restarts).toEqual([]);
     let again = await client.getGadget(100);
     expect(adds).toEqual([1, 1]);

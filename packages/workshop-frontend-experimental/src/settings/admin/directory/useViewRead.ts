@@ -8,7 +8,9 @@ export type ViewRead<Answer> = {
   answer?: Answer
   /** Why the latest asking failed. */
   failure?: ViewFailure
-  /** Asks the same view again, after a failure that was not a refusal. */
+  /** It is being asked, for the first time or again, and that asking has not answered yet. */
+  busy: boolean
+  /** Asks the same view again: after a failure that was not a refusal, or for what may have changed since. */
   retry: () => void
 }
 
@@ -23,7 +25,7 @@ export const useViewRead = <View extends object, Answer>(view: View | undefined,
   // One object for each asking, which a failure is told from an earlier asking's by. The view is
   // in it, as a stub looks callable to whatever might call a function it is given.
   const [asked, setAsked] = useState<{ view: View }>()
-  const [answer, setAnswer] = useState<{ answer: Answer }>()
+  const [answer, setAnswer] = useState<{ asked: object; answer: Answer }>()
   const [failed, setFailed] = useState<{ asked: object; failure: ViewFailure }>()
   if (view && wanted && asked?.view !== view) setAsked({ view })
 
@@ -33,7 +35,7 @@ export const useViewRead = <View extends object, Answer>(view: View | undefined,
     let current = true
     call(asked.view).then(
       (said) => {
-        if (current) setAnswer({ answer: said })
+        if (current) setAnswer({ asked, answer: said })
       },
       (error: unknown) => {
         if (current) setFailed({ asked, failure: viewFailureOf(error) })
@@ -47,6 +49,7 @@ export const useViewRead = <View extends object, Answer>(view: View | undefined,
   return {
     answer: answer?.answer,
     failure: failed && failed.asked === asked ? failed.failure : undefined,
+    busy: asked !== undefined && answer?.asked !== asked && failed?.asked !== asked,
     retry: () => {
       // Nothing is asked over a lost connection, which could only fail again.
       if (asked && !notice?.blocked()) setAsked({ view: asked.view })

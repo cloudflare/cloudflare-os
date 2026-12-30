@@ -9,6 +9,9 @@ import { describe, expect, it, vi } from "vitest";
 import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
 import type { SharingMetricInput } from "@gadgets/observability/metrics";
+import {
+  ACCESS_CONFIRMATION_ERROR_CODES, createAccessConfirmationError,
+} from "@gadgets/workshop-shared/api";
 import type { OverseerDurableObject } from "../src/overseer.js";
 import { SharingOpen } from "../src/sharing-metrics.js";
 import type { GatekeeperRecord, ObserverRecord } from "../src/storage-schema/overseer-storage.js";
@@ -403,5 +406,184 @@ describe("an open's recorded verification failures", () => {
     expect(events.filter(entry => entry.event === "gatekeeper.observer.add.recovered"))
         .toEqual([expect.objectContaining({ gatekeeperId: 1, observerId: "obs-1" })]);
     expect(events.some(entry => entry.event === "user_do.reset.recovered")).toBe(false);
+  });
+});
+
+// An open of the workspace by "alice", which is what keeps and clears what refused her.
+const opening = (impl: ObserverImpl) => new SharingOpen(impl, "alice-user", "workspace");
+
+describe("what a refused open leaves on the collaborator's record", () => {
+  it("keeps which connections refused it and at which step, until an admission passes", async () => {
+    let stub = env.TEST_OVERSEER.getByName("observer-verify-last-refusal");
+    await runInDurableObject(stub, async (instance: OverseerDurableObject) => {
+      let impl = instance["impl"];
+      seedOwner(impl);
+      seedGatekeepers(impl);
+      impl.storage.observers.put({
+        profileId: "alice", observerId: "obs-1",
+        accountChoices: { 1: { accountId: 10 }, 2: { accountId: 20 } },
+      });
+      // Connection 2 refuses her, and connection 1 admits her.
+      let refusing = true;
+      setObserverFacets(impl, {
+        addObserver: async id => {
+          if (id === 2 && refusing) throw new Error("Not permitted.");
+        },
+      });
+
+      let before = Date.now();
+      await expect(impl.ensureObserver("alice", fakeClientUser, "workspace", undefined, opening(impl)))
+          .rejects.toThrow(/could not confirm/);
+      let refusal = impl.storage.observers.get("alice")?.lastRefusal;
+      expect(refusal?.connections).toEqual([{ gatekeeperId: 2, cause: "add_observer_threw" }]);
+      expect(refusal!.at.getTime()).toBeGreaterThanOrEqual(before);
+      // What she chose is kept as it was: a refusal changes nothing an admission published.
+      expect(accountIds(impl.storage.observers.get("alice"))).toEqual({ 1: 10, 2: 20 });
+
+      // A check that is not an open, as a resumed turn's is, leaves it: she has not got in.
+      refusing = false;
+      await impl.ensureObserver("alice", fakeClientUser, "workspace");
+      expect(impl.storage.observers.get("alice")?.lastRefusal).toEqual(refusal);
+
+      // The next open of hers that every connection admits clears it.
+      await impl.ensureObserver("alice", fakeClientUser, "workspace", undefined, opening(impl));
+      expect(impl.storage.observers.get("alice")?.lastRefusal).toBeUndefined();
+
+      // And one that fails outside an open keeps nothing: she did not try to open anything.
+      refusing = true;
+      await expect(impl.ensureObserver("alice", fakeClientUser, "workspace"))
+          .rejects.toThrow(/could not confirm/);
+      expect(impl.storage.observers.get("alice")?.lastRefusal).toBeUndefined();
+    });
+  });
+
+  it("clears it on an open with nothing left to verify, as once the connection is removed",
+      async () => {
+    let stub = env.TEST_OVERSEER.getByName("observer-verify-last-refusal-unscoped");
+    await runInDurableObject(stub, async (instance: OverseerDurableObject) => {
+      let impl = instance["impl"];
+      seedOwner(impl);
+      seedGatekeepers(impl, [1]);
+      setObserverFacets(impl, {
+        addObserver: async () => { throw new Error("Not permitted."); },
+      });
+      await expect(impl.ensureObserver("alice", fakeClientUser, "workspace", configureAll, opening(impl)))
+          .rejects.toThrow(/could not confirm/);
+      expect(impl.storage.observers.get("alice")?.lastRefusal).toBeDefined();
+
+      impl.storage.gatekeepers.delete(1);
+      await impl.ensureObserver("alice", fakeClientUser, "workspace", undefined, opening(impl));
+      let record = impl.storage.observers.get("alice");
+      expect(record?.lastRefusal).toBeUndefined();
+      // The record itself stands: only what refused her is gone from it.
+      expect(record?.profileId).toBe("alice");
+    });
+  });
+
+  it("names the admin connection among them, which refuses with no account to choose again",
+      async () => {
+    let stub = env.TEST_OVERSEER.getByName("observer-verify-last-refusal-kernel");
+    await runInDurableObject(stub, async (instance: OverseerDurableObject) => {
+      let impl = instance["impl"];
+      seedOwner(impl);
+      impl.storage.gatekeepers.put({
+        id: 2, resourceTitle: "Deployment admin", class: fakeGatekeeperClass,
+        creationSpec: { type: "admin" },
+      });
+      setObserverFacets(impl, {
+        addObserver: async () => { throw new Error("Not permitted."); },
+      });
+
+      await expect(impl.ensureObserver("alice", fakeClientUser, "workspace", configureAll, opening(impl)))
+          .rejects.toThrow(/could not confirm/);
+      expect(impl.storage.observers.get("alice")?.lastRefusal?.connections)
+          .toEqual([{ gatekeeperId: 2, cause: "add_observer_threw" }]);
+    });
+  });
+
+  it("leaves what another admission of hers published while it names the accounts refused",
+      async () => {
+    let stub = env.TEST_OVERSEER.getByName("observer-verify-last-refusal-mixed");
+    await runInDurableObject(stub, async (instance: OverseerDurableObject) => {
+      let impl = instance["impl"];
+      seedOwner(impl);
+      seedGatekeepers(impl, [1]);
+      impl.storage.gatekeepers.put({
+        id: 2, resourceTitle: "Deployment admin", class: fakeGatekeeperClass,
+        creationSpec: { type: "admin" },
+      });
+      impl.storage.observers.put(
+          { profileId: "alice", observerId: "obs-1", accountChoices: { 1: { accountId: 10 } } });
+      // Both refuse her: the vendor's account, and the admin connection, which no account repairs.
+      setObserverFacets(impl, {
+        addObserver: async () => { throw new Error("Not permitted."); },
+      });
+      // Naming the account refused waits on her User DO, as long as the test holds it.
+      let release!: () => void;
+      let parked = new Promise<void>(resolve => { release = resolve; });
+      let asked!: () => void;
+      let describing = new Promise<void>(resolve => { asked = resolve; });
+      let slowUser = {
+        getVerifier: async () => ({}),
+        describeConnectedAccount: async () => {
+          asked();
+          await parked;
+          return null;
+        },
+      } as unknown as ObserverClientUser;
+
+      let admission = impl.ensureObserver("alice", slowUser, "workspace", undefined, opening(impl));
+      await describing;
+      // What refused her is kept already, before the wait.
+      expect(impl.storage.observers.get("alice")?.lastRefusal?.connections).toHaveLength(2);
+      // Meanwhile another tab of hers gets in, which clears it.
+      let { lastRefusal: _, ...admitted } = impl.storage.observers.get("alice")!;
+      impl.storage.observers.put(admitted);
+      release();
+
+      await expect(admission).rejects.toThrow(/could not confirm/);
+      expect(impl.storage.observers.get("alice")?.lastRefusal).toBeUndefined();
+    });
+  });
+
+  it("keeps it when she declines the prompt to repair the account, though not the first prompt",
+      async () => {
+    let stub = env.TEST_OVERSEER.getByName("observer-verify-last-refusal-declined");
+    await runInDurableObject(stub, async (instance: OverseerDurableObject) => {
+      let impl = instance["impl"];
+      seedOwner(impl);
+      seedGatekeepers(impl);
+      setObserverFacets(impl, {
+        addObserver: async id => { if (id === 2) throw new Error("Not permitted."); },
+      });
+      // Answers its first `answered` prompts with an account for each, and declines the next.
+      let asked: number[][] = [];
+      let decliningAfter = (answered: number) => ({
+        configure: async (needs: {gatekeeperId: number}[]) => {
+          asked.push(needs.map(need => need.gatekeeperId));
+          if (asked.length > answered) {
+            throw createAccessConfirmationError(ACCESS_CONFIRMATION_ERROR_CODES.cancelled);
+          }
+          return configureAll.configure(needs);
+        },
+      }) as unknown as ObserverConfigureCallback;
+      let declined = { code: ACCESS_CONFIRMATION_ERROR_CODES.cancelled };
+
+      // Declined before anything was verified, so no connection refused her.
+      await expect(impl.ensureObserver(
+          "alice", fakeClientUser, "workspace", decliningAfter(0), opening(impl)))
+          .rejects.toMatchObject(declined);
+      expect(asked).toEqual([[1, 2]]);
+      expect(impl.storage.observers.get("alice")?.lastRefusal).toBeUndefined();
+
+      // She chooses accounts, connection 2 refuses hers, and she declines to choose another.
+      asked = [];
+      await expect(impl.ensureObserver(
+          "alice", fakeClientUser, "workspace", decliningAfter(1), opening(impl)))
+          .rejects.toMatchObject(declined);
+      expect(asked).toEqual([[1, 2], [2]]);
+      expect(impl.storage.observers.get("alice")?.lastRefusal?.connections)
+          .toEqual([{ gatekeeperId: 2, cause: "add_observer_threw" }]);
+    });
   });
 });

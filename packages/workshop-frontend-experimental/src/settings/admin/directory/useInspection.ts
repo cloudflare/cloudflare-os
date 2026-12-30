@@ -18,7 +18,9 @@ type Held = Disposable & { onRpcBroken(callback: (error: unknown) => void): void
  * and the first of them go together. It is let go of as what shows it goes, as the connection is
  * made again and as another is opened in its place (`reopen`), each of which opens anew and is
  * one more record in the audit log. `ended` says why the view no longer answers, where it does
- * not. `shown` is for the element the view's tabs are in, where focus goes after `reopen`.
+ * not: heard from the view, or told by whoever shows it (`end`) where that knows first, as
+ * after restarting what the view is of. `shown` is for the element the view's tabs are in, where
+ * focus goes after `reopen`.
  *
  * While `paused`, which is between connections, nothing is opened and there is no view to ask,
  * nor is one said to have ended: what was read stays shown, and the next connection's
@@ -70,6 +72,7 @@ export const useInspection = <View extends Held>(admin: AdminCapability, open: (
     view,
     ended,
     shown,
+    end: (failure: ViewFailure) => setHeld((current) => current && { ...current, ended: failure }),
     reopen: () => {
       // Nothing is opened over a lost connection: the new one's capability opens it again.
       if (notice?.blocked()) return

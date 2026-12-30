@@ -14,6 +14,13 @@ describe('directoryOf', () => {
     expect(directoryOf({ user: 'ada', workspace: 'abc' })).toEqual({ user: 'ada' })
   })
 
+  it('keeps the feedback report an account or a workspace was opened from, and none beside a listing', () => {
+    expect(directoryOf({ workspace: 'abc', report: 'r-1' })).toEqual({ workspace: 'abc', report: 'r-1' })
+    expect(directoryOf({ user: 'ada', report: 7 })).toEqual({ user: 'ada', report: '7' })
+    expect(directoryOf({ workspace: 'abc', report: '' })).toEqual({ workspace: 'abc' })
+    expect(directoryOf({ list: 'workspaces', report: 'r-1' })).toEqual({ list: 'workspaces' })
+  })
+
   it('takes an id that an address did not quote as the id that reads so, and none that is empty', () => {
     expect(directoryOf({ workspace: 12 })).toEqual({ workspace: '12' })
     // Accounts may be named so, and an older link's address gives them as what they look like.
