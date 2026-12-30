@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { compile } from "../forge/gate/compile";
 import { lint } from "../forge/gate/lint";
 import { createHttpGate, type HttpGateOptions } from "../src/gate";
@@ -558,6 +558,63 @@ describe("generated cases on requests of every shape", () => {
     const cases = suite({ "/items": { post: { ...body({ project: { type: "integer", maximum: 7 } }), ...json() } } },
       { bind: ["project"], writes: { "POST /items": { ...write, bind: { project: "body:project" } } } });
     await expect(cases.find(({ name }) => name.includes("refuses another project"))!.run()).rejects.toThrow("proves nothing");
+  });
+
+  const only = (cases: ReturnType<typeof suite>, name: string) => cases.find(one => one.name.includes(name))!.run();
+
+  it("tries a limit that a fixed query holds with another binding, and not by sending it", async () => {
+    const paths = { "/items": { get: { parameters: [{ name: "team", in: "query", required: true, schema: text }], ...json() } } };
+    for (const { run } of suite(paths, { bind: ["project"], reads: { "GET /items": { ...read, fixedQuery: { team: "7" }, bind: { project: "query:team" } } } })) await run();
+  });
+
+  it("does not ask a function in subresources about an answer made up for another case", async () => {
+    const strict = (_: unknown, answer: any) => {
+      if (!/^\d+$/.test(answer.owner)) throw new Error("No owner.");
+      return [`owner/${answer.owner}`];
+    };
+    const paths = { "/items": { get: json({ type: "object", properties: { owner: text } }) } };
+    for (const { run } of suite(paths, { reads: { "GET /items": { ...read, subresources: [strict] } } },
+      { reports: { "GET /items": [{ answer: { owner: "7" }, ids: ["owner/7"] }] } })) await run();
+  });
+
+  it("looks for a credential within the entries of a list", async () => {
+    const paths = { "/items": { get: json({ type: "array", items: { type: "object", properties: { id: text } } }) } };
+    const cases = (waive: object) => suite(paths, { reads: { "GET /items": { ...read, waive } } });
+    await only(cases({}), "shows no credential");
+    // `suite` checks the policy, which this would not pass: the description has no such field.
+    const { policy, compiled } = build(paths, { reads: { "GET /items": { ...read, waive: { "*.undocumented_secret": "Leaks" } } } });
+    const leaky = createGateSecurityTests({ policy, routes: compiled.routes, testing: compiled.testing, binding: { account: "a" } });
+    await expect(only(leaky, "shows no credential")).rejects.toThrow("undocumented secret");
+  });
+
+  it("passes for a policy that only changes things, with a flag it leaves out", async () => {
+    const paths = { "/items": { post: { parameters: [{ name: "force", in: "query", schema: { type: "boolean" } }], ...body({ title: text }), ...json() } } };
+    for (const { run } of suite(paths, { reads: {}, writes: { "POST /items": write } })) await run();
+  });
+
+  it("sends a body that is one text as JSON", async () => {
+    const paths = { "/state": { put: { requestBody: { required: true, content: { "application/json": { schema: { type: "string", enum: ["ready", "done"] } } } }, ...json() } } };
+    for (const { run } of suite(paths, { writes: { "PUT /state": write } })) await run();
+  });
+
+  it("keeps an item in its binding when it changes, though the number is one it would change", async () => {
+    const rules = { bind: ["project"], reads: readItem, writes: { "PATCH /items/{i}": { ...write, bind: inProject, subresources: [], state: async (_: unknown, get: any) => await get("/items/1"),
+      overlay: { "GET /items/{i}": (item: object) => ({ ...item, title: "x" }) } } } };
+    for (const { run } of suite({ "/items/{i}": { ...guarded, patch: { parameters: [path("i")], ...body({ title: text }), ...json() } } }, rules, { binding: { account: "a", project: "1" } })) await run();
+  });
+
+  it("tells the order of a list in a query", async () => {
+    const paths = { "/items": { post: { parameters: [{ name: "sort", in: "query", schema: { type: "array", items: text } }], ...json() } } };
+    const cases = suite(paths, { writes: { "POST /items": { ...write, query: ["sort"] } } }, { samples: { "POST /items": { query: { sort: ["priority", "updated"] } } } });
+    for (const { run } of cases) await run();
+    // As a gate would that shows a list the other way round.
+    const all = URLSearchParams.prototype.getAll;
+    let turned = false;
+    const spy = vi.spyOn(URLSearchParams.prototype, "getAll").mockImplementation(function (this: URLSearchParams, name) {
+      const values = all.call(this, name);
+      return name === "sort" && (turned = !turned) ? values.toReversed() : values;
+    });
+    try { await expect(only(cases, "card")).rejects.toThrow("not the request that was made"); } finally { spy.mockRestore(); }
   });
 
   it("says so when a comparison cannot be made", async () => {

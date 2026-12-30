@@ -71,7 +71,7 @@ export const policy = definePolicy<Api>()({
 | `text` | reads | The answer is text, such as a log. |
 | `redirectTo` | reads | With `text`: hosts a redirect may lead to, as `"*.blob.example.com"`. One redirect is followed, without the credentials. |
 | `headers` | reads | Response headers to pass on, such as `link`. |
-| `providerErrors` | both | Pass on why the provider refused. Not allowed where `response:` decides whose data it is. |
+| `providerErrors` | reads | Pass on why the provider refused. Not allowed where `response:` decides whose data it is. |
 | `card` | changes | What the approver reads, from the request only. The gate adds the exact URL, body and files itself. |
 | `autoApprovable` | changes | `true`, `false`, or `(input, state) => boolean`, where `state` is what the `state` hook found. Follow the [auto-approval policy](../../.agents/skills/write-gatekeeper/SKILL.md#action-kinds-and-auto-approval) when setting this flag. |
 | `retryPolicy` | changes | `"idempotent"` sends once more after a lost answer. Only for a request that leaves the same result twice. |
