@@ -302,6 +302,9 @@ export type ActionDefinition<Payload, Host> = {
    * compare `ctx.fence` against the `CredentialRead` snapshot used for its probe (returning
    * `{ outcome: "unknown" }` when the authority changed), just as `apply` does.
    *
+   * It is asked only about claims made while the kind declared it, and always about the payload as
+   * stored, whatever `apply` did to its own copy.
+   *
    * It must only look, since it can itself be cut short and asked again. Throw when the provider
    * cannot be asked now: nothing is settled, and the next apply asks again.
    * @param payload Stored action payload.
@@ -973,7 +976,9 @@ export function defineActions<Host, M extends Record<string, unknown>>(
           let result: void | { action?: unknown };
           try {
             if (definition.claimBeforeApply) {
-              journal.markClaimed(id, { recoverable: true });
+              // Only a dispatch that could be asked about later: a handler without `recover` may have
+              // left no trace for one a later deploy adds, which would read that as "not-applied".
+              journal.markClaimed(id, { recoverable: definition.recover !== undefined });
               claimedHere.add(id);
             }
             result = await definition.apply(action.payload, host, {
@@ -989,7 +994,8 @@ export function defineActions<Host, M extends Record<string, unknown>>(
               journal.markFailed(id, error.message);
               strandDependents(id, record);
             } else if (error instanceof ActionOutcomeUnknownError) {
-              const found = await recover(id, record, context);
+              // As stored: `apply` was handed `record`'s payload and may have changed it.
+              const found = await recover(id, journal.get(id) ?? record, context);
               if (found.outcome === "applied") return await settleApplied(id, record, found.action);
               if (found.outcome === "not-applied") {
                 journal.restorePending(id);
@@ -1220,10 +1226,18 @@ export function defineActions<Host, M extends Record<string, unknown>>(
             });
             return "retry";
           }
+          // They all landed, so one record that cannot be cleared must not leave the rest unmarked:
+          // the next apply would send those again.
+          let unmarked: { error: unknown } | undefined;
           for (const { id } of run) {
-            if (retains(journal.get(id)?.action.kind)) journal.retain(id);
-            else journal.retire(id);
+            try {
+              if (retains(journal.get(id)?.action.kind)) journal.retain(id);
+              else journal.retire(id);
+            } catch (error) {
+              if (!journal.wasApplied(id) && journal.get(id)?.state !== "applied") unmarked ??= { error };
+            }
           }
+          if (unmarked) throw unmarked.error;
           await resolved("applied");
           return "applied";
         } finally {
@@ -1270,6 +1284,14 @@ export function defineActions<Host, M extends Record<string, unknown>>(
             await applyRecord(id, context);
           } catch (error) {
             const record = journal.get(id);
+            // It landed and that is durable: only clearing its old record failed, which naming it
+            // again retries. Reported as a failure, it would ask the user to check a known write.
+            if (journal.wasApplied(id) || record?.state === "applied") {
+              await resolved("applied");
+              result.applied.push(id);
+              i += 1;
+              continue;
+            }
             result.failed = {
               action: id,
               message: bounded(error instanceof Error ? error.message : String(error)),

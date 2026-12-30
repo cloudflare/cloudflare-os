@@ -1448,6 +1448,93 @@ describe("defineActions", () => {
       expect(journal.get(id)).toMatchObject({ state: "failed", outcome: "unknown" });
     });
 
+    it("never asks a recover hook a later deploy adds about a claim made without one", async () => {
+      const kv = makeKv();
+      const bindTo = (extra: Partial<ActionDefinition<Sql, Host>>) => {
+        const journal = new ActionJournal<TaggedAction<{ execute: Sql }>>(kv, { namespace: "pending" });
+        return { journal, actions: defineActions<Host, { execute: Sql }>({ execute: {
+          kind: { tag: "sql", label: "Run SQL" }, autoApprovable: true, delivery: "await-decision",
+          claimBeforeApply: true, describe: () => presentation, apply: async () => {}, ...extra,
+        } }, { fence: "none" }).bind(journal, { ran: [] }) };
+      };
+      const entered = Promise.withResolvers<void>();
+      const old = bindTo({ apply: async () => { entered.resolve(); await Promise.withResolvers<void>().promise; } });
+      const id = old.journal.allocate({ kind: "execute", payload: { sql: "one" } });
+      old.journal.markSubmitted(id);
+      void old.actions.apply(id);
+      await entered.promise;
+
+      const recover = vi.fn<Recover>(async () => ({ outcome: "not-applied" }));
+      const apply = vi.fn(async () => {});
+      const upgraded = bindTo({ recover, apply });
+      await expect(upgraded.actions.apply(id)).rejects.toThrow(APPLY_OUTCOME_UNKNOWN_MESSAGE);
+      expect([recover.mock.calls.length, apply.mock.calls.length]).toEqual([0, 0]);
+    });
+
+    it("asks recover about the stored payload, whatever apply did to its own", async () => {
+      const asked: string[] = [];
+      const journal = new ActionJournal<TaggedAction<{ execute: Sql }>>(makeKv(), { namespace: "pending" });
+      const actions = defineActions<Host, { execute: Sql }>({ execute: {
+        kind: { tag: "sql", label: "Run SQL" }, autoApprovable: true, delivery: "await-decision",
+        claimBeforeApply: true, describe: () => presentation,
+        apply: async payload => { payload.sql = "consumed"; throw new ActionOutcomeUnknownError("lost"); },
+        recover: async payload => { asked.push(payload.sql); return { outcome: "applied" }; },
+      } }, { fence: "none" }).bind(journal, { ran: [] });
+      const id = journal.allocate({ kind: "execute", payload: { sql: "one" } });
+      journal.markSubmitted(id);
+      await actions.apply(id);
+      expect(asked).toEqual(["one"]);
+    });
+
+    it.each([false, true])("marks every action of a batch that landed, when clearing one record fails (claims: %s)", async claims => {
+      const kv = makeKv();
+      const journal = new ActionJournal<TaggedAction<{ execute: Sql }>>(kv, { namespace: "pending" });
+      const run = vi.fn(async () => {});
+      const actions = defineActions<Host, { execute: Sql }>({ execute: {
+        kind: { tag: "sql", label: "Run SQL" }, autoApprovable: true, delivery: "await-decision",
+        claimBeforeApply: claims, describe: () => presentation, apply: run,
+      } }, { fence: "none", batch: { kinds: ["execute"], apply: run } }).bind(journal, { ran: [] });
+      const ids = ["one", "two"].map(sql => journal.allocate({ kind: "execute", payload: { sql } }));
+      for (const id of ids) journal.markSubmitted(id);
+      const cleanup = vi.spyOn(kv, "delete").mockImplementationOnce(() => { throw new Error("storage unavailable"); });
+      expect(await actions.applyList({ branch: null }, ids)).toEqual({ applied: ids });
+      cleanup.mockRestore();
+      expect(await actions.applyList({ branch: null }, ids)).toEqual({ applied: ids });
+      expect(run).toHaveBeenCalledTimes(1);
+    });
+
+    it("marks the rest of a batch that landed, when one of it cannot be marked", async () => {
+      const kv = makeKv();
+      const journal = new ActionJournal<TaggedAction<{ execute: Sql }>>(kv, { namespace: "pending" });
+      const actions = defineActions<Host, { execute: Sql }>({ execute: {
+        kind: { tag: "sql", label: "Run SQL" }, autoApprovable: true, delivery: "await-decision",
+        claimBeforeApply: true, describe: () => presentation, apply: async () => {},
+      } }, { fence: "none", batch: { kinds: ["execute"], apply: async () => {
+        vi.spyOn(kv, "put").mockImplementationOnce(() => { throw new Error("storage unavailable"); });
+      } } }).bind(journal, { ran: [] });
+      const ids = ["one", "two"].map(sql => journal.allocate({ kind: "execute", payload: { sql } }));
+      for (const id of ids) journal.markSubmitted(id);
+      await expect(actions.applyList({ branch: null }, ids)).rejects.toThrow("storage unavailable");
+      expect(ids.map(id => journal.wasApplied(id))).toEqual([false, true]);
+    });
+
+    it.each([false, true])("reports an action applied when only its cleanup fails (retained: %s)", async retains => {
+      const kv = makeKv();
+      const journal = new ActionJournal<TaggedAction<{ execute: Sql }>>(kv, { namespace: "pending" });
+      const host: Host = { ran: [] };
+      const actions = defineActions<Host, { execute: Sql }>({ execute: {
+        kind: { tag: "sql", label: "Run SQL" }, autoApprovable: true, delivery: "await-decision",
+        claimBeforeApply: true, describe: () => presentation, apply: async (payload, target) => void target.ran.push(payload.sql),
+      } }, { fence: "none", retainApplied: retains }).bind(journal, host);
+      const id = journal.allocate({ kind: "execute", payload: { sql: "one" } });
+      journal.markSubmitted(id);
+      const cleanup = vi.spyOn(kv, "delete").mockImplementation(() => { throw new Error("storage unavailable"); });
+      expect(await actions.applyList({ branch: null }, [id])).toEqual({ applied: [id] });
+      cleanup.mockRestore();
+      expect(await actions.applyList({ branch: null }, [id])).toEqual({ applied: [id] });
+      expect(host.ran).toEqual(["one"]);
+    });
+
     it("marks a failed recovery probe retryable with outcomeUnknown and retries recover without re-running apply", async () => {
       let probeCalls = 0;
       const apply = vi.fn(async (payload: Sql, target: Host) => { target.ran.push(payload.sql); });
