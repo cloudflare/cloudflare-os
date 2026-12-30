@@ -1669,9 +1669,11 @@ export type ApplyActionsResult = {
     retryable: boolean,
     /**
      * True when the provider may have applied the action anyway: the attempt failed after it
-     * reached the provider, say a timeout. Comes with `retryable: false`. A later call naming the
-     * action must report the same failure without attempting it again, since that could apply it
-     * twice. The kernel leaves it pending, and what follows it waiting, until a user decides it.
+     * reached the provider, say a timeout. With `retryable: false`, the outcome is settled and a
+     * later call naming the action must report the same failure without attempting it again, since
+     * that could apply it twice. With `retryable: true`, the next call may only retry a read-only
+     * recovery check and must not redispatch the write unless that check proves it did not happen.
+     * The kernel leaves it pending, and what follows it waiting, until a user decides it.
      */
     outcomeUnknown?: true,
   };

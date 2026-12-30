@@ -1298,9 +1298,9 @@ describe("defineActions", () => {
         fence: "authority", retainApplied: options.retains ?? false,
         afterResolve: (_host, outcome) => void outcomes.push(outcome),
       }).bind(journal, host);
-      const orphan = (): number => {
+      const orphan = (recoverable = true): number => {
         const id = journal.allocate({ kind: "execute", payload: { sql: "one" } }, { generation: "g1" });
-        journal.markClaimed(id);
+        journal.markClaimed(id, recoverable ? { recoverable: true } : undefined);
         return id;
       };
       return { host, journal, outcomes, actions, orphan };
@@ -1336,6 +1336,142 @@ describe("defineActions", () => {
 
     it("needs the claim that tells an interrupted action from a waiting one", () => {
       expect(() => withRecover(async () => ({ outcome: "unknown" }), { claims: false })).toThrow("claimBeforeApply");
+    });
+
+    it("does not run single-action recover on interrupted batch claims or claims without recoverable provenance", async () => {
+      const entered = Promise.withResolvers<void>();
+      const recover = vi.fn<Recover>(async () => ({ outcome: "not-applied" }));
+      const apply = vi.fn(async (payload: Sql, target: Host) => { target.ran.push(payload.sql); });
+      const kv = makeKv();
+      const deadJournal = new ActionJournal<TaggedAction<{ execute: Sql }>>(kv, { namespace: "pending" });
+      const makeSet = () => defineActions<Host, { execute: Sql }>({ execute: {
+        kind: { tag: "sql", label: "Run SQL" }, autoApprovable: true, delivery: "await-decision",
+        claimBeforeApply: true, describe: () => presentation, recover, apply,
+      } }, {
+        fence: "authority",
+        batch: {
+          kinds: ["execute"],
+          apply: async () => {
+            entered.resolve();
+            await Promise.withResolvers<void>().promise;
+          },
+        },
+      });
+      const dead = makeSet().bind(deadJournal, { ran: [] });
+      const batchA = deadJournal.allocate({ kind: "execute", payload: { sql: "batched-a" } }, { generation: "g1" });
+      const batchB = deadJournal.allocate({ kind: "execute", payload: { sql: "batched-b" } }, { generation: "g1" });
+      deadJournal.markSubmitted(batchA);
+      deadJournal.markSubmitted(batchB);
+      void dead.applyList({ branch: null }, [batchA, batchB], { generation: "g1" });
+      await entered.promise;
+
+      const legacyId = deadJournal.allocate({ kind: "execute", payload: { sql: "legacy" } }, { generation: "g1" });
+      deadJournal.markClaimed(legacyId);
+
+      const revivedJournal = new ActionJournal<TaggedAction<{ execute: Sql }>>(kv, { namespace: "pending" });
+      const host: Host = { ran: [] };
+      const revived = makeSet().bind(revivedJournal, host);
+
+      const batchResultA = await revived.applyList({ branch: null }, [batchA], { generation: "g1" });
+      expect(batchResultA.failed).toMatchObject({
+        action: batchA, retryable: false, outcomeUnknown: true,
+      });
+      const batchResultB = await revived.applyList({ branch: null }, [batchB], { generation: "g1" });
+      expect(batchResultB.failed).toMatchObject({
+        action: batchB, retryable: false, outcomeUnknown: true,
+      });
+      const legacyResult = await revived.applyList({ branch: null }, [legacyId], { generation: "g1" });
+      expect(legacyResult.failed).toMatchObject({
+        action: legacyId, retryable: false, outcomeUnknown: true,
+      });
+      expect([recover.mock.calls.length, apply.mock.calls.length, host.ran]).toEqual([0, 0, []]);
+    });
+
+    it("resolves retainApplied predicate once in defineActions before any dispatch", async () => {
+      expect(() => defineActions<Host, { execute: Sql }>({ execute: {
+        kind: { tag: "sql", label: "Run SQL" }, autoApprovable: true, delivery: "await-decision",
+        describe: () => presentation,
+        apply: async () => {},
+      } }, {
+        fence: "none",
+        retainApplied: () => { throw new Error("bad predicate"); },
+      })).toThrow("bad predicate");
+
+      const retainPredicate = vi.fn((kind: "execute" | "other") => kind === "execute");
+      const set = defineActions<Host, { execute: Sql; other: Sql }>({
+        execute: {
+          kind: { tag: "sql", label: "Run SQL" }, autoApprovable: true, delivery: "await-decision",
+          describe: () => presentation, apply: async () => {},
+        },
+        other: {
+          kind: { tag: "other", label: "Other" }, autoApprovable: true, delivery: "await-decision",
+          describe: () => presentation, apply: async () => {},
+        },
+      }, { fence: "none", retainApplied: retainPredicate });
+      expect(retainPredicate).toHaveBeenCalledTimes(2);
+
+      const journal = new ActionJournal<TaggedAction<{ execute: Sql; other: Sql }>>(
+        makeKv(),
+        { namespace: "pending" },
+      );
+      const actions = set.bind(journal, { ran: [] });
+      const keepId = journal.allocate({ kind: "execute", payload: { sql: "keep" } });
+      const dropId = journal.allocate({ kind: "other", payload: { sql: "drop" } });
+      await actions.apply(keepId);
+      await actions.apply(dropId);
+      expect(retainPredicate).toHaveBeenCalledTimes(2);
+      expect(journal.get(keepId)?.state).toBe("applied");
+      expect(journal.get(dropId)).toBeUndefined();
+    });
+
+    it("passes ctx.fence to recover so a hook can reject probes after a mid-apply reconnect", async () => {
+      let currentAuthority = "g1";
+      const journal = new ActionJournal<TaggedAction<{ execute: Sql }>>(makeKv(), { namespace: "pending" });
+      const actions = defineActions<Host, { execute: Sql }>({ execute: {
+        kind: { tag: "sql", label: "Run SQL" }, autoApprovable: true, delivery: "await-decision",
+        claimBeforeApply: true, describe: () => presentation,
+        apply: async () => {
+          currentAuthority = "g2";
+          throw new ActionOutcomeUnknownError("timed out");
+        },
+        recover: async (_payload, _host, ctx) => (
+          ctx.fence?.generation === currentAuthority
+            ? { outcome: "not-applied" }
+            : { outcome: "unknown" }
+        ),
+      } }, { fence: "authority" }).bind(journal, { ran: [] });
+
+      const id = journal.allocate({ kind: "execute", payload: { sql: "one" } }, { generation: "g1" });
+      journal.markSubmitted(id);
+      const result = await actions.applyList({ branch: null }, [id], { generation: "g1" });
+      expect(result.failed).toMatchObject({ action: id, retryable: false, outcomeUnknown: true });
+      expect(journal.get(id)).toMatchObject({ state: "failed", outcome: "unknown" });
+    });
+
+    it("marks a failed recovery probe retryable with outcomeUnknown and retries recover without re-running apply", async () => {
+      let probeCalls = 0;
+      const apply = vi.fn(async (payload: Sql, target: Host) => { target.ran.push(payload.sql); });
+      const host: Host = { ran: [] };
+      const journal = new ActionJournal<TaggedAction<{ execute: Sql }>>(makeKv(), { namespace: "pending" });
+      const actions = defineActions<Host, { execute: Sql }>({ execute: {
+        kind: { tag: "sql", label: "Run SQL" }, autoApprovable: true, delivery: "await-decision",
+        claimBeforeApply: true, describe: () => presentation, apply,
+        recover: async () => {
+          if (++probeCalls === 1) throw new Error("provider temporarily unavailable");
+          return { outcome: "applied" };
+        },
+      } }, { fence: "authority" }).bind(journal, host);
+
+      const id = journal.allocate({ kind: "execute", payload: { sql: "one" } }, { generation: "g1" });
+      journal.markClaimed(id, { recoverable: true });
+
+      const first = await actions.applyList({ branch: null }, [id], { generation: "g1" });
+      expect(first.failed).toMatchObject({ action: id, retryable: true, outcomeUnknown: true });
+      expect(journal.get(id)?.state).toBe("claimed");
+
+      const second = await actions.applyList({ branch: null }, [id], { generation: "g1" });
+      expect(second).toEqual({ applied: [id] });
+      expect([probeCalls, apply.mock.calls.length, host.ran]).toEqual([2, 0, []]);
     });
   });
 

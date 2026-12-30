@@ -294,8 +294,13 @@ export type ActionDefinition<Payload, Host> = {
   /**
    * Looks at the provider for what became of an apply that was cut short: by a crash, asked on the
    * next apply of the action, or by an `ActionOutcomeUnknownError` from `apply`, asked at once.
-   * Without it either stays unknown for good. Needs `claimBeforeApply`, and is never asked under
-   * another authority than the action was staged under. A `batch` hook's unknown outcome is not.
+   * Without it either stays unknown for good. Needs `claimBeforeApply`. A `batch` hook's claim or
+   * unknown outcome never calls `recover`.
+   *
+   * The kit checks `ctx.fence` against the `generation` handed to `apply` at entry, not against
+   * credentials fetched after a reconnect during `apply`. A recovery hook for a fenced action must
+   * compare `ctx.fence` against the `CredentialRead` snapshot used for its probe (returning
+   * `{ outcome: "unknown" }` when the authority changed), just as `apply` does.
    *
    * It must only look, since it can itself be cut short and asked again. Throw when the provider
    * cannot be asked now: nothing is settled, and the next apply asks again.
@@ -346,7 +351,10 @@ export type ActionSetOptions<Host, M> = {
   fence: FencePolicy;
   /** Kinds whose fence differs from the set's, named one by one so each is a decision. */
   fenceOverrides?: Partial<Record<keyof M, FencePolicy>>;
-  /** Keeps applied records for revert or consumer-managed retention. */
+  /**
+   * Keeps applied records for revert or consumer-managed retention. A predicate is resolved once
+   * per declared kind in `defineActions()` so retention cannot fail after a provider write.
+   */
   retainApplied?: boolean | ((kind: keyof M) => boolean);
   /**
    * Handles a completed resolution. Failures are logged and do not change the action outcome.
@@ -490,10 +498,12 @@ export type BoundActionSet<M extends Record<string, unknown>> = {
    * to. Each runs through `apply`'s own path, so its definition's handler, claim, fence and
    * failure classes behave exactly as there; naming a record still waiting for its
    * `submitAction()` reply confirms it. Stops at the first action that fails and reports it:
-   * `retryable` is false when the record failed terminally (`ActionApplyError`, an unknown
+   * `retryable` is false when the record failed terminally (`ActionApplyError`, a settled unknown
    * outcome, a replaced connection, a kind no longer declared), which only a rejection clears.
-   * `outcomeUnknown` marks the unknown outcome, which a later call reports again without
-   * dispatching it.
+   * `outcomeUnknown` marks an action whose provider effect is uncertain: with `retryable: false`,
+   * a later call reports the same failure without dispatching it; with `retryable: true`, an open
+   * claim's `recover` probe failed, so the next call retries only the read-only recovery probe
+   * rather than redispatching `apply` unless `recover` proves `"not-applied"`.
    *
    * An action already applied, by an earlier call whose result was lost, is reported applied
    * again, without a second provider call. One this journal does not hold is left out of the
@@ -689,11 +699,20 @@ export function defineActions<Host, M extends Record<string, unknown>>(
   // would otherwise resolve an inherited one, reading as a policy that is neither "authority" nor
   // "none" and silently skipping the fence. `Object.entries` yields own properties only.
   const fenceByKind = new Map(Object.entries(options.fenceOverrides ?? {}));
-  const retains = (kind: keyof M | undefined): boolean => typeof options.retainApplied === "function"
-    ? kind !== undefined && options.retainApplied(kind) : options.retainApplied === true;
+  const retainByKind = new Map<string, boolean>();
+  const retains = (kind: keyof M | undefined): boolean =>
+    kind !== undefined && retainByKind.get(String(kind)) === true;
   const fencePolicyFor = (kind: keyof M): FencePolicy =>
     fenceByKind.get(String(kind)) ?? options.fence;
   for (const [name, definition] of declared) {
+    // Resolve retention up front so a faulty predicate fails at definition time rather than after
+    // a provider write has already landed.
+    retainByKind.set(
+      name,
+      typeof options.retainApplied === "function"
+        ? Boolean(options.retainApplied(name as keyof M))
+        : options.retainApplied === true,
+    );
     // Without it apply passes provisional strings to the provider, and the cascade's `unbound`
     // predicate reads every reference as dead. One omission, wrong in both directions.
     if (definition.dependsOn && options.isResolvedReference === undefined) {
@@ -904,6 +923,9 @@ export function defineActions<Host, M extends Record<string, unknown>>(
         // A terminal failure answers every later attempt with the same message, no provider call.
         if (record.state === "failed") throw new Error(record.error);
         if (record.state === "claimed" && !claimedHere.has(id)) {
+          // Only claims written by a single-action dispatch may run `recover`; interrupted batch
+          // claims (whose single-action handler never ran) and legacy claims stay outcome-unknown.
+          if (!record.recoverable) return failOrphanedClaim(id);
           const found = await recover(id, record, context);
           if (found.outcome === "applied") return settleApplied(id, record, found.action);
           if (found.outcome === "unknown") return failOrphanedClaim(id);
@@ -951,7 +973,7 @@ export function defineActions<Host, M extends Record<string, unknown>>(
           let result: void | { action?: unknown };
           try {
             if (definition.claimBeforeApply) {
-              journal.markClaimed(id);
+              journal.markClaimed(id, { recoverable: true });
               claimedHere.add(id);
             }
             result = await definition.apply(action.payload, host, {
@@ -1376,7 +1398,8 @@ export function defineActions<Host, M extends Record<string, unknown>>(
 
         autoApprovableKinds: () => [...autoApprovableByTag.values()],
 
-        retainsApplied: options.retainApplied !== undefined && options.retainApplied !== false,
+        retainsApplied:
+          options.retainApplied === true || [...retainByKind.values()].some(Boolean),
 
         resolved,
 

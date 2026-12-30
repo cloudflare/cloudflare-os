@@ -62,11 +62,22 @@ export type ActionFence = { generation: string };
  */
 export type JournalRecord<A> =
   | {
-    state: Exclude<JournalState, "failed">; action: A; fence?: ActionFence; view?: BranchView;
+    state: Exclude<JournalState, "failed" | "claimed">; action: A; fence?: ActionFence;
+    view?: BranchView; error?: never; undispatched?: never; outcome?: never; recoverable?: never;
+  }
+  | {
+    state: "claimed"; action: A; fence?: ActionFence; view?: BranchView;
+    /**
+     * Set when the claim came from a single-action dispatch that `recover` may probe after a crash.
+     * Absent on batch claims (whose single-action handler never ran) and records written before
+     * this field existed, which stay outcome-unknown on crash.
+     */
+    recoverable?: true;
     error?: never; undispatched?: never; outcome?: never;
   }
   | {
     state: "failed"; action: A; fence?: ActionFence; view?: BranchView; error: string;
+    recoverable?: never;
     /** The apply refused before the handler ran, so a rejection still owes its cleanup. */
     undispatched?: true;
     /**
@@ -297,9 +308,18 @@ export class ActionJournal<A> {
   /**
    * Marks a provider dispatch in flight.
    * @param id Action ID to claim.
+   * @param options `recoverable` when a single-action dispatch may be probed by `recover` if cut
+   * short; omit for batch dispatches and non-recoverable claims.
    */
-  markClaimed(id: number): void {
-    this.#transition(id, ["staged", "pending"], "claimed");
+  markClaimed(id: number, options?: { recoverable?: boolean }): void {
+    const record = this.#transitionable(id, ["staged", "pending"]);
+    if (!record) return;
+    this.#write(this.#pendingKey(id), {
+      state: "claimed",
+      action: record.action,
+      ...carried(record),
+      ...(options?.recoverable ? { recoverable: true } as const : {}),
+    });
   }
 
   /**
@@ -752,7 +772,11 @@ export class ActionJournal<A> {
    * @param from Allowed current states.
    * @param next New state.
    */
-  #transition(id: number, from: readonly JournalState[], next: Exclude<JournalState, "failed">) {
+  #transition(
+    id: number,
+    from: readonly JournalState[],
+    next: Exclude<JournalState, "failed" | "claimed">,
+  ) {
     const record = this.#transitionable(id, from);
     if (record) {
       this.#write(this.#pendingKey(id), { state: next, action: record.action, ...carried(record) });
@@ -796,20 +820,27 @@ export class ActionJournal<A> {
     if ("v" in raw && raw.v === JOURNAL_VERSION) {
       // The marker is storage detail; callers see the record only. One fallback here, not one per
       // reader, keeps the type's promise that a failed record explains itself.
-      const { state, action, error, fence, view, undispatched, outcome } =
+      const { state, action, error, fence, view, undispatched, outcome, recoverable } =
         raw as StoredJournalRecord<A>;
       const kept = {
         ...(fence ? { fence: { generation: fence.generation } } : {}),
         ...(isView(view) ? { view: copyView(view) } : {}),
       };
-      return state === "failed"
-        ? {
+      if (state === "failed") {
+        return {
           state, action, error: error ?? FAILURE_REASON_LOST, ...kept,
           ...(undispatched ? { undispatched: true } as const : {}),
           // A record written before this field existed reads as the default, `"not-applied"`.
           ...(outcome === "unknown" ? { outcome: "unknown" } as const : {}),
-        }
-        : { state, action, ...kept };
+        };
+      }
+      if (state === "claimed") {
+        return {
+          state, action, ...kept,
+          ...(recoverable ? { recoverable: true } as const : {}),
+        };
+      }
+      return { state, action, ...kept };
     }
     // Anything else was written by whatever this gatekeeper stored before adopting the journal,
     // and since it only kept records awaiting approval, it was pending. An upgraded record carries
