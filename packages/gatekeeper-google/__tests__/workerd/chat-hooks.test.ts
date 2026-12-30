@@ -9,6 +9,7 @@ import {afterEach, beforeAll, beforeEach, expect, it, vi} from "vitest";
 import type {GoogleChatGatekeeperImplProps} from "../../src/chat";
 import type {ChatMessageRaw} from "../../src/chat-api";
 import type {ChatSubscribeOptions} from "../../src/chat-types";
+import {GOOGLE_CHAT_SPACE_RESOURCE} from "../../src/resources";
 import type {TestHooks} from "./worker";
 
 const testEnv = env as unknown as {
@@ -105,7 +106,7 @@ function mockGoogle() {
     }
     const subscription = /^\/v1\/(subscriptions\/[^/:]+)(?::reactivate)?$/.exec(url.pathname)?.[1];
     const live = {name: subscription, authority: `users/${subject}`, state: "ACTIVE",
-      expireTime: new Date(Date.now() + 3_600_000).toISOString()};
+      expireTime: new Date(Date.now() + 3_600_000).toISOString(), notificationEndpoint: {pubsubTopic: "projects/test/topics/chat"}};
     if (url.hostname === "workspaceevents.googleapis.com" && subscription && method === "POST") {
       google.reactivated.push(subscription);
       return json({name: "operations/reactivate", done: true, response: live});
@@ -163,6 +164,10 @@ async function connect(subject: string, binding: {threadId?: string} = {}, optio
   const userObject = testEnv.UserAccount.get(testEnv.UserAccount.idFromName(name));
   await runInDurableObject(userObject, (_instance: unknown, state: DurableObjectState) => {
     state.storage.kv.put("refreshToken", "refresh-token");
+    // What connecting a conversation grants.
+    state.storage.kv.put("grantedResources", [GOOGLE_CHAT_SPACE_RESOURCE.urlPattern]);
+    state.storage.kv.put("grantedScopes",
+      ["chat.spaces.readonly", "chat.messages", "chat.memberships.readonly"].map(scope => `https://www.googleapis.com/auth/${scope}`));
     // Valid for a day, so faking the clock forward to a renewal needs no token refresh.
     state.storage.kv.put("accessToken", {token: `token-${subject}`, expires: new Date(Date.now() + 24 * 3_600_000)});
   });
@@ -599,12 +604,13 @@ it("adopts, and reactivates, the suspended subscription an unanswered earlier cr
   expect(google.renewals).toBe(1);
 });
 
-it("refuses to adopt a subscription that publishes to another topic", async () => {
+it("refuses to adopt a subscription that publishes to another topic, leaving it to the deployment it may be of", async () => {
   const google = mockGoogle();
   google.unrecorded = {name: "subscriptions/elsewhere", topic: "projects/other/topics/chat"};
   const ada = await connect("ada");
 
   await expect(Promise.resolve(ada.hooks.chatEnableHook())).rejects.toThrow(/ALREADY_EXISTS/);
+  expect(google.deleted).toEqual([]);
 });
 
 it("keeps the subscription an enable creates while a renewal of the expired one fails", async () => {

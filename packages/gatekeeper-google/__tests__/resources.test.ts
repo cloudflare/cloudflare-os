@@ -864,7 +864,7 @@ describe("parseResourceUrl", () => {
       ["one person 51 times", `askers=${Array(51).fill("111").join(",")}`,
         "At most 50 people besides you can be allowed to prompt a Chat bot connection."],
       ["another parameter", "askers=111&tab=1",
-        "Google Chat resource URLs must not include fragments or query parameters other than cls and askers."],
+        "Google Chat resource URLs must not include fragments or query parameters other than cls, askers, and mode."],
     ])("refuses a Chat bot URL whose askers are %s", (_name, query, message) => {
       expect(messageFor(`https://chat.google.com/app/room/AAAA1234/Bot?${query}`)).toBe(message);
     });

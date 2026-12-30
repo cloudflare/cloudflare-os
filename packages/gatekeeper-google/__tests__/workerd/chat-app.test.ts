@@ -12,8 +12,9 @@ import {INTERACTION_DEADLINE_MS, chatAppTokens, handleChatAppEvent, type ChatApp
 import type {ChatMessageRaw, ChatSpaceRaw, ChatUserRaw} from "../../src/chat-api";
 import {escapeCardHtml, type ChatCardButton, type ChatCardV2} from "../../src/chat-app-cards";
 import type {ChatMessageInfo} from "../../src/chat-types";
-import type {ChatAppQuestion, ChatHookDriver} from "../../src/chat-hooks";
-import {GOOGLE_CHAT_APP_SPACE_RESOURCE} from "../../src/resources";
+import type {ChatAppQuestion, ChatHookDriver, ChatListenerDelivery} from "../../src/chat-hooks";
+import type {PushHooksEnv} from "../../src/pubsub-push";
+import {GOOGLE_CHAT_APP_SPACE_RESOURCE, GOOGLE_CHAT_SPACE_RESOURCE} from "../../src/resources";
 import {connectCallbackEvents, failingExpiries, failingRestores, heldExpiries, type TestHooks} from "./worker";
 
 declare module "vitest" {
@@ -23,7 +24,8 @@ declare module "vitest" {
   }
 }
 
-const testEnv = env as unknown as ChatAppEnv & {
+const testEnv = env as unknown as ChatAppEnv & PushHooksEnv & {
+  CLIENT_ID?: string;
   ChatHookDriver: DurableObjectNamespace<ChatHookDriver>;
   GoogleChatGatekeeperImpl: DurableObjectNamespace;
   TestHooks: DurableObjectNamespace<TestHooks>;
@@ -207,8 +209,9 @@ function mockGoogle() {
     misplaceNextPost: false as boolean | "stored",
     /** The conversation, as `spaces.get` answers for it. */
     space: {displayName: "Project", spaceType: "SPACE", spaceThreadingState: "THREADED_MESSAGES"} as ChatSpaceRaw,
-    /** Whether the Chat app has been added to the conversation. */
+    /** Whether the Chat app has been added to the conversation, and how it is refused there when not. */
     appInSpace: true,
+    absentStatus: 403,
     /** The accounts that have joined the conversation. */
     members: new Set(["ada", "bob"]),
     /** While set, the conversation hides its member list from the Chat app, whoever has joined it. */
@@ -289,6 +292,17 @@ function mockGoogle() {
     failNextPost: undefined as (() => void) | undefined,
     /** Called after each upload is answered. */
     afterUpload: undefined as (() => void) | undefined,
+    /** The topics Workspace Events subscriptions were made to, those deleted, and how many times one was renewed. */
+    subscribed: [] as string[],
+    unsubscribed: [] as string[],
+    renewals: 0,
+    /**
+     * While set, the first read of a subscription is held, and then refused if `failHeldSubscriptionRead`;
+     * `heldSubscriptionReads` counts those held.
+     */
+    holdSubscriptionRead: false,
+    failHeldSubscriptionRead: false,
+    heldSubscriptionReads: 0,
     /** Called after each message Google is asked for, as when its owner leaves just after. */
     afterMessageRead: undefined as (() => void) | undefined,
   };
@@ -346,16 +360,32 @@ function mockGoogle() {
       google.afterUserInfo?.();
       return answer;
     }
-    if (url.href === "https://workspaceevents.googleapis.com/v1/subscriptions" && method === "POST") {
-      return json({name: "operations/create", done: true, response: {
+    if (url.hostname === "workspaceevents.googleapis.com") {
+      if (method === "POST") {
+        google.subscribed.push((JSON.parse(init.body as string) as {notificationEndpoint: {pubsubTopic: string}})
+          .notificationEndpoint.pubsubTopic);
+      }
+      const response = {
         name: `subscriptions/${subject}`, state: "ACTIVE", authority: `users/${subject}`,
         expireTime: new Date(Date.now() + 4 * 3_600_000).toISOString(),
-      }});
+        notificationEndpoint: {pubsubTopic: google.subscribed.at(-1)},
+      };
+      if (method === "GET") {
+        if (google.holdSubscriptionRead && google.heldSubscriptionReads === 0) {
+          google.heldSubscriptionReads++;
+          while (google.holdSubscriptionRead) await scheduler.wait(5);
+          if (google.failHeldSubscriptionRead) return chatError(403, "PERMISSION_DENIED");
+        }
+        return json(response);
+      }
+      if (method === "PATCH") google.renewals++;
+      if (method === "DELETE") google.unsubscribed.push(response.name);
+      return json({name: "operations/1", done: true, ...(method === "DELETE" ? {} : {response})});
     }
     if (url.hostname !== "chat.googleapis.com") throw new Error(`Unexpected request: ${method} ${url}`);
     if (url.pathname === `/v1/${SPACE}` && method === "GET") {
       // A person may open one they could join, though not in it.
-      if (app && !google.appInSpace) return chatError(403, "PERMISSION_DENIED");
+      if (app && !google.appInSpace) return chatError(google.absentStatus, "PERMISSION_DENIED");
       if (!app) google.spaceReads++;
       if (!app && google.holdSpaceRead) {
         google.heldSpaceReads++;
@@ -374,10 +404,17 @@ function mockGoogle() {
       const joined = google.members.has(subject!) && !google.memberStates.has(subject!);
       return json({spaces: joined ? [{name: SPACE, ...google.space}] : []});
     }
+    // The app's own membership, which only a person is shown.
+    if (!app && [SPACE, google.appDm].some(space => url.pathname === `/v1/${space}/members/app`)) {
+      const shown = url.pathname !== `/v1/${SPACE}/members/app` || (google.appInSpace && !google.hideMembers);
+      return shown ? json({name: "members/app", state: "JOINED", member: {name: "users/113", type: "BOT"}})
+        : chatError(403, "PERMISSION_DENIED");
+    }
     const member = new RegExp(`^/v1/${SPACE}/members/([^/]+)$`).exec(url.pathname)?.[1];
     if (member !== undefined && method === "GET") {
       google.membershipChecks++;
-      if (app && (!google.appInSpace || google.hideMembers)) return chatError(403, "PERMISSION_DENIED");
+      if (app && !google.appInSpace) return chatError(google.absentStatus, "PERMISSION_DENIED");
+      if (app && google.hideMembers) return chatError(403, "PERMISSION_DENIED");
       if (!google.members.has(member)) {
         if (google.holdNotMember) {
           google.heldNotMember++;
@@ -613,6 +650,24 @@ async function ask(google: {messages: Map<string, ChatMessageRaw>}, message: Cha
   return await send(event);
 }
 
+/** Google pushes `messages`, as one batch if several, to `subscriber`'s subscription to the space. */
+async function push(messages: ChatMessageRaw[], subscriber = "ada"): Promise<number> {
+  const token = await signedToken({audience: PUSH_URL, email: PUSH_ACCOUNT});
+  const response = await SELF.fetch(PUSH_URL, {
+    method: "POST",
+    headers: {Authorization: `Bearer ${token}`, "Content-Type": "application/json"},
+    body: JSON.stringify({message: {
+      attributes: {
+        "ce-type": `google.workspace.chat.message.v1.${messages.length === 1 ? "created" : "batchCreated"}`,
+        "ce-source": `//workspaceevents.googleapis.com/subscriptions/${subscriber}`,
+        "ce-subject": `//chat.googleapis.com/${SPACE}`,
+      },
+      data: btoa(JSON.stringify(messages.length === 1 ? {message: messages[0]} : {messages: messages.map(message => ({message}))})),
+    }}),
+  });
+  return response.status;
+}
+
 /** Run `act` once the last answer that anyone is in the conversation is no longer trusted. */
 async function pastOwnerCheck<T>(act: () => Promise<T>): Promise<T> {
   vi.setSystemTime(Date.now() + 11_000);
@@ -684,22 +739,26 @@ async function later(ms: number): Promise<void> {
 /**
  * One person's connection to the space, shown in Chat as `displayName` (a Chat bot connection) or,
  * when that is null, watching it as theirs (a conversation connection); `allowedAskers` limits who
- * besides them may prompt a Chat bot connection's gadget.
+ * besides them may prompt a Chat bot connection's gadget, which `listenAll` gives every message.
+ * `account` names another Workshop account of theirs to connect it with.
  */
-async function connection(subject: string, displayName: string | null = "Ping Bot", allowedAskers?: string[]) {
+async function connection(subject: string, displayName: string | null = "Ping Bot", allowedAskers?: string[], listenAll = false,
+                          account = subject) {
   const name = `chat-app-${crypto.randomUUID()}`;
   // One Google account per person in each test, whichever gadgets they connect it to.
-  const userObject = testEnv.UserAccount.get(testEnv.UserAccount.idFromName(`${SPACE}:${subject}`));
+  const userObject = testEnv.UserAccount.get(testEnv.UserAccount.idFromName(`${SPACE}:${account}`));
   await runInDurableObject(userObject, (_instance: unknown, state: DurableObjectState) => {
     state.storage.kv.put("refreshToken", `refresh-${subject}`);
     state.storage.kv.put("accessToken", {token: `token-${subject}`, expires: new Date(Date.now() + 24 * 3_600_000)});
-    // What connecting a Chat bot connection grants.
-    state.storage.kv.put("grantedResources", [GOOGLE_CHAT_APP_SPACE_RESOURCE.urlPattern]);
+    // What connecting each kind of connection grants.
+    state.storage.kv.put("grantedResources", [GOOGLE_CHAT_APP_SPACE_RESOURCE.urlPattern, GOOGLE_CHAT_SPACE_RESOURCE.urlPattern]);
     state.storage.kv.put("grantedScopes", CHAT_SCOPES);
   });
   const props: GoogleChatGatekeeperImplProps = {
     userObjectId: userObject.id.toString(), spaceId: SPACE.slice("spaces/".length),
-    ...(displayName === null ? {} : {app: {displayName, ...(allowedAskers ? {allowedAskers} : {})}}),
+    ...(displayName === null ? {} : {app: {
+      displayName, ...(allowedAskers ? {allowedAskers} : {}), ...(listenAll ? {listenAll} : {}),
+    }}),
   };
   const hooks = testEnv.TestHooks.get(testEnv.TestHooks.idFromName(name));
   const facet = {facetName: `chat-${name}`, id: testEnv.GoogleChatGatekeeperImpl.idFromName(name).toString(), props};
@@ -707,8 +766,8 @@ async function connection(subject: string, displayName: string | null = "Ping Bo
 }
 
 /** `connection()`, its hook subscribed through the restored facet and enabled. */
-async function enabled(subject: string, displayName: string | null = "Ping Bot", allowedAskers?: string[]) {
-  const connected = await connection(subject, displayName, allowedAskers);
+async function enabled(subject: string, displayName: string | null = "Ping Bot", allowedAskers?: string[], listenAll = false) {
+  const connected = await connection(subject, displayName, allowedAskers, listenAll);
   await connected.hooks.chatSubscribe(connected.facet);
   await connected.hooks.chatEnableHook();
   return connected;
@@ -2873,24 +2932,7 @@ it("never delivers to a Chat bot hook what the owner's own subscription reports"
     name: `${SPACE}/messages/pushed`, sender: {name: "users/carol", type: "HUMAN"},
     createTime: new Date().toISOString(), text: "hello", thread: {name: THREAD}, space: {name: SPACE},
   };
-  const token = await new SignJWT({email: PUSH_ACCOUNT, email_verified: true})
-    .setProtectedHeader({alg: "RS256", kid: "test"})
-    .setIssuer("https://accounts.google.com").setAudience(PUSH_URL)
-    .setIssuedAt().setExpirationTime("5m")
-    .sign(signingKey);
-  const response = await SELF.fetch(PUSH_URL, {
-    method: "POST",
-    headers: {Authorization: `Bearer ${token}`, "Content-Type": "application/json"},
-    body: JSON.stringify({message: {
-      attributes: {
-        "ce-type": "google.workspace.chat.message.v1.created",
-        "ce-source": "//workspaceevents.googleapis.com/subscriptions/ada",
-        "ce-subject": `//chat.googleapis.com/${SPACE}`,
-      },
-      data: btoa(JSON.stringify({message})),
-    }}),
-  });
-  expect(response.status).toBe(204);
+  expect(await push([message])).toBe(204);
   await deliver();
 
   expect((await watching.hooks.readHook()).received.map(info => info.id)).toEqual([message.name]);
@@ -7145,4 +7187,865 @@ it("writes the status message due longest first, when another due before it in t
   } finally {
     await tuneDriver({manualSweepAbort: undefined});
   }
+});
+
+// ── Always listening ────────────────────────────────────────────────
+
+const APP_USER = "users/113";
+const mentions = (name: string) => [{type: "USER_MENTION", userMention: {type: "MENTION", user: {name, type: "BOT"}}}];
+const NO_MENTION_GADGETS = "No @mention gadgets are available to you here. Always-listening gadgets already see messages automatically, " +
+  "without an @mention. To address one directly, mention me and start your message with its `slug:`.";
+
+/** `enabled()`, for a Chat bot connection given every message, not just @mentions. */
+const listening = (subject: string, displayName = "Triage", allowedAskers?: string[]) =>
+  enabled(subject, displayName, allowedAskers, true);
+
+/** Google pushes a message `author` wrote, now unless the message says when, to Ada's subscription. */
+async function chatter(google: {messages: Map<string, ChatMessageRaw>}, name: string, message: ChatMessageRaw = {}, author = "bob") {
+  const written: ChatMessageRaw = {
+    name: `${SPACE}/messages/${name}`, sender: {name: `users/${author}`, type: "HUMAN"}, createTime: new Date().toISOString(),
+    text: "it is down again", thread: {name: THREAD}, space: {name: SPACE}, ...message,
+  };
+  google.messages.set(written.name!, written);
+  expect(await push([written])).toBe(204);
+}
+
+/** `asker` @mentions the app, which Google both sends to the app and pushes to Ada's subscription. */
+async function mentionApp(google: {messages: Map<string, ChatMessageRaw>}, text: string, asker = "bob", message: ChatMessageRaw = {}) {
+  const sent = {argumentText: ` ${text}`, createTime: new Date().toISOString(), annotations: mentions(APP_USER), ...message};
+  expect((await ask(google, sent, asker)).status).toBe(200);
+  await push([google.messages.get(message.name ?? `${SPACE}/messages/m1`)!]);
+  await deliver();
+}
+
+const heard = async (connected: {hooks: {readHook(): Promise<{received: ChatMessageInfo[]}>}}) =>
+  (await connected.hooks.readHook()).received.map(info => info.id.slice(`${SPACE}/messages/`.length));
+
+/** An event that Ada added the app to the space by @mentioning it, which Google also sends as a message. */
+const addedByMention = (eventTime: string) => {
+  const {chat} = added(eventTime);
+  return {chat: {...chat, addedToSpacePayload: {...chat.addedToSpacePayload, interactionAdd: true}}};
+};
+
+/** An event that the app was removed from the space at `eventTime`. */
+const removed = (eventTime: string) => ({chat: {eventTime, removedFromSpacePayload: {space: {name: SPACE}}}});
+
+/** Times `seconds` from the call, as Google writes them. */
+const timeline = () => {
+  const start = Date.now();
+  return (seconds: number) => new Date(start + seconds * 1_000).toISOString();
+};
+
+it("gives an Always-listening gadget what people who may prompt it write, its owner included, and nothing else", async () => {
+  const google = mockGoogle();
+  const ada = await listening("ada", "Triage", ["users/bob"]);
+
+  await chatter(google, "bobs");
+  await chatter(google, "adas", {}, "ada");
+  await chatter(google, "carols", {}, "carol");
+  await chatter(google, "alert", {sender: {name: "users/other-app", type: "BOT"}});
+  await chatter(google, "echo", {clientAssignedMessageId: "client-reply"}, "ada");
+  await chatter(google, "private", {privateMessageViewer: {name: "users/ada"}});
+  await deliver();
+  // Pushed again, in one batch.
+  await push([...google.messages.values()]);
+  await deliver();
+
+  const {received, firings} = await ada.hooks.readHook();
+  expect(received.map(info => [info.id, info.prompt])).toEqual(
+    [[`${SPACE}/messages/bobs`, undefined], [`${SPACE}/messages/adas`, undefined]]);
+  // Nor does the Workshop start a firing, which its owner would see, for the rest.
+  expect(firings).toBe(2);
+  expect(google.posted).toEqual([]);
+});
+
+it("says nothing of an Always-listening gadget's reply but the reply, even while it waits for approval", async () => {
+  const google = mockGoogle();
+  const ada = await listening("ada");
+  await ada.hooks.setHookBehavior({reply: "On it."});
+  await chatter(google, "m1");
+  await deliver();
+  await later(5_000);
+  await later(2 * MINUTE);
+  expect(google.posted).toEqual([]);
+  expect(await noteRows()).toEqual([]);
+
+  const [submission] = (await ada.hooks.readHook()).submissions;
+  await ada.hooks.chatApplyAction(ada.facetName, ada.id, ada.props, submission.actionId);
+  expect(google.posted.map(({body}) => [body.text, body.thread])).toEqual([["*Triage*\nAda Lovelace's gadget\nOn it.", {name: THREAD}]]);
+  expect(await noteRows()).toEqual([]);
+});
+
+it("hands a bare @mention to every Always-listening gadget its asker may prompt, telling them alone, where none answers @mentions", async () => {
+  const google = mockGoogle();
+  const triage = await listening("ada", "Triage");
+  const audit = await listening("ada", "Audit");
+  const secret = await listening("ada", "Secret", []);
+
+  await mentionApp(google, "hello");
+
+  for (const gadget of [triage, audit]) expect(await prompts(gadget)).toEqual(["hello"]);
+  expect(await heard(secret)).toEqual([]);
+  expect(google.posted.map(({body}) => body)).toEqual(
+    [{text: NO_MENTION_GADGETS, thread: {name: THREAD}, privateMessageViewer: {name: "users/bob"}}]);
+  expect(await noteRows()).toEqual([]);
+  expect(await routeRows()).toEqual([]);
+});
+
+it("tells the asker of a bare @mention handed to Always-listening gadgets once Google sends it again, when it could not before", async () => {
+  const google = mockGoogle();
+  const triage = await listening("ada");
+  google.failPosts = [{status: 503}, {status: 503}, {status: 503}];
+  expect((await ask(google)).status).toBe(500);
+  expect((await ask(google)).status).toBe(200);
+  expect((await ask(google)).status).toBe(200);
+  await deliver();
+
+  expect(await prompts(triage)).toEqual(["hi"]);
+  expect(google.posted.map(({body}) => body.text)).toEqual(Array(4).fill(NO_MENTION_GADGETS));
+  expect(new Set(google.posted.map(({requestId}) => requestId)).size).toBe(1);
+});
+
+it.each([
+  {asked: "a bare question", text: "hello", says: NO_ACCESS},
+  {asked: "one naming the gadget", text: "secret: hello", says: NO_ACCESS},
+  {asked: "help", text: "help", says: NO_ACCESS},
+])("tells someone who may prompt no Always-listening gadget here nothing of any, asked $asked", async ({text, says}) => {
+  const google = mockGoogle();
+  const secret = await listening("ada", "Secret", []);
+
+  await mentionApp(google, text);
+
+  expect(await heard(secret)).toEqual([]);
+  expect(google.posted.map(({body}) => [body.text, body.privateMessageViewer])).toEqual([[says, {name: "users/bob"}]]);
+});
+
+it("lists the Always-listening gadgets an asker may prompt when asked for help, waking none", async () => {
+  const google = mockGoogle();
+  const research = await enabled("ada", "Research");
+  const triage = await listening("ada", "Triage");
+  const secret = await listening("ada", "Secret", []);
+
+  await mentionApp(google, "help");
+
+  for (const gadget of [research, triage, secret]) expect(await heard(gadget)).toEqual([]);
+  expect(google.posted).toHaveLength(1);
+  const card = JSON.stringify(google.cardsOf.get(google.posted[0]));
+  expect(card).toContain("`research:` Research");
+  expect(card).toContain("`triage:` Triage");
+  expect(card).not.toContain("Secret");
+});
+
+it.each<{asked: string; text: string; allowed?: string[]; research: string[]; triage: string[]; says: string[]; followed: number}>([
+  {asked: "one naming the gadget answering @mentions", text: "research: hi", research: ["hi"], triage: [], says: [], followed: 1},
+  {asked: "one naming the listener", text: "triage: hi", research: [], triage: ["hi"], says: [], followed: 0},
+  // Refused directly rather than falling through to Research.
+  {asked: "one naming a listener its asker may not prompt", text: "triage: hi", allowed: [], research: [], triage: [],
+    says: [NOT_THAT_GADGET], followed: 0},
+  {asked: "a bare one", text: "hi", research: ["hi"], triage: [], says: [], followed: 1},
+])("reaches one gadget with an @mention where one answers those and another listens: $asked", async (
+  {text, allowed, research, triage, says, followed}) => {
+  const google = mockGoogle();
+  const researching = await enabled("ada", "Research");
+  const triaging = await listening("ada", "Triage", allowed);
+
+  await mentionApp(google, text);
+
+  expect(await prompts(researching)).toEqual(research);
+  expect(await prompts(triaging)).toEqual(triage);
+  expect(said(google).map(({body}) => body.text)).toEqual(says);
+  // Only the gadget answering @mentions has a status message, and a thread to follow.
+  expect(await noteRows()).toHaveLength(followed);
+  expect((await routeRows()).filter(([key]) => key.startsWith("route:"))).toHaveLength(followed);
+});
+
+it("hands a bare @mention to the listener its asker may prompt where they may prompt no gadget answering @mentions", async () => {
+  const google = mockGoogle();
+  const secret = await enabled("ada", "Secret", []);
+  const triage = await listening("ada", "Triage");
+
+  await mentionApp(google, "hello");
+
+  expect(await heard(secret)).toEqual([]);
+  expect(await prompts(triage)).toEqual(["hello"]);
+  expect(google.posted.map(({body}) => body.text)).toEqual([NO_MENTION_GADGETS]);
+});
+
+it("gives an unaddressed message to the listener alone, though its thread is routed to a gadget answering @mentions", async () => {
+  const google = mockGoogle();
+  const research = await enabled("ada", "Research");
+  const triage = await listening("ada", "Triage");
+  await mentionApp(google, "research: hi");
+
+  await chatter(google, "aside");
+  await deliver();
+
+  expect(await heard(research)).toEqual(["m1"]);
+  expect(await heard(triage)).toEqual(["aside"]);
+});
+
+const appUserRows = async () => (await driverState()).entries.filter(([key]) => key.startsWith("appUser:"));
+
+it.each([
+  {shown: "its membership of the room", hidden: false, dm: false},
+  {shown: "its direct message with the gadget's owner, where the room hides its members", hidden: true, dm: true},
+])("tells the app from other apps people @mention by $shown", async ({hidden, dm}) => {
+  const google = mockGoogle();
+  google.hideMembers = hidden;
+  if (dm) google.appDm = "spaces/DM1";
+  const triage = await listening("ada");
+  expect(await appUserRows()).toEqual([["appUser:1234567890", APP_USER]]);
+
+  await chatter(google, "other", {annotations: mentions("users/other-app")});
+  await chatter(google, "app", {annotations: [...mentions("users/other-app"), ...mentions(APP_USER)]});
+  await deliver();
+  expect(await heard(triage)).toEqual(["other"]);
+});
+
+it("takes any app @mentioned for the Chat app until a room's message to it shows which it is", async () => {
+  const google = mockGoogle();
+  google.hideMembers = true;
+  const triage = await listening("ada");
+  await chatter(google, "plain");
+  await chatter(google, "unsure", {annotations: mentions("users/other-app")});
+  await deliver();
+  expect(await heard(triage)).toEqual(["plain"]);
+
+  // Which of two it is, a message mentioning both does not show.
+  await ask(google, {name: `${SPACE}/messages/both`, argumentText: "help",
+    annotations: [...mentions("users/other-app"), ...mentions(APP_USER)]});
+  expect(await appUserRows()).toEqual([]);
+  await ask(google, {name: `${SPACE}/messages/one`, argumentText: "help", annotations: mentions(APP_USER)});
+  expect(await appUserRows()).toEqual([["appUser:1234567890", APP_USER]]);
+  await chatter(google, "sure", {annotations: mentions("users/other-app")});
+  await deliver();
+  expect(await heard(triage)).toEqual(["plain", "sure"]);
+});
+
+it("does not ask who the app is as an OAuth client of another Cloud project, whose own app Google would name", async () => {
+  const google = mockGoogle();
+  const clientId = testEnv.CLIENT_ID;
+  testEnv.CLIENT_ID = "9999999999-other.apps.googleusercontent.com";
+  let triage;
+  try {
+    triage = await listening("ada");
+  } finally {
+    testEnv.CLIENT_ID = clientId;
+  }
+  expect(await appUserRows()).toEqual([]);
+  await chatter(google, "unsure", {annotations: mentions("users/other-app")});
+  await ask(google, {argumentText: "help", annotations: mentions(APP_USER)});
+  expect(await appUserRows()).toEqual([["appUser:1234567890", APP_USER]]);
+  await chatter(google, "sure", {annotations: mentions("users/other-app")});
+  await deliver();
+  expect(await heard(triage)).toEqual(["sure"]);
+});
+
+it("does not take an app @mentioned in a direct message with the Chat app for it", async () => {
+  const google = mockGoogle();
+  google.space = IN_DM;
+  google.appDm = SPACE;
+  await enabled("ada");
+  await ask(google, {annotations: mentions("users/other-app")}, "ada", IN_DM);
+  await deliver();
+  expect(await appUserRows()).toEqual([]);
+});
+
+it("pauses Always-listening gadgets while the app is removed, asking Google nothing, and resumes without what was written meanwhile", async () => {
+  const google = mockGoogle();
+  const at = timeline();
+  const triage = await listening("ada");
+  const watching = await enabled("ada", null);
+  await chatter(google, "before", {createTime: at(1)});
+  await deliver();
+
+  google.appInSpace = false;
+  expect((await send(removed(at(10)))).status).toBe(200);
+  const checks = google.membershipChecks;
+  await chatter(google, "during", {createTime: at(11)});
+  await deliver();
+  expect(google.membershipChecks).toBe(checks);
+  expect(await heard(triage)).toEqual(["before"]);
+  expect(await heard(watching)).toEqual(["before", "during"]);
+
+  google.appInSpace = true;
+  expect((await send(added(at(20)))).status).toBe(200);
+  // Pushed only once the app is back.
+  await chatter(google, "late", {createTime: at(12)});
+  await chatter(google, "after", {createTime: at(21)});
+  await deliver();
+  expect(await heard(triage)).toEqual(["before", "after"]);
+  expect(google.posted).toEqual([]);
+});
+
+it.each<{told: string; events: (at: (seconds: number) => string) => unknown[]; hears: boolean}>([
+  {told: "a removal, then late an @mention written before it", hears: false,
+    events: at => [removed(at(10)), mention({message: {createTime: at(5), argumentText: "help"}})]},
+  {told: "a removal, then an @mention written after it", hears: true,
+    events: at => [removed(at(10)), mention({message: {createTime: at(15), argumentText: "help"}})]},
+  {told: "its being added back, then late the removal before that", hears: true, events: at => [added(at(20)), removed(at(10))]},
+  {told: "an @mention, then late a removal before it", hears: true,
+    events: at => [mention({message: {createTime: at(15), argumentText: "help"}}), removed(at(10))]},
+  {told: "its being added, then a removal after that", hears: false, events: at => [added(at(10)), removed(at(20))]},
+  {told: "a removal, then late its being added before that", hears: false, events: at => [removed(at(20)), added(at(10))]},
+])("goes by Google's times, not the order of its events, on whether the app is there: told $told", async ({events, hears}) => {
+  const google = mockGoogle();
+  const at = timeline();
+  const triage = await listening("ada");
+  for (const event of events(at)) expect((await send(event)).status).toBe(200);
+
+  await chatter(google, "next", {createTime: at(30)});
+  await deliver();
+
+  expect(await heard(triage)).toEqual(hears ? ["next"] : []);
+});
+
+it.each<{order: string; events: (at: (seconds: number) => string) => unknown[]}>([
+  {order: "its being added back, then late its removal", events: at => [added(at(20)), removed(at(10))]},
+  {order: "an @mention, then late both, its removal first",
+    events: at => [mention({message: {createTime: at(25), argumentText: "help"}}), removed(at(10)), added(at(20))]},
+  {order: "an @mention, then late both, its being added back first",
+    events: at => [mention({message: {createTime: at(25), argumentText: "help"}}), added(at(20)), removed(at(10))]},
+  {order: "its being added back by an @mention, then late its removal",
+    events: at => [addedByMention(at(20)), mention({message: {createTime: at(19), argumentText: "help"}}), removed(at(10))]},
+  {order: "its removal, then an @mention, then late that it was added back before",
+    events: at => [removed(at(10)), mention({message: {createTime: at(25), argumentText: "help"}}), added(at(20))]},
+])("gives an Always-listening gadget nothing written while the app was away, told $order", async ({events}) => {
+  const google = mockGoogle();
+  const at = timeline();
+  const triage = await listening("ada");
+  for (const event of events(at)) expect((await send(event)).status).toBe(200);
+
+  await chatter(google, "during", {createTime: at(15)});
+  await chatter(google, "after", {createTime: at(21)});
+  await deliver();
+
+  expect(await heard(triage)).toEqual(["after"]);
+});
+
+it.each<{told: string; events: (at: (seconds: number) => string) => unknown[]}>([
+  {told: "its being added back", events: at => [added(at(20))]},
+  {told: "an @mention, then late its being added back",
+    events: at => [mention({message: {createTime: at(25), argumentText: "help"}}), added(at(20))]},
+])("gives an Always-listening gadget nothing written while the app was away, its removal unreported, once a check found it gone, told $told", async ({events}) => {
+  const google = mockGoogle();
+  const triage = await listening("ada");
+  google.appInSpace = false;
+  await chatter(google, "first");
+  await deliver();
+  google.appInSpace = true;
+  const at = timeline();
+  for (const event of events(at)) expect((await send(event)).status).toBe(200);
+
+  await chatter(google, "during", {createTime: at(15)});
+  await chatter(google, "after", {createTime: at(21)});
+  await deliver();
+
+  expect(await heard(triage)).toEqual(["after"]);
+});
+
+it("takes an @mention its owner wrote before a check found the app gone as showing neither the app nor its owner there", async () => {
+  const google = mockGoogle();
+  const triage = await listening("ada");
+  await chatter(google, "present");
+  await deliver();
+  expect(await heard(triage)).toEqual(["present"]);
+  google.appInSpace = false;
+  // Past the yes that gave, so that the next has Google asked again.
+  vi.setSystemTime(Date.now() + 11_000);
+  try {
+    await chatter(google, "first");
+    await runDurableObjectAlarm(driver());
+    const delayed = {createTime: new Date(Date.now() - 1_000).toISOString(), argumentText: "help"};
+    // Asked of Google, who still says the app is gone, rather than answered.
+    expect((await ask(google, delayed, "ada")).status).toBe(500);
+    google.appInSpace = true;
+    const checks = google.membershipChecks;
+    await chatter(google, "next");
+    await runDurableObjectAlarm(driver());
+    expect(google.membershipChecks).toBe(checks);
+  } finally {
+    vi.useRealTimers();
+  }
+  expect(await heard(triage)).toEqual(["present"]);
+});
+
+it("takes an @mention its owner wrote while a check ran that found the app gone as showing neither the app nor its owner there", async () => {
+  const google = mockGoogle();
+  const triage = await listening("ada");
+  await chatter(google, "present");
+  await deliver();
+  // Past the yes that gave, so that the next has Google asked again.
+  const start = Date.now() + 11_000;
+  vi.setSystemTime(start);
+  try {
+    google.members.delete("ada");
+    google.holdNotMember = true;
+    await chatter(google, "first");
+    const checking = runDurableObjectAlarm(driver());
+    await vi.waitFor(() => expect(google.heldNotMember).toBe(1));
+    vi.setSystemTime(start + 5_000);
+    google.appInSpace = false;
+    google.holdNotMember = false;
+    await checking;
+
+    const delayed = {createTime: new Date(start + 2_000).toISOString(), argumentText: "help"};
+    expect((await ask(google, delayed, "ada")).status).toBe(500);
+    google.members.add("ada");
+    google.appInSpace = true;
+    const checks = google.membershipChecks;
+    await chatter(google, "next");
+    await runDurableObjectAlarm(driver());
+    expect(google.membershipChecks).toBe(checks);
+  } finally {
+    google.holdNotMember = false;
+    vi.useRealTimers();
+  }
+  expect(await heard(triage)).toEqual(["present"]);
+});
+
+it("goes on giving an Always-listening gadget what is written after the app is added back while a check finds it gone", async () => {
+  const google = mockGoogle();
+  const triage = await listening("ada");
+  google.members.delete("ada");
+  google.holdNotMember = true;
+  await chatter(google, "first");
+  await vi.waitFor(() => expect(google.heldNotMember).toBe(1));
+  const during = new Date().toISOString();
+  await scheduler.wait(5);
+  expect((await send(added(new Date().toISOString()))).status).toBe(200);
+  google.appInSpace = false;
+  google.holdNotMember = false;
+  await deliver();
+  google.members.add("ada");
+  google.appInSpace = true;
+
+  await chatter(google, "during", {createTime: during});
+  await chatter(google, "after");
+  await deliver();
+  expect(await heard(triage)).toEqual(["after"]);
+});
+
+it("gives an Always-listening gadget nothing written before a check found the app back, however long it took", async () => {
+  const google = mockGoogle();
+  const triage = await listening("ada");
+  expect((await send(removed(new Date().toISOString()))).status).toBe(200);
+  google.holdJoined = "ada";
+  // With no time of its own, it has Google asked.
+  const asking = ask(google, {argumentText: "help"});
+  let during: string;
+  try {
+    await vi.waitFor(() => expect(google.heldJoined).toBe(1));
+    await scheduler.wait(5);
+    during = new Date().toISOString();
+    await scheduler.wait(5);
+  } finally {
+    google.holdJoined = undefined;
+  }
+  expect((await asking).status).toBe(200);
+  await scheduler.wait(5);
+
+  await chatter(google, "during", {createTime: during});
+  await chatter(google, "after");
+  await deliver();
+  expect(await heard(triage)).toEqual(["after"]);
+});
+
+it("hands an Always-listening gadget the @mention that adds the app back, written just before Google says it was added", async () => {
+  const google = mockGoogle();
+  const at = timeline();
+  const triage = await listening("ada");
+  expect((await send(removed(at(10)))).status).toBe(200);
+  expect((await send(addedByMention(at(20)))).status).toBe(200);
+  await mentionApp(google, "hello", "bob", {createTime: at(19)});
+  expect(await prompts(triage)).toEqual(["hello"]);
+  expect(google.posted.map(({body}) => body.text)).toEqual([NO_MENTION_GADGETS]);
+});
+
+it("still gives an Always-listening gadget a message pushed after the app was sent an @mention written later", async () => {
+  const google = mockGoogle();
+  const at = timeline();
+  const triage = await listening("ada");
+  await mentionApp(google, "hello", "bob", {createTime: at(10)});
+  await chatter(google, "earlier", {createTime: at(5)});
+  await deliver();
+  expect(await heard(triage)).toEqual(["m1", "earlier"]);
+});
+
+it.each([
+  {when: "while its firing is authorized", retried: false}, {when: "before it is retried", retried: true},
+])("drops a message once the app was removed and added back $when", async ({retried}) => {
+  const google = mockGoogle();
+  const at = timeline();
+  const triage = await listening("ada");
+  if (retried) await triage.hooks.setHookBehavior({failures: 1});
+  else await triage.hooks.pauseHookObservation("Receive a new Google Chat message");
+  await chatter(google, "before", {createTime: at(1)});
+  if (retried) await deliver();
+  else await triage.hooks.waitForPausedHookObservation();
+
+  expect((await send(removed(at(2)))).status).toBe(200);
+  expect((await send(added(at(3)))).status).toBe(200);
+  if (retried) {
+    await later(MINUTE);
+  } else {
+    await triage.hooks.releasePausedHookObservation();
+    await deliver();
+  }
+
+  expect(await triage.hooks.readHook()).toMatchObject({received: [], firings: 1});
+});
+
+it.each([403, 404])("pauses, rather than drops, Always-listening gadgets once a check finds the app gone (HTTP %i) though no removal was reported", async status => {
+  const google = mockGoogle();
+  const triage = await listening("ada");
+  google.appInSpace = false;
+  google.absentStatus = status;
+  await chatter(google, "first");
+  await deliver();
+  const checks = google.membershipChecks;
+  await chatter(google, "second");
+  await deliver();
+  expect(google.membershipChecks).toBe(checks);
+  expect(await hookAuthorities()).toEqual(["users/ada"]);
+
+  google.appInSpace = true;
+  const at = timeline();
+  await send(added(at(1)));
+  await chatter(google, "third", {createTime: at(2)});
+  await deliver();
+  expect(await heard(triage)).toEqual(["third"]);
+});
+
+it.each([
+  {gone: "a check found it gone", reported: false, hears: ["third"]},
+  {gone: "a check found it gone and then its removal was reported", reported: true, hears: []},
+])("checks again whether the app is back 5 minutes on, giving the gadget the message that has it check, only while no more is known than that $gone", async (
+  {reported, hears}) => {
+  const google = mockGoogle();
+  const triage = await listening("ada");
+  google.appInSpace = false;
+  await chatter(google, "first");
+  await deliver();
+  if (reported) expect((await send(removed(new Date().toISOString()))).status).toBe(200);
+  const checks = google.membershipChecks;
+  google.appInSpace = true;
+
+  // Nor as the first is retried.
+  await later(MINUTE);
+  expect(google.membershipChecks).toBe(checks);
+  vi.setSystemTime(Date.now() + 6 * MINUTE);
+  try {
+    await chatter(google, "third");
+    await runDurableObjectAlarm(driver());
+  } finally {
+    vi.useRealTimers();
+  }
+  expect(google.membershipChecks > checks).toBe(!reported);
+  expect(await heard(triage)).toEqual(hears);
+});
+
+it("hands a message to no Always-listening gadget once Google refuses its owner's credentials at the last check", async () => {
+  const google = mockGoogle();
+  const ada = await listening("ada");
+  await ada.hooks.setHookBehavior({admissionFailures: 1});
+  await chatter(google, "m1");
+  await deliver();
+  const account = <T>(act: (kv: DurableObjectState["storage"]["kv"]) => T) =>
+    runInDurableObject(accountOf(ada), (_instance: unknown, state: DurableObjectState) => act(state.storage.kv));
+  const credentialsId = await runInDurableObject(accountOf(ada), (instance: unknown) =>
+    (instance as {getCredentialsId(): Promise<string>}).getCredentialsId());
+  const [, row] = (await driverState()).entries.find(([key]) => key.startsWith("msg:"))!;
+  const {listener} = (row as {message: {listener: ChatListenerDelivery}}).message;
+
+  await account(kv => kv.put("test:holdCredentials", true));
+  let handedTo: boolean | undefined;
+  const admitting = callDriver(async instance => { handedTo = await instance.admitListenerDelivery(listener, credentialsId); });
+  try {
+    await vi.waitFor(async () => expect(await account(kv => kv.get("test:credentialsHeld"))).toBe(true));
+    // Which leaves her credentials' ID as it was.
+    await account(kv => kv.put("credentialsDead", {credentialsId}));
+  } finally {
+    await account(kv => kv.delete("test:holdCredentials"));
+  }
+  await admitting;
+  expect(handedTo).toBe(false);
+});
+
+it("drops the hooks of an Always-listening gadget whose owner left the conversation", async () => {
+  const google = mockGoogle();
+  const triage = await listening("ada");
+  google.members.delete("ada");
+  await chatter(google, "m1");
+  await deliver();
+  expect(await heard(triage)).toEqual([]);
+  expect(await hookAuthorities()).toEqual([]);
+});
+
+const CHAT_TOPIC = "projects/test/topics/chat";
+/** Run `act` with the deployment's Chat topic set to `topic`, or unset. */
+async function withTopic<T>(topic: string | undefined, act: () => Promise<T>): Promise<T> {
+  testEnv.PUBSUB_CHAT_TOPIC = topic;
+  try {
+    return await act();
+  } finally {
+    testEnv.PUBSUB_CHAT_TOPIC = CHAT_TOPIC;
+  }
+}
+const grant = (connected: {props: GoogleChatGatekeeperImplProps}, ...urlPatterns: string[]) =>
+  runInDurableObject(accountOf(connected), (_instance: unknown, state: DurableObjectState) =>
+    state.storage.kv.put("grantedResources", urlPatterns));
+
+it.each([
+  {kept: "both gadgets'", grants: [GOOGLE_CHAT_APP_SPACE_RESOURCE.urlPattern], renewals: 1},
+  {kept: "only a watching gadget's", grants: [GOOGLE_CHAT_SPACE_RESOURCE.urlPattern], renewals: 1},
+  {kept: "neither's", grants: [], renewals: 0},
+])("renews an account's subscription while its grants keep $kept", async ({grants, renewals}) => {
+  const google = mockGoogle();
+  const triage = await listening("ada");
+  await enabled("ada", null);
+  expect(google.subscribed).toEqual([CHAT_TOPIC]);
+  await grant(triage, ...grants);
+
+  await later(3 * HOUR);
+
+  expect(google.renewals).toBe(renewals);
+  // Tried again before it lapses.
+  expect((await driverState()).alarm).toBeGreaterThan(Date.now());
+});
+
+it("renews no subscription for a listener alone once its account no longer grants a Chat bot connection", async () => {
+  const google = mockGoogle();
+  const triage = await listening("ada");
+  await grant(triage, GOOGLE_CHAT_SPACE_RESOURCE.urlPattern);
+  await later(3 * HOUR);
+  expect(google.renewals).toBe(0);
+});
+
+it.each([
+  {sibling: true, midway: "between its requests", renewals: 1}, {sibling: false, midway: "between its requests", renewals: 0},
+  {sibling: true, midway: "as its token is checked", renewals: 1}, {sibling: false, midway: "as its token is checked", renewals: 0},
+])("renews a subscription whose account loses its grant $midway as another hook's account of theirs, if any (has one: $sibling)", async (
+  {sibling, midway, renewals}) => {
+  const google = mockGoogle();
+  const hooks = [await listening("ada")];
+  if (sibling) {
+    const watching = await connection("ada", null, undefined, false, "ada-too");
+    await watching.hooks.chatSubscribe(watching.facet);
+    await watching.hooks.chatEnableHook();
+    hooks.push(watching);
+  }
+  // Tried in the order the driver holds them.
+  const [[, first]] = (await driverState()).entries.filter(([key]) => key.startsWith("reg:")) as [string, {userObjectId: string}][];
+  const losing = hooks.find(({props}) => props.userObjectId === first.userObjectId)!;
+  if (midway === "between its requests") {
+    google.holdSubscriptionRead = true;
+    const renewing = later(3 * HOUR);
+    try {
+      await vi.waitFor(() => expect(google.heldSubscriptionReads).toBe(1));
+      await grant(losing);
+    } finally {
+      google.holdSubscriptionRead = false;
+    }
+    await renewing;
+  } else {
+    const account = <T>(act: (kv: DurableObjectState["storage"]["kv"]) => T) =>
+      runInDurableObject(accountOf(losing), (_instance: unknown, state: DurableObjectState) => act(state.storage.kv));
+    const credentialsId = await runInDurableObject(accountOf(losing), (instance: unknown) =>
+      (instance as {getCredentialsId(): Promise<string>}).getCredentialsId());
+    await account(kv => kv.put("test:holdCredentials", true));
+    const renewing = later(3 * HOUR);
+    try {
+      await vi.waitFor(async () => expect(await account(kv => kv.get("test:credentialsHeld"))).toBe(true));
+      // Google refuses them, which leaves their ID as it was.
+      await account(kv => kv.put("credentialsDead", {credentialsId}));
+    } finally {
+      await account(kv => kv.delete("test:holdCredentials"));
+    }
+    await renewing;
+  }
+  expect(google.renewals).toBe(renewals);
+});
+
+it("subscribes afresh for a listener being turned on while the alarm drops the expired subscription no hook used", async () => {
+  const google = mockGoogle();
+  const watching = await enabled("ada", null);
+  await watching.hooks.chatDisableHook();
+  const triage = await connection("ada", "Triage", undefined, true);
+  await triage.hooks.chatSubscribe(triage.facet);
+  const account = <T>(act: (kv: DurableObjectState["storage"]["kv"]) => T) =>
+    runInDurableObject(accountOf(triage), (_instance: unknown, state: DurableObjectState) => act(state.storage.kv));
+
+  // Held as the app's user is looked up.
+  await account(kv => kv.put("test:holdCredentials", true));
+  const enabling = triage.hooks.chatEnableHook();
+  try {
+    await vi.waitFor(async () => expect(await account(kv => kv.get("test:credentialsHeld"))).toBe(true));
+    vi.setSystemTime(Date.now() + 5 * HOUR);
+    await runDurableObjectAlarm(driver());
+  } finally {
+    vi.useRealTimers();
+    await account(kv => kv.delete("test:holdCredentials"));
+  }
+  await enabling;
+
+  expect(google.subscribed).toEqual([CHAT_TOPIC, CHAT_TOPIC]);
+  await chatter(google, "m1");
+  await deliver();
+  expect(await heard(triage)).toEqual(["m1"]);
+});
+
+it("replaces a subscription stored as publishing to another topic though its stored time has passed, as Google may still hold it", async () => {
+  const google = mockGoogle();
+  const watching = await enabled("ada", null);
+  await watching.hooks.chatDisableHook();
+  google.subscribed = ["projects/test/topics/before"];
+  await storedSubscription(row => ({...row, topic: "projects/test/topics/before", expireTime: Date.now() - 1}));
+
+  await listening("ada");
+
+  expect(google.unsubscribed).toEqual(["subscriptions/ada"]);
+  expect(google.subscribed).toEqual(["projects/test/topics/before", CHAT_TOPIC]);
+});
+
+it("keeps what turning on a hook found of a subscription while the alarm's renewal of it was failing", async () => {
+  const google = mockGoogle();
+  await listening("ada");
+  // As one stored before its topic was.
+  const before = await storedSubscription(({topic: _topic, ...row}) => row);
+  google.holdSubscriptionRead = true;
+  google.failHeldSubscriptionRead = true;
+  const renewing = later(3 * HOUR);
+  try {
+    await vi.waitFor(() => expect(google.heldSubscriptionReads).toBe(1));
+    await enabled("ada", null);
+  } finally {
+    google.holdSubscriptionRead = false;
+  }
+  await renewing;
+
+  const after = await storedSubscription();
+  expect(after).toMatchObject({name: before.name, topic: CHAT_TOPIC});
+  expect(after.expireTime).toBeGreaterThan(before.expireTime as number);
+});
+
+/** Ada's subscription as the driver stores it, once `edit` has changed it. */
+const storedSubscription = (edit: (row: Record<string, unknown>) => Record<string, unknown> = row => row) =>
+  runInDurableObject(driver(), (_instance: unknown, state: DurableObjectState) => {
+    const row = edit(state.storage.kv.get<Record<string, unknown>>("sub:users/ada")!);
+    state.storage.kv.put("sub:users/ada", row);
+    return row;
+  });
+
+it.each([
+  {publishes: "to the deployment's topic", topic: CHAT_TOPIC, replaced: false},
+  {publishes: "to another", topic: "projects/test/topics/before", replaced: true},
+])("asks Google where a subscription stored without its topic publishes before reusing it: $publishes", async ({topic, replaced}) => {
+  const google = mockGoogle();
+  await listening("ada");
+  google.subscribed = [topic];
+  await storedSubscription(({topic: _topic, ...row}) => row);
+
+  await enabled("ada", null);
+
+  expect(google.unsubscribed).toEqual(replaced ? ["subscriptions/ada"] : []);
+  expect(google.subscribed).toEqual(replaced ? [topic, CHAT_TOPIC] : [topic]);
+  expect(await storedSubscription()).toMatchObject({topic: CHAT_TOPIC});
+});
+
+it("neither renews a subscription, turns on a listener, nor gives one a message while the deployment has push delivery off", async () => {
+  const google = mockGoogle();
+  const triage = await listening("ada");
+  const audit = await connection("ada", "Audit", undefined, true);
+  await audit.hooks.chatSubscribe(audit.facet);
+  await withTopic(undefined, async () => {
+    await expect(Promise.resolve(audit.hooks.chatEnableHook())).rejects.toThrow("Google Chat hooks are not configured");
+    await expect(Promise.resolve(audit.hooks.chatSubscribe(audit.facet))).rejects.toThrow("Google Chat hooks are not configured");
+    // Still taken by the endpoint, which Gmail's hooks share.
+    await chatter(google, "m1");
+    await later(3 * HOUR);
+  });
+  expect(google.renewals).toBe(0);
+  expect(await heard(triage)).toEqual([]);
+});
+
+it.each([
+  {on: "turning on another gadget", act: async () => void await enabled("ada", null)},
+  {on: "renewing it", act: () => later(3 * HOUR)},
+])("replaces a subscription that publishes to a topic the deployment has since changed, on $on", async ({act}) => {
+  const google = mockGoogle();
+  await listening("ada");
+  await withTopic("projects/test/topics/moved", act);
+  expect(google.unsubscribed).toEqual(["subscriptions/ada"]);
+  expect(google.subscribed).toEqual([CHAT_TOPIC, "projects/test/topics/moved"]);
+  expect(google.renewals).toBe(0);
+});
+
+it("gives an Always-listening gadget nothing written before it was turned on, though a subscription was live", async () => {
+  const google = mockGoogle();
+  const watching = await enabled("ada", null);
+  const written = new Date(Date.now() - 1_000).toISOString();
+  const triage = await listening("ada");
+  await chatter(google, "old", {createTime: written});
+  await chatter(google, "new");
+  await deliver();
+  expect(await heard(triage)).toEqual(["new"]);
+  expect(await heard(watching)).toEqual(["old", "new"]);
+});
+
+it("drops an unaddressed message over 5 minutes old, on arrival or on a retry, but still retries an @mention", async () => {
+  const google = mockGoogle();
+  const at = timeline();
+  const triage = await listening("ada");
+  await triage.hooks.setHookBehavior({failures: 3});
+  await chatter(google, "failing", {createTime: at(1)});
+  await mentionApp(google, "hello", "bob", {createTime: at(1)});
+  expect(await triage.hooks.readHook()).toMatchObject({failures: 1, received: [], firings: 2});
+
+  vi.setSystemTime(Date.now() + 6 * MINUTE);
+  try {
+    await chatter(google, "stale", {createTime: at(30)});
+    await chatter(google, "recent", {createTime: at(4 * 60)});
+  } finally {
+    vi.useRealTimers();
+  }
+  await triage.hooks.setHookBehavior({failures: 0});
+  await later(6 * MINUTE);
+
+  expect((await heard(triage)).toSorted()).toEqual(["m1", "recent"]);
+});
+
+it("delivers no thread to an Always-listening gadget in a conversation without threads, though Google names one", async () => {
+  const google = mockGoogle();
+  google.space = {spaceType: "GROUP_CHAT", spaceThreadingState: "UNTHREADED_MESSAGES"};
+  const triage = await listening("ada");
+  await chatter(google, "m1");
+  await deliver();
+  const {received} = await triage.hooks.readHook();
+  expect(received).toHaveLength(1);
+  expect(received[0]).not.toHaveProperty("threadId");
+});
+
+it.each([
+  {who: "anyone", allowed: undefined as string[] | undefined, snippet: "anyone in the conversation", from: "anyone in that conversation"},
+  {who: "its owner and one person", allowed: ["users/bob"], snippet: "you and 1 person you chose", from: "you and 1 person you chose"},
+])("says where it connects, and on its hook, that an Always-listening gadget is given every message from $who, and may reply unreviewed", async (
+  {allowed, snippet, from}) => {
+  mockGoogle();
+  const {hooks, facet, facetName, id, props} = await connection("ada", "Triage", allowed, true);
+  await expect(hooks.chatDescribe(facetName, id, props)).resolves.toMatchObject({snippet:
+    `Answers in Google Chat as the Cloudflare OS app, signed "Triage". Always listening: its hook receives every message from ${snippet}, ` +
+    "not just @mentions, and posts no automatic status messages. Replies follow the workspace's approval policy and may post without review."});
+  await hooks.chatSubscribe(facet);
+  const description = (await hooks.readHookDescription())?.description;
+  expect(description).toContain(`every new message in ${SPACE} from ${from}, not just those that @mention`);
+  expect(description).toContain("may post without your review");
+});
+
+it("refuses an Always-listening connection to its owner's direct message with the app", async () => {
+  const google = mockGoogle();
+  google.space = IN_DM;
+  google.appDm = SPACE;
+  const {hooks, facetName, id, props} = await connection("ada", "Triage", undefined, true);
+  await expect(Promise.resolve(hooks.chatDescribe(facetName, id, props))).rejects.toThrow("Always listening applies only to rooms");
 });

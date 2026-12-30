@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
-  accessDeniedCard, botReplyCard, botStatusCard, connectSpaceCard, escapeCardHtml, gadgetHelpCard, gadgetPickerCard,
-  gadgetPickerResolvedCard, requireCardFits, validatePostOptions, workshopUrlFor,
+  accessDeniedCard, alwaysListeningCard, botReplyCard, botStatusCard, connectSpaceCard, escapeCardHtml, gadgetHelpCard, gadgetPickerCard,
+  gadgetPickerResolvedCard, requireCardFits, validatePostOptions, workshopUrlFor, type ChatAppCard,
 } from "../src/chat-app-cards";
 import { chatCardsFromRaw } from "../src/chat-cards";
 import { pendingMessageInfo } from "../src/chat-state";
@@ -276,6 +276,43 @@ describe("gadgetHelpCard", () => {
       } }],
       fallbackText: "Gadgets in this conversation:\n`ping-bot:` Ping Bot\nMention me and start your message with one of these.",
     });
+  });
+});
+
+/** Each section of a card: its header, and its first paragraph. */
+const sections = (card: ChatAppCard) => card.cardsV2[0].card.sections.map(({ header, widgets }) =>
+  [header, "textParagraph" in widgets[0] && widgets[0].textParagraph.text]);
+/** 350 gadgets of a `kind`, two of which don't fit in one message. */
+const manyGadgets = (kind: string) => Array.from({ length: 350 }, (_, i) =>
+  ({ connectionId: `${kind}${i}`, slug: `${kind}-${i}-${"x".repeat(30)}`, displayName: `${kind} ${i}` }));
+
+describe("gadgetHelpCard with Always-listening gadgets", () => {
+  const ping = { connectionId: "c1", slug: "ping-bot", displayName: "Ping Bot" };
+  const triage = { connectionId: "c2", slug: "triage", displayName: "Triage" };
+
+  it("lists them apart from those that answer @mentions, saying they need none", () => {
+    const card = gadgetHelpCard([ping], undefined, [triage]);
+    expect(sections(card)).toEqual([["When @mentioned", "- `ping-bot:` Ping Bot"], ["Always listening", "- `triage:` Triage"]]);
+    expect(card.cardsV2[0].card.sections[1].widgets[1]).toEqual({ textParagraph: { text: expect.stringContaining("without an @mention") } });
+  });
+
+  it("lists them alone where no gadget answers @mentions", () => {
+    expect(sections(gadgetHelpCard([], undefined, [triage]))).toEqual([["Always listening", "- `triage:` Triage"]]);
+  });
+
+  it("explains that no @mention gadgets are available to the asker when only listeners can answer", () => {
+    const card = alwaysListeningCard();
+    expect(card.fallbackText).toContain("No @mention gadgets are available to you here.");
+    expect(card.fallbackText).toContain("without an @mention");
+  });
+
+  it("says how many more there are of each once they don't all fit", () => {
+    const card = gadgetHelpCard(manyGadgets("a"), undefined, manyGadgets("b"));
+    expect(() => requireCardFits(card)).not.toThrow();
+    const more = sections(card).map(([, text]) => Number(/\.\.\.and (\d+) more\.$/.exec(String(text))?.[1] ?? 0));
+    const shown = sections(card).map(([, text]) => String(text).split("\n").filter(line => line.startsWith("- ")).length);
+    expect(more.map((left, group) => left + shown[group])).toEqual([350, 350]);
+    expect(more[1]).toBeGreaterThan(0);
   });
 });
 

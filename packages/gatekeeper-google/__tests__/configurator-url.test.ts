@@ -405,7 +405,7 @@ describe("Google Chat thread configurator URLs", () => {
  * The Chat bot picker's `ui`, finding `appDm` (a bare id) as the person's DM with the app when set,
  * the person as `owner`, and refusing to list the members where `rosterUnavailable`.
  */
-const botUi = (appDm?: string, { owner = "999", rosterUnavailable = false } = {}) => ({
+const botUi = (appDm?: string, { owner = "999", rosterUnavailable = false, listenAvailable = true } = {}) => ({
   asked: [] as string[],
   async findAppDm() {
     this.asked.push("findAppDm");
@@ -425,6 +425,7 @@ const botUi = (appDm?: string, { owner = "999", rosterUnavailable = false } = {}
     return rosterUnavailable ? { members: [], rosterUnavailable } : { members: [{ value: "111", title: "Alice" }] };
   },
   async connectedUserId() { this.asked.push("connectedUserId"); return owner; },
+  async listenAvailable() { return listenAvailable; },
 });
 const botValues = (resourceUrl: string, ui: unknown = botUi()) => chatAppSpaceConfigurator.initialValuesFromResourceUrl!({
   resourceUrl, resourceUrlPattern: GOOGLE_CHAT_APP_SPACE_RESOURCE.urlPattern, ui: ui as never,
@@ -464,6 +465,11 @@ const loadMembers = async (values: Record<string, unknown>, ui: unknown) => {
   const rendered = botRender(values, ui);
   await rendered.of("MultiAutocomplete")[0].props.loadOptions("");
   return Object.assign({}, ...rendered.set) as Record<string, unknown>;
+};
+/** The radio cards of the bot picker's field labelled `label`, as `rendered`. */
+const cardsOf = (rendered: ReturnType<typeof botRender>, label: string) => {
+  const field = rendered.of("Field").find(node => node.props.label === label);
+  return nodes(field?.children).find(node => node.component === "RadioCards");
 };
 /** The allowed-people field's description for `values`. */
 const allowedPeople = (values: Record<string, unknown>, ui: unknown) =>
@@ -830,7 +836,7 @@ describe("Google Chat bot configurator URLs", () => {
   it("offers to limit who can prompt in a room, listing its members only to choose from", async () => {
     expect(botRender({}).of("RadioCards")).toEqual([]);
     const everyone = botRender({ spaceId: "room:AAAA1234" });
-    const [cards] = everyone.of("RadioCards");
+    const cards = cardsOf(everyone, "Who can prompt this gadget")!;
     expect(cards.props.value).toBe("everyone");
     expect(cards.props.options.map((option: { value: string; title: string }) => [option.value, option.title])).toEqual([
       ["everyone", "Anyone in this conversation"], ["owner", "Only you"], ["selected", "Only you and selected people"],
@@ -858,6 +864,95 @@ describe("Google Chat bot configurator URLs", () => {
     expect(selected.set).toEqual([]);
     expect(botRender({ spaceId: "room:AAAA1234", askerMode: "selected", askers: ids(51) }).copy)
       .toContain("51 chosen. Choose at most 50.");
+  });
+
+  it.for([
+    ["everyone", { askerMode: "everyone", askers: null }, "?mode=all", {}],
+    ["two people", { askerMode: "selected", askers: "222,111" }, "?askers=111,222&mode=all",
+      { allowedAskers: ["users/111", "users/222"] }],
+  ] as const)("mints and reads back an Always-listening URL for %s, its parameters always in one order", async ([, who, query, allowed]) => {
+    const url = configurableUrl(chatAppSpaceConfigurator, { spaceId: "room:AAAA1234", displayName: "Bot", mode: "all", ...who });
+    expect(url).toBe(`https://chat.google.com/app/room/AAAA1234/Bot${query}`);
+    expect(appPattern.test(url)).toBe(true);
+    expect(parseResourceUrl(url)).toEqual(
+      { kind: "chatAppSpace", spaceId: "AAAA1234", displayName: "Bot", listenAll: true, ...allowed });
+    const values = await botValues(url);
+    expect(values).toMatchObject({ mode: "all", askerMode: who.askerMode });
+    expect(botReady(values)).toBe(true);
+    expect(configurableUrl(chatAppSpaceConfigurator, values)).toBe(url);
+    // Changing the mode drops only that.
+    expect(configurableUrl(chatAppSpaceConfigurator, { ...values, mode: null })).toBe(url.replace(/[?&]mode=all/, ""));
+  });
+
+  it.for([
+    "https://chat.google.com/app/room/AAAA1234/Bot?mode=mention",
+    "https://chat.google.com/app/room/AAAA1234/Bot?mode=",
+    "https://chat.google.com/app/room/AAAA1234/Bot?mode=all&mode=all",
+    "https://chat.google.com/app/dm/AAAA1234/Bot?mode=all",
+  ])("prefills nothing from %s, whose mode the server refuses", async url => {
+    await expect(botValues(url)).resolves.toEqual({});
+    expect(() => parseResourceUrl(url)).toThrow(/^A Google Chat bot URL's mode /);
+  });
+
+  it("offers Always listening in a room, off to begin with, and warns of what it costs once chosen", () => {
+    const mention = botRender({ spaceId: "room:AAAA1234" });
+    const cards = cardsOf(mention, "When this gadget answers")!;
+    expect(cards.props.value).toBe("mention");
+    expect(cards.props.options.map((option: { title: string; disabled?: boolean }) => [option.title, !!option.disabled]))
+      .toEqual([["When @mentioned", false], ["Always listening", false]]);
+    expect(mention.of("Notice")).toHaveLength(1);
+    cards.props.onChange("all");
+    expect(mention.set).toEqual([{ mode: "all" }]);
+
+    const listening = botRender({ spaceId: "room:AAAA1234", mode: "all" });
+    expect(cardsOf(listening, "When this gadget answers")!.props.value).toBe("all");
+    // Everyone may still prompt it unless the person says otherwise.
+    expect(cardsOf(listening, "Who can prompt this gadget")!.props.value).toBe("everyone");
+    // A caution, not a failure.
+    const [, warning] = listening.of("Notice");
+    expect(warning.props.tone).toBe("info");
+    for (const part of ["every message", "costs more", "false positives", "post automatically without your review",
+      "When @mentioned suits most gadgets", "can't be edited once connected"]) expect(text(warning)).toContain(part);
+    expect(listening.copy).not.toContain("can @mention Cloudflare OS to prompt this gadget");
+  });
+
+  it("offers no Always listening in the person's DM with the app, nor mints it there", async () => {
+    const values = { spaceId: "dm:DM1", displayName: "Bot", mode: "all" };
+    const dm = botRender(values);
+    expect(dm.of("RadioCards")).toEqual([]);
+    expect(dm.of("Notice")).toHaveLength(1);
+    expect(configurableUrl(chatAppSpaceConfigurator, values)).toBe("https://chat.google.com/app/dm/DM1/Bot");
+    // Nor keeps a room's URL asking for it that turns out to name the DM.
+    const saved = await botValues("https://chat.google.com/app/room/DM1/Bot?mode=all", botUi("DM1"));
+    expect(configurableUrl(chatAppSpaceConfigurator, saved)).toBe("https://chat.google.com/app/dm/DM1/Bot");
+  });
+
+  it("disables Always listening on a new connection where the deployment can't offer it", async () => {
+    const ui = botUi(undefined, { listenAvailable: false });
+    const offer = await chatAppSpaceConfigurator.initialValuesWithoutResourceUrl!({ ui: ui as never });
+    const values = { ...offer, spaceId: "room:AAAA1234", displayName: "Bot" };
+    const cards = cardsOf(botRender(values), "When this gadget answers")!;
+    expect(cards.props.value).toBe("mention");
+    expect(cards.props.options[1]).toMatchObject({ title: "Always listening", disabled: true });
+    expect(botReady(values)).toBe(true);
+    await expect(chatAppSpaceConfigurator.initialValuesWithoutResourceUrl!({ ui: botUi() as never })).resolves.toEqual({});
+  });
+
+  it("keeps a saved connection Always listening where the deployment no longer offers it, saying so, until its owner chooses", async () => {
+    const url = "https://chat.google.com/app/room/AAAA1234/Bot?askers=&mode=all";
+    const values = await botValues(url, botUi(undefined, { listenAvailable: false }));
+    expect(configurableUrl(chatAppSpaceConfigurator, values)).toBe(url);
+    expect(botReady(values)).toBe(false);
+    const rendered = botRender(values);
+    expect(rendered.of("Notice").filter(notice => notice.props.tone === "error").map(text))
+      .toEqual([expect.stringContaining("Always listening is not available")]);
+    // Nothing is shown as chosen in its place.
+    const cards = cardsOf(rendered, "When this gadget answers")!;
+    expect(cards.props.value).toBeNull();
+    cards.props.onChange("mention");
+    const changed = { ...values, ...rendered.set[0] };
+    expect(botReady(changed)).toBe(true);
+    expect(configurableUrl(chatAppSpaceConfigurator, changed)).toBe("https://chat.google.com/app/room/AAAA1234/Bot?askers=");
   });
 
   it("offers no limit in the person's DM with the app", () => {

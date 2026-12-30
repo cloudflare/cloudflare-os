@@ -224,7 +224,9 @@ export const GOOGLE_CHAT_APP_SPACE_RESOURCE: SupportedResource = {
       "Use this (not chat-space) when building a Google Chat bot. People in one conversation " +
       "@mention the Cloudflare OS app, or message it directly, and your gadget replies as the " +
       "app under a name the user chooses on the connect screen (where they also pick the " +
-      "conversation). Reads the conversation as the connecting user.",
+      "conversation). There the user can instead choose Always listening, which gives your gadget " +
+      "every message people write in the conversation, not just @mentions. Reads the conversation " +
+      "as the connecting user.",
   grantable: true,
 };
 
@@ -853,9 +855,10 @@ export type ResourceTarget =
   | { kind: "chatThread"; spaceId: string; threadId: string }
   /**
    * The Chat app answering in one conversation, signed `displayName`, prompted by anyone there, or,
-   * with `allowedAskers` (`users/{id}` names), only by its owner and those people.
+   * with `allowedAskers` (`users/{id}` names), only by its owner and those people: by @mentioning
+   * the app, or, with `listenAll`, by any message they write.
    */
-  | { kind: "chatAppSpace"; spaceId: string; displayName: string; allowedAskers?: readonly string[] }
+  | { kind: "chatAppSpace"; spaceId: string; displayName: string; allowedAskers?: readonly string[]; listenAll?: true }
   | { kind: "tasksAccount" }
   | { kind: "taskList"; listId: string };
 
@@ -1114,24 +1117,34 @@ function parseDriveUrl(parsed: URL): ResourceTarget {
  * `spaces/` and `threads/` prefixes, validated here because every downstream request interpolates
  * them into a path. A Chat bot URL (`/app/room/` or `/app/dm/`) may also carry one `askers`
  * parameter: the people besides the connection's owner who may prompt its gadget, as bare Chat user
- * IDs separated by commas, none (`?askers=`) for its owner alone.
+ * IDs separated by commas, none (`?askers=`) for its owner alone. One naming a room may also carry
+ * `mode=all`, for a gadget prompted by every message there rather than by @mentions alone.
  */
 function parseChatUrl(parsed: URL): ResourceTarget {
-  let app = /^\/app\/(?:room|dm)\/([^/]+)\/([^/]+)\/?$/.exec(parsed.pathname);
-  if (parsed.hash || [...parsed.searchParams.keys()].some(key => key !== "cls" && (!app || key !== "askers"))) {
-    throw new Error(`Google Chat resource URLs must not include fragments or query parameters other than ${
-      app ? "cls and askers" : "cls"}.`);
+  let app = /^\/app\/(room|dm)\/([^/]+)\/([^/]+)\/?$/.exec(parsed.pathname);
+  let allowed = app ? ["cls", "askers", "mode"] : ["cls"];
+  if (parsed.hash || [...parsed.searchParams.keys()].some(key => !allowed.includes(key))) {
+    throw new Error("Google Chat resource URLs must not include fragments or query parameters other than " +
+      `${new Intl.ListFormat("en").format(allowed)}.`);
   }
   if (/^\/?$/.test(parsed.pathname)) return { kind: "chatAccount" };
 
   if (app) {
     let askers = parsed.searchParams.getAll("askers");
     if (askers.length > 1) throw new Error("A Google Chat bot URL must not repeat askers.");
+    let mode = parsed.searchParams.getAll("mode");
+    if (mode.length > 1 || (mode.length === 1 && mode[0] !== "all")) {
+      throw new Error('A Google Chat bot URL\'s mode must be "all", given at most once.');
+    }
+    if (mode.length === 1 && app[1] === "dm") {
+      throw new Error("A Google Chat bot URL's mode applies only to rooms, not to a direct message with the app.");
+    }
     return {
       kind: "chatAppSpace",
-      spaceId: validateChatSpaceId(decodeURIComponent(app[1])),
-      displayName: validateChatBotName(decodeURIComponent(app[2])),
+      spaceId: validateChatSpaceId(decodeURIComponent(app[2])),
+      displayName: validateChatBotName(decodeURIComponent(app[3])),
       ...(askers.length === 1 ? { allowedAskers: parseChatBotAskers(askers[0]) } : {}),
+      ...(mode.length === 1 ? { listenAll: true } : {}),
     };
   }
 

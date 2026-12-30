@@ -183,9 +183,9 @@ export async function handleChatAppEvent(request: Request, env: Cloudflare.Env &
       const { space, message } = messagePayload;
       await exports.ChatHookDriver.getByName(messagePayload.space.name)
         .ingestAppMessage({ space, message, user: chat?.user });
-    } else if (addedToSpacePayload?.space?.name && !addedToSpacePayload.interactionAdd) {
+    } else if (addedToSpacePayload?.space?.name) {
       await exports.ChatHookDriver.getByName(addedToSpacePayload.space.name)
-        .greet(addedToSpacePayload.space, chat?.eventTime, chat?.user);
+        .appAdded(addedToSpacePayload.space, chat?.eventTime, chat?.user, addedToSpacePayload.interactionAdd);
     } else if (removedFromSpacePayload?.space?.name) {
       await exports.ChatHookDriver.getByName(removedFromSpacePayload.space.name).appRemoved(chat?.eventTime);
     } else if (buttonClickedPayload?.space?.name && !buttonClickedPayload.isDialogEvent) {

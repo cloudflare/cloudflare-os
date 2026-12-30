@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { resolveAddressee } from "../src/chat-addressing";
+import { appMentionedAlone, mentionsAppOrUnverifiedBot, resolveAddressee, routeMention } from "../src/chat-addressing";
 
 const docs = { connectionId: "c-docs", slug: "docs", displayName: "Docs" };
 const deploy = { connectionId: "c-deploy", slug: "deploy-status", displayName: "Deploy Status" };
@@ -59,6 +59,68 @@ describe("resolveAddressee", () => {
 
   it("recognizes help", () => {
     expect(resolveAddressee(" Help ", [docs])).toEqual({ kind: "help" });
+  });
+});
+
+/** Lets an asker prompt all but `refused`. */
+const no = (...refused: { connectionId: string }[]) => (candidate: { connectionId: string }) => !refused.includes(candidate);
+/** A message's annotation mentioning `name`. */
+const mention = (name: string, type = "BOT", as = "MENTION") =>
+  ({ type: "USER_MENTION", userMention: { type: as, user: { name: `users/${name}`, type } } });
+
+describe("routeMention", () => {
+  const triage = { connectionId: "c-triage", slug: "triage", displayName: "Triage", listenAll: true as const };
+  const audit = { connectionId: "c-audit", slug: "audit", displayName: "Audit", listenAll: true as const };
+
+  it("routes among the gadgets answering @mentions alone unless a listener is named", () => {
+    expect(routeMention("hello", [docs, triage])).toEqual({ kind: "to", target: docs, prompt: "hello", bySlug: false });
+    expect(routeMention("hello", [docs, deploy, triage])).toEqual({ kind: "ambiguous" });
+    expect(routeMention("Triage: hello", [docs, triage], docs.connectionId))
+      .toEqual({ kind: "listeners", targets: [triage], prompt: "hello", named: true });
+  });
+
+  it("reaches every listener the asker may prompt where they may prompt no gadget answering @mentions, if there is any", () => {
+    expect(routeMention("hello", [docs, triage], docs.connectionId, no(docs)))
+      .toEqual({ kind: "listeners", targets: [triage], prompt: "hello", named: false });
+    expect(routeMention("hello", [docs, triage], undefined, no(docs, triage))).toEqual({ kind: "denied", scope: "none" });
+    expect(routeMention(" hello ", [triage, audit])).toEqual({ kind: "listeners", targets: [triage, audit], prompt: "hello", named: false });
+    expect(routeMention("hello", [triage, audit], undefined, no(audit)))
+      .toEqual({ kind: "listeners", targets: [triage], prompt: "hello", named: false });
+    expect(routeMention("hello", [triage], undefined, no(triage))).toEqual({ kind: "denied", scope: "none" });
+  });
+
+  it("denies a slug naming a listener the asker may not prompt without falling through", () => {
+    for (const candidates of [[docs, triage], [docs, deploy, triage], [audit, triage]]) {
+      expect(routeMention("triage: hello", candidates, undefined, no(triage))).toEqual({ kind: "denied", scope: "gadget" });
+    }
+    expect(routeMention("triage: hello", [triage], undefined, no(triage))).toEqual({ kind: "denied", scope: "none" });
+    // Unknown prefixes still pass through as ordinary text.
+    expect(routeMention("FYI: hello", [docs, triage], undefined, no(triage)))
+      .toEqual({ kind: "to", target: docs, prompt: "FYI: hello", bySlug: false });
+  });
+
+  it("answers help whatever listens", () => {
+    for (const candidates of [[triage], [docs, triage]]) expect(routeMention("help", candidates)).toEqual({ kind: "help" });
+  });
+});
+
+describe("a message's mentions of the Chat app", () => {
+  it("tells the app from other apps once it is known, and takes any app for it until then", () => {
+    const other = { annotations: [mention("other")] };
+    expect(mentionsAppOrUnverifiedBot({ annotations: [mention("other"), mention("app")] }, "users/app")).toBe(true);
+    expect(mentionsAppOrUnverifiedBot({ annotations: [mention("app", "BOT", "ADD")] }, "users/app")).toBe(true);
+    expect(mentionsAppOrUnverifiedBot(other, "users/app")).toBe(false);
+    expect(mentionsAppOrUnverifiedBot(other)).toBe(true);
+    expect(mentionsAppOrUnverifiedBot({ annotations: [mention("bob", "HUMAN"), { type: "SLASH_COMMAND" }] })).toBe(false);
+    expect(mentionsAppOrUnverifiedBot({})).toBe(false);
+  });
+
+  it("learns which user the app is only from the one app a message mentions", () => {
+    expect(appMentionedAlone({ annotations: [mention("bob", "HUMAN"), mention("app")] })).toBe("users/app");
+    expect(appMentionedAlone({ annotations: [mention("other"), mention("app")] })).toBeUndefined();
+    expect(appMentionedAlone({ annotations: [mention("app", "BOT", "ADD"), mention("other")] })).toBeUndefined();
+    expect(appMentionedAlone({ annotations: [mention("other", "BOT", "ADD")] })).toBeUndefined();
+    expect(appMentionedAlone({})).toBeUndefined();
   });
 });
 

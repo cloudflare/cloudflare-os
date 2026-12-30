@@ -37,6 +37,9 @@ function parseSpaceChoice(raw?: string | null): { kind: "dm" | "room"; id: strin
   return match ? { kind: match[1] === "dm" ? "dm" : "room", id: match[2] } : null;
 }
 
+/** Whether every message in the room picked prompts the gadget, which the person's DM with the app always has. */
+const listensToAll = (values: Values) => parseSpaceChoice(values.spaceId)?.kind !== "dm" && values.mode === "all";
+
 /** Who may prompt the gadget: anyone in a DM with the app, where no one else is. */
 function askerMode(values: Values): AskerMode {
   const mode = values.askerMode;
@@ -52,10 +55,14 @@ function canonicalUrl(values: Values): string {
   const choice = parseSpaceChoice(values.spaceId);
   const url = `https://chat.google.com/app/${choice?.kind ?? "room"}/${encodeURIComponent(choice?.id ?? "")}/${
     encodeURIComponent((values.displayName ?? "").trim())}`;
-  const mode = askerMode(values);
-  if (mode === "everyone") return url;
-  // `?askers=` names no one besides the person.
-  return `${url}?askers=${mode === "owner" ? "" : chosenAskers(values.askers).map(encodeURIComponent).join(",")}`;
+  const askers = askerMode(values);
+  const query = [
+    // `?askers=` names no one besides the person.
+    ...(askers === "everyone" ? []
+      : [`askers=${askers === "owner" ? "" : chosenAskers(values.askers).map(encodeURIComponent).join(",")}`]),
+    ...(listensToAll(values) ? ["mode=all"] : []),
+  ].join("&");
+  return query ? `${url}?${query}` : url;
 }
 
 /** The person's DM with the app, offered while the search is empty or matches its title. */
@@ -64,9 +71,9 @@ const offersAppDm = (query: string) => APP_DM_TITLE.toLowerCase().includes(query
 
 /**
  * What a resource URL names, `askers` absent when anyone may prompt. Its `kind`, `/room/` or `/dm/`,
- * says nothing the server goes by: it asks Google.
+ * says nothing the server goes by: it asks Google. `mode` is set for one Always listening.
  */
-type SavedUrl = { kind: string; id: string; displayName: string; askers?: string[] };
+type SavedUrl = { kind: string; id: string; displayName: string; askers?: string[]; mode?: "all" };
 
 /** What `resourceUrl` names, or null for one the server would refuse. */
 function fromUrl(resourceUrl: string): SavedUrl | null {
@@ -74,15 +81,17 @@ function fromUrl(resourceUrl: string): SavedUrl | null {
     const url = new URL(resourceUrl);
     const match = URL_RE.exec(`${url.origin}${url.pathname}`);
     const askers = url.searchParams.getAll("askers");
-    if (!match || url.hash || url.username || url.password || askers.length > 1 ||
-        [...url.searchParams.keys()].some(key => key !== "cls" && key !== "askers")) {
+    const mode = url.searchParams.getAll("mode");
+    if (!match || url.hash || url.username || url.password || askers.length > 1 || mode.length > 1 ||
+        [...url.searchParams.keys()].some(key => key !== "cls" && key !== "askers" && key !== "mode")) {
       return null;
     }
     const [, kind, rawId, name] = match;
+    if (mode.length === 1 && (mode[0] !== "all" || kind === "dm")) return null;
     // Decoded before it is checked, as the server does; a malformed escape throws, so is refused.
     const id = decodeURIComponent(rawId);
     if (!SPACE_ID_RE.test(id)) return null;
-    const parsed = { kind, id, displayName: decodeURIComponent(name) };
+    const parsed: SavedUrl = { kind, id, displayName: decodeURIComponent(name), ...(mode.length === 1 ? { mode: "all" } : {}) };
     if (askers.length === 0) return parsed;
     const ids = askers[0] === "" ? [] : askers[0].split(",");
     if (ids.length > MAX_ASKERS || !ids.every(asker => ASKER_RE.test(asker))) return null;
@@ -103,6 +112,18 @@ async function isAppDm(ui: ChatAppSpaceConfiguratorRpc, { kind, id }: SavedUrl):
     return found.some(option => option.value === `dm:${id}`);
   } catch {
     return undefined;
+  }
+}
+
+/**
+ * Whether the deployment can offer Always listening, as a value to start the form with. Where that
+ * can't be told, it is offered: the server refuses it all the same.
+ */
+async function listenOffer(ui: ChatAppSpaceConfiguratorRpc): Promise<Values> {
+  try {
+    return await ui.listenAvailable() ? {} : { listenUnavailable: "yes" };
+  } catch {
+    return {};
   }
 }
 
@@ -211,6 +232,27 @@ function rosterNotice(values: Values, roomId: string): string | undefined {
   }
 }
 
+/** Who prompts the gadget, how, and who sees what comes of it. */
+function promptingCopy(values: Values): string {
+  const mode = askerMode(values);
+  const chosen = mode === "owner" ? "you" : "you and the people you choose below";
+  if (listensToAll(values)) {
+    return `${mode === "everyone" ? "Every message people write in this conversation prompts this gadget"
+      : `Every message ${chosen} write in this conversation prompts this gadget`}, and everyone there sees its replies.`;
+  }
+  return mode === "everyone"
+    ? "Anyone in this conversation can @mention Cloudflare OS to prompt this gadget, and everyone there sees its replies."
+    : `Only ${chosen} can @mention Cloudflare OS to prompt this gadget, but everyone in this conversation sees its replies and status messages.`;
+}
+
+const LISTEN_WARNING = "Always listening wakes this gadget on every message people write in this conversation, not just " +
+  "@mentions. That costs more, and makes false positives and unwanted replies more likely. Its replies follow your " +
+  "Workshop's approval policy, so they may post automatically without your review. Choose it only if the gadget must " +
+  "see messages nobody addresses to it; When @mentioned suits most gadgets. When it answers, who can prompt it and its " +
+  "name can't be edited once connected: to change them, connect again.";
+const LISTEN_UNAVAILABLE = "Always listening is not available, as this deployment does not receive Google Chat events. This " +
+  "connection stays set to it, and hears nothing meanwhile. Choose When @mentioned to change it.";
+
 /** Whether the room picked is known to allow people outside the organization, which the server refuses to connect. */
 function isExternalRoom(values: Values): boolean {
   const choice = parseSpaceChoice(values.spaceId);
@@ -219,26 +261,29 @@ function isExternalRoom(values: Values): boolean {
 
 export default {
   initial: {},
+  initialValuesWithoutResourceUrl: ({ ui }) => listenOffer(ui),
   async initialValuesFromResourceUrl({ resourceUrl, ui }) {
+    const offering = listenOffer(ui);
     const parsed = fromUrl(resourceUrl);
-    if (!parsed) return {};
+    if (!parsed) return offering;
     // Unknown, only a `/dm/` URL letting anyone prompt is taken for the DM, where nobody else is.
     const dm = await isAppDm(ui, parsed) ?? (parsed.kind === "dm" && parsed.askers === undefined);
-    const { id, displayName } = parsed;
+    const { id, displayName, mode } = parsed;
     const askers = dm ? undefined : await withoutOwner(ui, parsed.askers);
     const values: Values = {
       spaceId: `${dm ? "dm" : "room"}:${id}`, displayName, askersSpaceId: dm ? null : id,
+      ...await offering, ...(mode && !dm ? { mode } : {}),
       ...askers === undefined ? { askerMode: "everyone", askers: null }
         : askers.length === 0 ? { askerMode: "owner", askers: null } : { askerMode: "selected", askers: askers.join(",") },
     };
     // Kept, so that saving what it already meant changes nothing (see resourceUrl()); not one the
-    // server refuses, whose name saving trims.
-    return nameProblem(displayName) === undefined
+    // server refuses, whose name saving trims, or which has the DM Always listening.
+    return nameProblem(displayName) === undefined && !(dm && mode)
       ? { ...values, originalUrl: resourceUrl, originalCanonicalUrl: canonicalUrl(values) }
       : values;
   },
   isReady({ values }) {
-    if (!parseSpaceChoice(values.spaceId) || isExternalRoom(values) ||
+    if (!parseSpaceChoice(values.spaceId) || isExternalRoom(values) || (listensToAll(values) && values.listenUnavailable) ||
         nameProblem((values.displayName ?? "").trim()) !== undefined) return false;
     if (askerMode(values) !== "selected") return true;
     const askers = chosenAskers(values.askers);
@@ -253,16 +298,17 @@ export default {
     const name = (values.displayName ?? "").trim();
     const choice = parseSpaceChoice(values.spaceId);
     const mode = askerMode(values);
+    const listens = listensToAll(values);
+    const unavailable = !!values.listenUnavailable;
+    // Never one disabled, so none where a saved connection's can no longer be offered.
+    const answering = unavailable ? null : "all";
     const chosen = chosenAskers(values.askers).length;
     const roomNotice = isExternalRoom(values)
       ? "This conversation allows people outside your organization, so a gadget can't answer in it. Pick another conversation."
       : choice && mode === "selected" ? rosterNotice(values, choice.id) : undefined;
-    const who = mode === "everyone"
-      ? "Anyone in this conversation can @mention Cloudflare OS to prompt this gadget, and everyone there sees its replies."
-      : `${mode === "owner" ? "Only you" : "Only you and the people you choose below"} can @mention Cloudflare OS to prompt this gadget, but everyone in this conversation sees its replies and status messages.`;
     return <Section>
       <Notice tone="info">
-        {`${who} They follow your Workshop's approval settings, so they may post without your review, including anything the gadget can read through its other connections. Who can prompt it limits only which messages reach the gadget, not which messages it can read here. Who can prompt it and its name are fixed once its hook is on: editing this connection leaves that hook as it was, and turning it on again brings back what it had. To change them, turn off its hook and remove this connection, then connect again and have the gadget subscribe on the new connection. First add the Cloudflare OS app to the conversation in Google Chat.`}
+        {`${promptingCopy(values)} They follow your Workshop's approval settings, so they may post without your review, including anything the gadget can read through its other connections. Who can prompt it limits only which messages reach the gadget, not which messages it can read here. Who can prompt it and its name are fixed once its hook is on: editing this connection leaves that hook as it was, and turning it on again brings back what it had. To change them, turn off its hook and remove this connection, then connect again and have the gadget subscribe on the new connection. First add the Cloudflare OS app to the conversation in Google Chat.`}
       </Notice>
       <Field label="Conversation">
         <Autocomplete
@@ -288,6 +334,30 @@ export default {
         />
       </Field>
       {choice && choice.kind !== "dm" && <Field
+        label="When this gadget answers"
+        description="Fixed once the gadget's hook is on: to change it, turn off the hook and connect again."
+      >
+        <RadioCards
+          value={listens ? answering : "mention"}
+          options={[
+            {
+              value: "mention",
+              title: "When @mentioned",
+              description: "Only messages that @mention Cloudflare OS prompt this gadget.",
+            },
+            {
+              value: "all",
+              title: "Always listening",
+              description: unavailable ? "Not available: this deployment does not receive Google Chat events."
+                : "Every message people write here prompts this gadget. It decides which to answer.",
+              disabled: unavailable,
+            },
+          ]}
+          onChange={next => setValues({ mode: next === "all" ? "all" : null })}
+        />
+      </Field>}
+      {listens && <Notice tone={unavailable ? "error" : "info"}>{unavailable ? LISTEN_UNAVAILABLE : LISTEN_WARNING}</Notice>}
+      {choice && choice.kind !== "dm" && <Field
         label="Who can prompt this gadget"
         description="You are always allowed. Fixed once the gadget's hook is on: to change it, turn off the hook and connect again."
       >
@@ -297,7 +367,8 @@ export default {
             {
               value: "everyone",
               title: "Anyone in this conversation",
-              description: "Every person in this conversation can @mention Cloudflare OS to trigger this gadget.",
+              description: listens ? "Every person's messages in this conversation prompt this gadget."
+                : "Every person in this conversation can @mention Cloudflare OS to trigger this gadget.",
             },
             { value: "owner", title: "Only you", description: "Only you can prompt this gadget." },
             {
