@@ -10113,7 +10113,9 @@ export interface WorkpieceClient extends RpcTarget {
    * a process sandbox, which passes on the error's message alone. The stub outlives the restart:
    * later calls reach the gadget as it runs then. While it runs on another branch than the one
    * this stub was opened for (a chat's, or none), though, they fail with such an Error, marked
-   * in every deployment: connecting again moves it back.
+   * in every deployment. Connecting again moves it back while that branch exists. Once a chat is
+   * deleted or no longer runs the gadget on its branch, connecting with its `chatId` opens the
+   * gadget outside any chat.
    *
    * For a gatekeeper, this is a session to the connection, which stands where a gadget's server
    * would. Its UI code is handed that session, and draws an item an action names when its host
