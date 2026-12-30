@@ -60,6 +60,9 @@ function decodePath(pathname: string): string[] | undefined {
 
 const paramName = (segment: string): string | undefined => /^\{(.+)\}$/.exec(segment)?.[1];
 
+/** Why a call is refused whose values make its path one of another route, which has its own rules. */
+export const misnamed = (named: string, found: string): string => `the path of this "${named}" is one of "${found}"`;
+
 /**
  * Matches a method and path to a route. One that spells out more of the path wins. A path that also
  * spells a word of another route, where this one has a parameter, is refused: which of the two the
@@ -124,7 +127,7 @@ async function readForm(
       if (Object.hasOwn(body, field)) return { refuse: `${field} is given more than once` };
       // A form writes numbers and objects as text, so a value is read as what its schema allows.
       let value: unknown = part;
-      if (bodyProblem(described, part, definitions) !== undefined || /^[[{]/.test(part)) {
+      if (bodyProblem(described, part, definitions) !== undefined) {
         try { value = JSON.parse(part); } catch { /* Stays text, which the schema then refuses. */ }
       }
       body[field] = value;
@@ -157,6 +160,10 @@ export function withoutFiles(schema: JsonSchema, files: readonly Pick<UploadedFi
     required: schema.required?.filter(name => !given.has(name)),
   };
 }
+
+/** The media type a route's body goes out as. */
+export const encodingOf = ({ body }: CompiledRoute): string | undefined =>
+  body && (body.form ? "multipart/form-data" : body.type ?? "application/json");
 
 /** A request's body as its route sends it, whether it reads or changes something. */
 export function encodeBody(

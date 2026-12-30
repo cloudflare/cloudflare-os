@@ -90,11 +90,12 @@ export async function checkBounds(
         established = true;
         if (response !== undefined) expectAll(source as `response:${string}`, values, fixed);
       } else if (response === undefined) {
-        const held = attempt(() => readSource(source, values)) ?? [];
+        // Unset where one is there that is no ID, which is refused whatever the other sources say.
+        const held = attempt(() => readSource(source, values));
+        if (held && held.length > 0) established = true;
         // A value may be left out only where another source still says which item this is.
-        if (held.length > 0) established = true;
-        const left = held.length === 0 && source.endsWith("?") && sources.length > 1;
-        if (!left && (held.length === 0 || held.some(value => value !== fixed))) {
+        const left = held?.length === 0 && source.endsWith("?") && sources.length > 1;
+        if (!left && (!held || held.length === 0 || held.some(value => value !== fixed))) {
           throw new NotSent(`this connection covers one ${name}: set ${source.replace(":", " ").replace(/\?$/, "")} to "${fixed}"`);
         }
       }

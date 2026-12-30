@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { ActionOutcomeUnknownError } from "@gadgets/gatekeeper-kit/actions";
+import { ActionApplyError, ActionOutcomeUnknownError } from "@gadgets/gatekeeper-kit/actions";
 import { ActionFileStore } from "@gadgets/gatekeeper-kit/action-files";
 import { reader } from "../src/bounds";
 import { createHttpGate, type HttpGateOptions } from "../src/gate";
@@ -370,4 +370,160 @@ it("sends an approved form that was just under the size limit", async () => {
   const asked = await session.fetch(new Request(policy.baseUrl + "/a", { method: "POST", headers: { "content-type": "multipart/form-data; boundary=x" }, body: Uint8Array.from(body, char => char.charCodeAt(0)) }));
   expect(asked.status, await asked.clone().text()).toBe(202);
   expect(await gate.applyActions(MAIN, [1])).toEqual({ applied: [1] });
+});
+
+it("refuses a value that is there and is no ID, though another source says which item it is", async () => {
+  const open = { type: "object", additionalProperties: true };
+  const fetch = vi.fn(async () => Response.json({}));
+  const { session } = await over(
+    { writes: { "POST /a": { ...change, unbound: {}, bind: { project: ["body:project?", "body:parent.project?"] } } } },
+    { "POST /a": { body: { schema: { type: "object", properties: { project: open, parent: open } } } } }, { fetch },
+  );
+  await expect(session.request({ route: "POST /a", body: { project: { id: "other" }, parent: { project: "one" } } })).rejects.toThrow("covers one project");
+  await expect(session.request({ route: "POST /a", body: { parent: { project: "one" } } })).resolves.toBeDefined();
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it.each([["leaves the binding", { project: "two" }], ["is ruled out", { project: "one", closed: true }]])(
+  "does not send a second try for an item that %s while the first was out", async (_, moved) => {
+    let live: object = { project: "one" };
+    const fetch = vi.fn(async (request: Request) => {
+      if (request.method === "GET") return Response.json(live);
+      live = moved;
+      throw new Error("lost");
+    });
+    const { gate, session } = await over({
+      reads: { "GET /i/{i}": { title: "Item", subresources: "everyRead", bind: { project: "response:project" } } },
+      writes: { "PUT /i/{i}": {
+        ...change, retryPolicy: "idempotent", unbound: {}, bind: { project: { read: "GET /i/{i}", from: "response:project" } },
+        check: async (_input: unknown, read: any) => (await read("/i/1")).closed ? { refuse: "It is closed" } : undefined,
+      } as never },
+    }, { "GET /i/{i}": { path: { i: { schema: text } } }, "PUT /i/{i}": { path: { i: { schema: text } } } }, { fetch: fetch as never });
+    await session.request({ route: "PUT /i/{i}", path: { i: "1" } });
+    expect(await gate.applyActions(MAIN, [1])).toMatchObject({ failed: { outcomeUnknown: true } });
+    expect(fetch.mock.calls.filter(([{ method }]) => method === "PUT")).toHaveLength(1);
+  });
+
+it("leaves out what the provider said of a refused change, which stays on the action", async () => {
+  const { gate, session } = await over({ writes: { "POST /a": { ...change, providerErrors: true } as never } }, { "POST /a": {} },
+    { fetch: async () => Response.json({ message: "'Layoffs' is locked" }, { status: 409 }) });
+  await session.request({ route: "POST /a" });
+  const { failed } = await gate.applyActions(MAIN, [1]);
+  expect(failed?.message).toContain("HTTP 409");
+  expect(failed?.message).not.toContain("Layoffs");
+});
+
+it("does not send an approved body as another media type", async () => {
+  const fetch = vi.fn(async () => Response.json({}));
+  const storage = memoryStorage();
+  const schema = { type: "object", properties: { title: text } };
+  const old = await over({ writes: { "POST /a": change } }, { "POST /a": { body: { schema } } }, { storage, fetch });
+  await old.session.request({ route: "POST /a", body: { title: "x" } });
+  const { gate } = await over({ writes: { "POST /a": change } }, { "POST /a": { body: { schema, type: "application/merge-patch+json" } } }, { storage, fetch });
+  expect(await gate.applyActions(MAIN, [1])).toMatchObject({ failed: { message: expect.stringContaining("rules for it have changed") } });
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it.each([[true, true, 1], [true, false, 0], [false, false, 1]])(
+  "sends a change queued with autoApprovable %s under %s only where a person was asked (%s sent)", async (before, now, sent) => {
+    const fetch = vi.fn(async () => Response.json({}));
+    const storage = memoryStorage();
+    const under = (autoApprovable: boolean) => over({ writes: { "POST /a": { ...change, autoApprovable: () => autoApprovable } } }, { "POST /a": {} }, { storage, fetch });
+    await (await under(before)).session.request({ route: "POST /a" });
+    const { failed } = await (await under(now)).gate.applyActions(MAIN, [1]);
+    expect(fetch).toHaveBeenCalledTimes(sent);
+    if (sent === 0) expect(failed?.message).toContain("wants a person to approve it");
+  });
+
+it("queues no second change while the first is marked as sent, whatever its state is now", async () => {
+  const storage = memoryStorage();
+  let live = 1;
+  const sending = Promise.withResolvers<void>();
+  const rules = { writes: { "POST /a": { ...change, state: async () => live } } };
+  const first = await over(rules, { "POST /a": {} }, { storage, fetch: async () => { live = 2; sending.resolve(); return await new Promise<Response>(() => {}); } });
+  await first.session.request({ route: "POST /a" });
+  void first.gate.applyActions(MAIN, [1]);
+  await sending.promise;
+  const { session } = await over(rules, { "POST /a": {} }, { storage });
+  await expect(session.request({ route: "POST /a" })).rejects.toThrow("may have happened");
+});
+
+it("reads text that looks like JSON as text where the form takes text", async () => {
+  const { session, queue } = await over({ writes: { "POST /a": change } }, { "POST /a": { body: { form: true, schema: { type: "object", properties: { note: text, count: { type: "integer" } } } } } });
+  const body = new FormData();
+  body.append("note", "[1, 2]");
+  body.append("count", "3");
+  const answer = await session.fetch(new Request(`${policy.baseUrl}/a`, { method: "POST", body }));
+  expect(answer.status, await answer.clone().text()).toBe(202);
+  expect(JSON.stringify(queue.submitted[0])).toContain("[1, 2]");
+});
+
+it.each<[string, Partial<AnyPolicy>]>([
+  ["a pin", { pin: { project: { read: "GET /p/{project}", from: "response:id" } } }],
+  ["the binding", {}],
+])("shows no comparison of an item that left %s while it was made", async (_, rules) => {
+  let live = "one";
+  const { session, queue } = await over({
+    ...rules,
+    reads: Object.fromEntries(["GET /p/{project}", "GET /i/{i}"].map(route => [route, everything])),
+    writes: { "PUT /i/{i}": {
+      ...change, unbound: {}, bind: { project: { read: "GET /i/{i}", from: "response:id" } },
+      compare: async () => { live = "two"; return { comparison: [{ label: "Title", before: "private", after: "x" }], subresources: [] }; },
+    } as never },
+  }, { "GET /p/{project}": { path: { project: { schema: text } } }, "GET /i/{i}": { path: { i: { schema: text } } }, "PUT /i/{i}": { path: { i: { schema: text } } } },
+  { fetch: async request => Response.json({ id: request.url.includes("/i/") && "pin" in rules ? "one" : live }) });
+  await session.request({ route: "PUT /i/{i}", path: { i: "1" } });
+  const shown = await session.previewChange(queue.submitted[0]!.description.location!.anchor);
+  expect(shown).toMatchObject({ state: "unavailable" });
+  expect(JSON.stringify(shown)).not.toContain("private");
+});
+
+it("refuses a call whose values make its path one of another route", async () => {
+  const fetch = vi.fn(async () => Response.json({}));
+  const actions = { edit: {
+    kind: { tag: "edit", label: "Edit" }, autoApprovable: false, delivery: "await-decision", describe: () => ({ title: "Edit", description: "", implementsRevert: false }),
+    apply: async (_: unknown, host: any) => { await host.request({ route: "POST /i/{i}", path: { i: "all" } }); },
+  } };
+  const { gate, session } = await over(
+    { reads: { "GET /i/{i}": everything, "GET /i/all": everything }, writes: { "POST /i/{i}": change, "POST /i/all": change } },
+    { "GET /i/{i}": { path: { i: { schema: text } } }, "GET /i/all": {}, "POST /i/{i}": { path: { i: { schema: text } } }, "POST /i/all": {} },
+    { fetch, actions } as never,
+  );
+  await expect(session.request({ route: "GET /i/{i}", path: { i: "all" } })).rejects.toThrow('is one of "GET /i/all"');
+  await session.submit((async () => ({ kind: "edit", payload: null })) as never);
+  expect((await gate.applyActions(MAIN, [1])).failed?.message).toContain('is one of "POST /i/all"');
+  expect(fetch).not.toHaveBeenCalled();
+  expect((await session.fetch(new Request(`${policy.baseUrl}/i/all`))).status).toBe(200);
+});
+
+it("reports a change as part made when a later step says that nothing changed", async () => {
+  const actions = { edit: {
+    kind: { tag: "edit", label: "Edit" }, autoApprovable: false, delivery: "await-decision", describe: () => ({ title: "Edit", description: "", implementsRevert: false }),
+    apply: async (_: unknown, host: any) => {
+      await host.request({ route: "POST /a" });
+      throw new ActionApplyError("The second step was refused.");
+    },
+  } };
+  const { gate, session } = await over({ writes: { "POST /a": change } }, { "POST /a": {} }, { actions } as never);
+  await session.submit((async () => ({ kind: "edit", payload: null })) as never);
+  expect(await gate.applyActions(MAIN, [1])).toMatchObject({ failed: { outcomeUnknown: true, message: expect.stringContaining("only partly made") } });
+});
+
+it("refuses a file that only the provider sets, and does without it", async () => {
+  const scan = { type: "string", binary: true, readOnly: true };
+  const schema = { type: "object", required: ["scan"], properties: { scan, note: text } };
+  const { session } = await over({ writes: { "POST /a": change } }, { "POST /a": { body: { form: true, schema } } });
+  const send = async (fields: Record<string, string | File>) => {
+    const body = new FormData();
+    for (const [name, value] of Object.entries(fields)) body.append(name, value);
+    return (await session.fetch(new Request(`${policy.baseUrl}/a`, { method: "POST", body }))).status;
+  };
+  expect(await send({ note: "x", scan: new File(["x"], "a.txt") })).toBeGreaterThanOrEqual(400);
+  expect(await send({ note: "x" })).toBe(202);
+});
+
+it("passes on an answer of text that has no body", async () => {
+  const { session } = await over({ reads: { "GET /log": { ...everything, text: true } } }, { "GET /log": {} }, { fetch: async () => new Response(null, { status: 204 }) });
+  const answer = await session.fetch(new Request(`${policy.baseUrl}/log`));
+  expect([answer.status, await answer.text()]).toEqual([204, ""]);
 });

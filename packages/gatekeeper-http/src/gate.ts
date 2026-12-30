@@ -15,7 +15,7 @@ import type { AnyAction, GateActions, RevertOutcome } from "./custom";
 import { checkBounds, checkPins, OutOfBounds, reader, refusalOf } from "./bounds";
 import { bindingNames, bindSources, type Binding, type Compared, type Comparison, type Input, type Read, type ReadRule, type Source, type Subresource } from "./policy";
 import { HIDDEN, redact } from "./redact";
-import { encodeBody, fillPath, MissingValue, parseRequest, subresourceIds, type Limits, type Parsed, type QueryRule, type Values } from "./routes";
+import { encodeBody, fillPath, MissingValue, misnamed, parseRequest, subresourceIds, type Limits, type Parsed, type QueryRule, type Values } from "./routes";
 import { baseOf, follow, NotSent, saysMissing, send, type Connection, type Fetch } from "./send";
 import {
   asPending, canonical, createWrites, parse, pendingId, PENDING_ID, providerDetail, whileAsked, type GateDeps, type QueuedWrite,
@@ -329,7 +329,8 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
       await checkPins(policy, binding, read);
       await record(ids);
       const passed = pick(headers, [...RESPONSE_HEADERS, ...(rule.headers ?? [])]);
-      if (rule.text) return new Response(shown as string, { status, headers: { ...passed, "content-type": "text/plain" } });
+      // These statuses allow no body, not even an empty one.
+      if (rule.text) return new Response(status === 204 || status === 205 ? null : shown as string, { status, headers: { ...passed, "content-type": "text/plain" } });
       return shown === undefined ? new Response(null, { status: 204, headers: passed })
         : Response.json(shown, { status, headers: passed });
     }
@@ -348,12 +349,13 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
       return Response.json(queued, { status: 202 });
     }
 
-    async function answer(request: Request, report: Report, snapshot?: Connection): Promise<Response> {
+    async function answer(request: Request, report: Report, snapshot?: Connection, named?: string): Promise<Response> {
       try {
         live();
         const connection = snapshot ?? await connect();
         const asked = await parsed(request, connection);
         if ("refuse" in asked) return refusal(asked.refuse, asked.status);
+      if (named !== undefined && asked.compiled.route !== named) return refusal(misnamed(named, asked.compiled.route));
         const rule = own(policy.reads, asked.compiled.route);
         return await (rule ? answerRead(connection, asked, rule, report) : queueWrite(connection, asked, report));
       } catch (error) {
@@ -368,7 +370,7 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
 
     const requestWith = async (call: GateCall, report: Report): Promise<GateReply> => {
       const snapshot = await connect().catch((error: Error) => { throw new Error(`Not sent: ${error.message}.`); });
-      const response = await answer(toRequest(call, routes, baseOf(snapshot, policy.baseUrl)), report, snapshot);
+      const response = await answer(toRequest(call, routes, baseOf(snapshot, policy.baseUrl)), report, snapshot, call.route);
       const text = await response.text();
       const data = response.headers.get("content-type")?.startsWith("text/plain") ? text : parse(text);
       if (!response.ok) throw new Refused((data as { error: string }).error, response.status);
@@ -434,6 +436,10 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
           }
           const stale = state !== undefined && canonical(await state(write.input as never, read, binding)) !== write.state;
           compared = await compare(write.input as never, read, binding);
+          // The hooks read a while after the first check, and what they read may have moved since.
+          await checkPins(policy, binding, read);
+          await checkBounds({ bind, unbound }, routes.routes.find(({ route }) => route === write.route)!, policy,
+            writes.valuesOf(write), read);
           preview = {
             state: "waiting", title, stale,
             comparison: compared.comparison.map(({ label, before, after }) => ({ label, before: String(before), after: String(after) })),

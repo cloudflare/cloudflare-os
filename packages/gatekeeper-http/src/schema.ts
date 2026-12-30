@@ -107,13 +107,15 @@ function itemsOf(schema: JsonSchema, definitions: Definitions): JsonSchema[] {
   ];
 }
 
-/** Which files a form's field takes, through `$ref` and `allOf`, or `undefined` when it takes none. */
+/** Which files a form's field takes, through `$ref` and `allOf`, or `undefined` when it takes none.
+ * One only the provider sets takes none, and is then refused as any such field is. */
 export function filesOf(schema: JsonSchema, definitions: Definitions): { list: boolean; min: number; max: number } | undefined {
   const parts = (part: JsonSchema): JsonSchema[] => {
     const resolved = resolveSchema(part, definitions);
     return [resolved, ...(resolved.allOf ?? []).flatMap(parts)];
   };
   const all = parts(schema);
+  if (all.some(({ readOnly }) => readOnly)) return undefined;
   if (all.some(({ binary }) => binary)) return { list: false, min: 0, max: 1 };
   if (!all.some(({ items }) => items && parts(items).some(({ binary }) => binary))) return undefined;
   return {

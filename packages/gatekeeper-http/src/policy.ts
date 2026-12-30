@@ -139,17 +139,18 @@ type RouteRule = {
   query?: readonly string[];
   /** Query parameters sent with every request, which a caller cannot set. A card shows them. */
   fixedQuery?: Readonly<Record<string, string>>;
-  /**
-   * Passes on what the provider says when it refuses, redacted. Leave it out where a refusal could
-   * describe something the binding does not cover. Not allowed with a `response:` source.
-   */
-  providerErrors?: true;
 };
 
 /** A route that only reads. Any method can be one: some searches are a `POST`. */
 export type ReadRule<S, O> = RouteRule & {
   /** What was read, with path parameters in braces: `Issues of {owner}/{repo}`. */
   title: string;
+  /**
+   * Passes on what the provider says when it refuses, redacted. Leave it out where a refusal could
+   * describe something the binding does not cover. Not allowed with a `response:` source. A change
+   * has no such field: its failure stays on the action, for people no one checked can see the item.
+   */
+  providerErrors?: true;
   /**
    * Whose access rules cover what the response shows, beside the policy's `everyRead`. `"everyRead"`
    * says those cover all of it. A function is for what no path can express, such as an ID reported only for

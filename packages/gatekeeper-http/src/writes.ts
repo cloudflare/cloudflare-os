@@ -15,7 +15,7 @@ import type { GateCall } from "./gate";
 import { checkBounds, checkPins, OutOfBounds, reader, refusalOf } from "./bounds";
 import type { AnyPolicy, Comparison, Input, PendingWrite, Read, WriteRule } from "./policy";
 import { redact } from "./redact";
-import { encodeBody, withoutUnsent, type CompiledRoutes, type Limits, type Parsed, type Values } from "./routes";
+import { encodeBody, encodingOf, misnamed, withoutUnsent, type CompiledRoutes, type Limits, type Parsed, type Values } from "./routes";
 import { type Answer, baseOf, type Connection, type Fetch, isLimited, NotSent, send } from "./send";
 
 /** A change as it was checked, which is exactly what approving it sends. */
@@ -33,6 +33,8 @@ export type SavedWrite = {
   queuedAt: string;
   /** What `state` found when this was asked for, as canonical JSON. */
   state?: string;
+  /** The media type its body goes out as: a provider can read the same JSON differently under another. */
+  encoding?: string;
 };
 type Writes = Record<string, SavedWrite>;
 
@@ -112,6 +114,8 @@ export function createWrites(
     if (!rule || !compiledFor.has(route)) throw new ActionApplyError(`"${route}" is no longer offered. ${DENY_FIRST}`);
     return rule;
   };
+  const needsNoOne = ({ autoApprovable }: WriteRule<unknown, unknown>, input: Input, state: unknown): boolean =>
+    typeof autoApprovable === "function" ? autoApprovable(input as never, state) : autoApprovable;
   const sentBody = ({ sent, input }: SavedWrite): unknown => sent ? sent.body : input.body;
   const valuesOf = (write: SavedWrite): Values => ({ input: write.input, binding });
   const nameOf = (write: SavedWrite, id: number): string =>
@@ -162,7 +166,8 @@ export function createWrites(
         ...(write.files && { files: write.files.map(({ field, name, type }, index) => ({ field, name, type, bytes: files[index]! })) }),
         // It was under the limit as it came. Written again, a form can be some bytes longer.
       }, connection, { ...limits, maxBodyBytes: Infinity });
-      if ("refuse" in now || now.compiled.route !== write.route || now.target !== write.target) return false;
+      if ("refuse" in now || now.compiled.route !== write.route || now.target !== write.target
+        || encodingOf(now.compiled) !== write.encoding) return false;
       return canonical(withoutUnsent(now.input.body, unsent ?? {}, now.compiled)) === canonical(sentBody(write));
     } catch {
       return false;
@@ -175,7 +180,7 @@ export function createWrites(
    */
   async function dispatch(
     name: string, write: SavedWrite, connection: Connection, generation: string | undefined,
-    bytesOf: (index: number) => Promise<Uint8Array>,
+    bytesOf: (index: number) => Promise<Uint8Array>, unasked = false,
   ): Promise<{ status: number; data: unknown }> {
     const rule = ruleOf(write.route);
     const stop = (why: string): never => { throw new SendFailed("refused", `${name} was not sent: ${why}.`); };
@@ -188,14 +193,20 @@ export function createWrites(
       return stop("this gatekeeper's rules for it have changed since it was asked for");
     }
     const read = reader(connection, policy, fetch);
-    try {
+    const inBounds = async (): Promise<void> => {
       await checkPins(policy, binding, read);
       await checkBounds(rule, compiledFor.get(write.route)!, policy, valuesOf(write), read);
       // Its reason can quote what is live, and everyone who reads the log would see it here.
-      if (refusalOf(await rule.check?.(write.input as never, read, binding)) !== undefined) return stop("what is live now rules it out");
-      if (write.queuedAt && rule.state && canonical(await rule.state(write.input as never, read, binding)) !== write.state) {
+      if (refusalOf(await rule.check?.(write.input as never, read, binding)) !== undefined) stop("what is live now rules it out");
+    };
+    try {
+      await inBounds();
+      const state = write.queuedAt && rule.state ? await rule.state(write.input as never, read, binding) : undefined;
+      if (write.queuedAt && rule.state && canonical(state) !== write.state) {
         return stop("what it was prepared against has changed since");
       }
+      // The Workshop may be applying this without a person, on a verdict an earlier release gave.
+      if (unasked && !needsNoOne(rule, write.input, state)) return stop("this gatekeeper now wants a person to approve it");
     } catch (error) {
       if (error instanceof SendFailed) throw error;
       deps.onError?.(new Error("Approved request check failed."));
@@ -211,7 +222,11 @@ export function createWrites(
     for (let attempts = rule.retryPolicy === "idempotent" ? 2 : 1; attempts > 0; attempts--) {
       answer = await send(out, connection, fetch).catch(() => undefined);
       if (answer && !isLost(answer.status)) break;
-      if (attempts > 1) lostBefore = true;
+      if (attempts === 1) break;
+      lostBefore = true;
+      // The first try took a while, and the item may have moved out of bounds. `state` is not asked
+      // again, since that try may have changed it.
+      if (!await inBounds().then(() => true, () => false)) break;
     }
     const { status, text } = answer ?? {};
     const unknown = (how: string): SendFailed => new SendFailed("unknown",
@@ -240,13 +255,16 @@ export function createWrites(
     if (status === 401) {
       throw new SendFailed("not-sent", `${name} was not done: ${policy.provider} did not accept the sign-in. Try again, or reconnect it.`, status);
     }
-    const detail = rule.providerErrors ? providerDetail(text, policy) : "";
-    throw new SendFailed("refused", `${name} was refused by ${policy.provider}, so nothing changed: HTTP ${status}${detail}.`, status);
+    // Without what it says: this stays on the action, for people no one checked can see the item.
+    throw new SendFailed("refused", `${name} was refused by ${policy.provider}, so nothing changed: HTTP ${status}.`, status);
   }
 
   /** What the kit is told of a failure. `landed` is whether an earlier step of the same change may have happened. */
   function settled(error: unknown, landed: boolean): unknown {
-    if (error instanceof ActionApplyError || error instanceof ActionOutcomeUnknownError || error instanceof Retry) return error;
+    // `Retry` says the whole of it can run again. `ActionApplyError` says nothing changed, which is
+    // not so once an earlier step went through.
+    if (error instanceof ActionOutcomeUnknownError || error instanceof Retry) return error;
+    if (error instanceof ActionApplyError && !landed) return error;
     const message = error instanceof Error ? error.message : String(error);
     if (landed) return new ActionOutcomeUnknownError(`This change was only partly made, or may have been. ${message}`);
     if (!(error instanceof SendFailed) || error.outcome === "not-sent") return error;
@@ -254,13 +272,13 @@ export function createWrites(
     return new ActionApplyError(`${message} ${DENY_FIRST}${error.status === undefined ? " If it is still wanted, ask for it again." : ""}`);
   }
 
-  async function apply(write: SavedWrite, { id, fence }: ActionContext): Promise<void> {
+  async function apply(write: SavedWrite, { id, fence }: ActionContext, unasked: boolean): Promise<void> {
     const name = nameOf(write, id);
     try {
       // One read of the credentials decides both who this is and what is sent, so a reconnect that
       // lands while this runs cannot put the change in another account.
       const connection = await connect().catch((error: Error) => { throw new SendFailed("not-sent", `${name} was not sent. ${error.message}`); });
-      await dispatch(name, write, connection, fence?.generation, async index => store.read(write.files![index]!.file));
+      await dispatch(name, write, connection, fence?.generation, async index => store.read(write.files![index]!.file), unasked);
     } catch (error) {
       const reason = settled(error, false);
       if (reason instanceof ActionApplyError) drop(write);
@@ -286,6 +304,7 @@ export function createWrites(
         const connection = await current();
         const parsed = await parseCall(call, connection);
         if ("refuse" in parsed) throw new SendFailed("refused", `Not sent: ${parsed.refuse}.`);
+        if (parsed.compiled.route !== call.route) throw new SendFailed("refused", `Not sent: ${misnamed(call.route, parsed.compiled.route)}.`);
         const { compiled: { route }, target, input, files } = parsed;
         const { unsent } = ruleOf(route);
         const write: SavedWrite = {
@@ -338,7 +357,7 @@ export function createWrites(
       // Marked as sent before it is, so a crash in between reports it as unknown, never sends it twice.
       claimBeforeApply: true,
       describe,
-      apply: (write, _host, context) => apply(write, context),
+      apply: (write, _host, context) => apply(write, context, auto),
       reject: async write => drop(write),
     } satisfies ActionDefinition<SavedWrite, GateDeps>])));
   const actions = defineActions<GateDeps, Writes>({ ...definitions, ...customDefinitions } as typeof definitions, {
@@ -358,8 +377,9 @@ export function createWrites(
    */
   const inDoubt = (view: BranchView, asked: string): { id: number; sent: boolean } | undefined => {
     const seen = (id: number, placed?: BranchView): boolean => visibleIn(view, { id, ...(placed && { view: placed }) });
-    const lost = journal.listOutstanding().find(({ id, record }) => isRoute(record) && record.state === "failed"
-      && record.outcome === "unknown" && seen(id, record.view) && identity(record.action.payload) === asked);
+    const lost = journal.listOutstanding().find(({ id, record }) => isRoute(record)
+      // One still marked as sent was cut short, or is being sent now.
+      && (record.state === "claimed" || (record.state === "failed" && record.outcome === "unknown")) && seen(id, record.view) && identity(record.action.payload) === asked);
     if (lost) return { id: lost.id, sent: true };
     const staged = journal.listUnsettled().filter(isRoute).find(({ id, action }) => {
       const record = journal.get(id);
@@ -380,6 +400,7 @@ export function createWrites(
       const write: SavedWrite = {
         route: compiled.route, target, base: baseOf(connection, policy.baseUrl), input,
         queuedAt: new Date().toISOString(), ...(rule.unsent && { sent: { body: withoutUnsent(input.body, rule.unsent, compiled) } }), ...(rule.state && { state: canonical(state) }),
+        ...(compiled.body && { encoding: encodingOf(compiled) }),
       };
       const digests = await Promise.all(files.map(file => digest(file.bytes)));
       // Comparing and submitting are one step: two scripts that ask at once would both see nothing
@@ -411,7 +432,7 @@ export function createWrites(
         try {
           store.pruneUnreferenced(needed(), Date.now() - FILE_GRACE_MS);
           for (const { field, name, type, bytes } of files) stored.push({ field, name, type, file: await store.capture(bytes) });
-          const auto = typeof rule.autoApprovable === "function" ? rule.autoApprovable(input as never, state) : rule.autoApprovable;
+          const auto = needsNoOne(rule, input, state);
           const actionId = await session.submit(definitionName(compiled.route, auto),
             { ...write, ...(stored.length > 0 && { files: stored }) }, { fence: { generation: connection.generation } });
           return { queued: true, actionId, repeated: false };
