@@ -76,7 +76,10 @@ export class Types {
         const fields = this.fields(type.fields, side, `${indent}  `);
         const object = `{\n${fields}${indent}}`;
         if (type.extra === undefined) return fields === "" ? "{}" : object;
-        const extra = `Record<string, ${this.print(type.extra, side, indent)}>`;
+        // An index covers the named fields as well, so it has to allow what they hold.
+        const held = [...new Set([type.extra, ...type.fields.filter(field => side === "response" || !field.readOnly).map(field => field.type)]
+          .map(one => this.print(one, side, indent)))];
+        const extra = `Record<string, ${held.length > 1 && held.some(one => /[{&]/.test(one)) ? "unknown" : held.join(" | ")}>`;
         return fields === "" ? extra : `${object} & ${extra}`;
       }
     }

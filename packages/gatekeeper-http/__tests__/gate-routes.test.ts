@@ -271,6 +271,32 @@ describe("what the compiler makes of a description", () => {
     expect(make({ "/a": { get: { responses: answers() } } }, { reads: { "GET /a": { ...plain, name } } }).problems).toMatch(/already means something|cannot be called/);
   });
 
+  it("refuses an operation that needs a cookie", () => {
+    const at = (required: boolean) => make({ "/a": { get: { parameters: [{ name: "locale", in: "cookie", required, schema: text }], responses: answers() } } }, { reads: { "GET /a": { ...plain, name: "a.get" } } }).problems;
+    expect(at(true)).toContain('the cookie "locale"');
+    expect(at(false)).toBe("");
+  });
+
+  it("refuses unsent fields where the body cannot hold them", () => {
+    const at = (schema: object) => make({ "/a": { post: takes({ "application/json": { schema } }) } },
+      { writes: { "POST /a": { ...change, name: "a.add", unsent: { confirm: "Say yes" }, check: async () => undefined, subresources: [] } } }).problems;
+    const open = { type: "object", properties: { title: text } };
+    for (const schema of [{ type: "array", items: text }, { allOf: [{ ...open, additionalProperties: false }] }]) expect(at(schema)).toContain("unsent needs a body");
+    expect(at(open)).toBe("");
+    expect(at({ allOf: [open] })).toBe("");
+  });
+
+  it("types an index so that the named fields fit it", () => {
+    const schema = { type: "object", required: ["title"], properties: { title: text }, additionalProperties: { type: "integer" } };
+    const types = (value: object) => make({ "/a": { post: takes({ "application/json": { schema: value } }) } }, { writes: { "POST /a": { ...change, name: "a.add" } } }).types();
+    expect(types(schema)).toContain("Record<string, number | string>");
+    expect(types({ ...schema, properties: { title: { type: "object", properties: { a: text } } } })).toContain("Record<string, unknown>");
+  });
+
+  it("offers the base URL itself", () => {
+    expect(make({ "/": { get: { responses: answers() } } }, { reads: { "GET /": { ...plain, name: "root.get" } } }).problems).toBe("");
+  });
+
   it("offers a file as a file when a $ref describes it", () => {
     const schemas = { File: { type: "string", format: "binary" } };
     const form = { type: "object", required: ["file"], properties: {

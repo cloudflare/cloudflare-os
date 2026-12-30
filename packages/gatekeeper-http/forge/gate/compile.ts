@@ -6,7 +6,7 @@
 
 import type { AnyPolicy } from "../../src/policy.ts";
 import type { CompiledRoute, CompiledRoutes } from "../../src/routes.ts";
-import { fieldsOf, filesOf, resolveSchema, type JsonSchema, type Param } from "../../src/schema.ts";
+import { canonical, fieldsOf, filesOf, resolveSchema, type JsonSchema, type Param } from "../../src/schema.ts";
 
 export type Node = Record<string, unknown>;
 
@@ -115,7 +115,7 @@ export class SchemaReader {
       else if (["readOnly", "writeOnly", "nullable"].includes(key)) { if (value === true) kept[key] = true; }
       else if (key === "const") {
         // Beside an `enum` both have to hold, whichever is written first.
-        if (Array.isArray(schema.enum) && !schema.enum.some(one => JSON.stringify(one) === JSON.stringify(value))) {
+        if (Array.isArray(schema.enum) && !schema.enum.some(one => canonical(one) === canonical(value))) {
           this.#problem("no value can be both its const and in its enum");
         }
         kept.enum = [value];
@@ -231,6 +231,7 @@ function compileRoute(
       if (required && !SENT_ANYWAY.test(name)) headers.push(name);
       continue;
     }
+    if (where === "cookie" && required) problem(`requires the cookie "${name}", which the gate cannot send`);
     if (where !== "path" && where !== "query") continue;
     const refuse = (): void => (where === "path" || required ? problem : note)(
       `${where} parameter "${name}" has a form the gate cannot check, so setting it is refused`);
@@ -291,12 +292,20 @@ function withoutEncoded(
   return { ...schema, properties };
 }
 
+/** Whether a field added to an object of `schema` leaves it one, whatever parts it is made of. */
+function takesMore(schema: JsonSchema, definitions: Record<string, JsonSchema>): boolean {
+  if (schema.type !== undefined && schema.type !== "object") return false;
+  return [...(schema.allOf ?? []), ...(schema.anyOf ?? []), ...(schema.oneOf ?? [])].map(part => resolveSchema(part, definitions))
+    .every(part => part.additionalProperties !== false && takesMore(part, definitions));
+}
+
 /** Adds the fields only `check` reads to the body a route takes, or gives it a body for them. */
 function withUnsent(
   body: CompiledRoute["body"], unsent: Readonly<Record<string, string>>, definitions: Record<string, JsonSchema>, problem: (message: string) => void,
 ): CompiledRoute["body"] {
   const schema = resolveSchema(body?.schema ?? { type: "object" }, definitions);
   const { named } = fieldsOf(schema, definitions);
+  if (!takesMore(schema, definitions)) problem("unsent needs a body that is an object, with no part that allows only its own fields");
   for (const name of Object.keys(unsent)) {
     if (named.has(name)) problem(`unsent.${name} is a field the API takes, so leaving it out would change the request`);
   }
@@ -370,7 +379,7 @@ export function compile(doc: Node, policy: AnyPolicy, source: string): Compiled 
     }
     const made = compileRoute(operation, doc, requests, problem, note);
     // The gate refuses a path with such a part, or reads it as other text than this.
-    if (route.split(" ")[1]!.split("/").slice(1).some(part => /^\.{0,2}$|[%?#\\\p{Cc}]/u.test(part))) {
+    if (route.split(" ")[1] !== "/" && route.split(" ")[1]!.split("/").slice(1).some(part => /^\.{0,2}$|[%?#\\\p{Cc}]/u.test(part))) {
       problem("its path has an empty, relative or escaped segment, which the gate always refuses");
     }
     const unsent = policy.writes?.[route]?.unsent;
