@@ -283,10 +283,24 @@ Disconnecting an account drops its hooks, and its watch or subscription then lap
 
 ## What each resource does
 
-**A write uses the connected account's rights, not those of whoever asks for or approves it.** So a
-collaborator who can build in the workspace can use its connections to change, move or share what
-Google lets them only view. To prevent that, share the workspace with a connection that is read-only,
-where the resource offers one, or let the collaborator use the gadget but not build.
+### Before you share a workspace or gadget
+
+- **Some connections are private.** Nobody but the account's owner can open a workspace, or use a
+  gadget live, that has read through Gmail, whole-account Chat or Tasks. The Workshop warns of this
+  for Gmail and Chat, but not for Tasks. A team's gadget should use none of them: connect a Google
+  Group or one Chat space instead.
+- **Collaborators connect their own Google account.** Google asks them for the same scopes as the
+  owner, so for a Drive connection also `drive`, even if they only want to look. They can decline
+  that one, and with `GOOGLE_DRIVE_ACCESS=read` nobody is asked for it.
+- **Can view checks nobody.** It shows what the gadget has stored, such as mail it read, to anyone it
+  is given to, whatever Google would let them see.
+- **A write uses the connected account's rights, not those of whoever asks for or approves it.** So a
+  collaborator who can build can change, move or share what Google lets them only view. To prevent
+  that, use a read-only connection, or let them use the gadget but not build.
+- **BigQuery restricts the workspace for good.** Once anything was read from it, Auto mode and rules
+  stop, a gadget's changes wait for review too, and web fetches are limited. Removing the connection
+  does not undo this. No other Google resource does it, so with a rule on, a hook can act on a
+  stranger's mail with nobody watching.
 
 ### Mail, calendar, chat, tasks and queries
 
@@ -299,7 +313,7 @@ until the last action that names them is decided, or until an inline forward dra
 deleted. `plans/gmail-simulation.md` describes how waiting changes are shown and applied.
 
 **Google Group** binds the mail of one group, live from the owner's mailbox and read-only. If the
-owner shares the gadget, the group's members can open it and nobody else can.
+owner shares the gadget, only the group's members can use it live.
 [`plans/gmail-group-sharing.md`](../../plans/gmail-group-sharing.md) is its design record.
 
 - Only Workspace groups and direct members count. The group's **Who can view members** setting must
@@ -316,12 +330,13 @@ owner shares the gadget, the group's members can open it and nobody else can.
 - Mail the group rejected or held can be shown too, by the same rules.
 - Searches whose matches would say something about the owner's own mailbox, such as `label:`, are
   refused.
-- Mail the owner never got, binned, or gets only as a digest is missing. An owner who leaves the
-  group keeps sharing what they have until the connection is removed. Members' reads use the owner's
-  quota.
+- Mail the owner never got, binned, or gets only as a digest is missing, and so is a copy that
+  another mailing list delivered. An owner who leaves the group keeps sharing what they have until
+  the connection is removed. Members' reads use the owner's quota.
 - Switching off the Gmail resource does not stop new Google Group connections. Switch off both.
 
-**Calendar** connects as **Read only** (`access=read` in the URL) or **Read and change events**.
+**Calendar** connects as **Read only** (`access=read` in the URL) or **Read and change events**. A URL
+without `access` can change events, unlike Drive's.
 With `availability=allVisible` it checks the free time of every calendar the account can see. A
 calendar that is not in the list opens by its ID or email address. Collaborators who can only read
 the calendar still see each event's colour, which Google shows only to those who can edit it.
@@ -346,13 +361,16 @@ that BigQuery's own policies hide from them.
 
 A file connects as itself, or opens from a Drive connection, with the same code. Reads show waiting
 changes as if applied. A change that cannot be shown exactly is refused when it is called. Changes
-to one file apply in order, and one that no longer fits fails and writes nothing.
+to one file apply in order, and one that no longer fits fails and writes nothing. A file connected as
+itself always accepts changes. For a read-only one, connect its folder, or its
+`drive.google.com/file/d/<fileId>/view` link, through Drive.
 
 **Docs** read as Markdown, with tables as HTML. An approval is pinned to the revision it was built
 on, so after a collaborator's edit it is built again or fails. A queued table change applies only
 while exactly one table of the tab reads as it did, so two equal tables must be made to differ
 first. Google shows comments only to an account that can comment. On a Doc connected as itself a
 comment needs a quote; one attached to no text goes through a read and write Drive connection.
+Google emails comments as [under Drive](#drive).
 
 **Sheets** take literal input, so nothing depends on the spreadsheet's locale. Text that starts with
 `=` is always a formula. `IMPORTRANGE`, `IMPORTDATA`, `IMPORTHTML`, `IMPORTXML`, `IMPORTFEED` and
@@ -372,8 +390,11 @@ a Sheets or Slides change ends with an unknown outcome and is not sent again. Ch
 
 ### Drive
 
-A Drive connection is read-only unless its URL carries `?access=write`. To change the level, connect
-again.
+A Drive connection is read-only unless its URL carries `?access=write`. The dialog opens on **Read and
+write** where the deployment allows it, also when a blueprint recommends a URL without that, since a
+recommendation is shown but not filled in. Choose **Read only** yourself. A link pasted into the chat
+composer connects as it is written, with no dialog, so check a link from somebody else for
+`access=write`. To change the level, connect again.
 
 | URL | Reaches |
 |---|---|
@@ -386,20 +407,22 @@ again.
 - **Writes** need the Drive writes grant, when queued and when approved. Without it an approved
   change stays pending. A folder connection also proves the file is still in its folder.
 - **Comments.** Google emails the text to anyone it mentions after `@` or `+`, even somebody who
-  cannot open the file. The gatekeeper does not look for mentions, so a comment that is approved
-  without asking can send such mail too.
+  cannot open the file, and tells the file's owner about new comments. The gatekeeper does not look
+  for mentions, so a comment that is approved without asking can send such mail too.
 - **Sharing** gives a person, group, domain or anyone with the link the role of reader, commenter or
   writer. Access from a parent folder cannot be lowered on a child. Sharing a folder merges the
   access that grantee had inside it, for good. The approval warns first when access leaves the
   account's own domain, but a `gmail.com` account gets no such warning for a person or a group. The
   organization's rules are Google's, and a refusal shows its status and reason code.
 - **Moves** stay within one drive and change who has access, since a file takes its new folder's
-  sharing.
+  sharing. Access given on the file itself that the new folder also gives is lost if it moves out
+  again.
 - **Not shown while waiting.** Moves, renames, a replaced file's content, copies of Docs, Sheets and
   Slides, and conversions show in listings and file content only once made.
 - **Copies and uploads** made through a Drive connection give a new file only the sharing of its
   folder. An upload over an existing name needs `overwrite: true`. The file keeps its own sharing, so
-  whoever could read it can read the new content, and Drive keeps the replaced version for good.
+  whoever could read it can read the new content, and Drive keeps the replaced version for good. The
+  approval shows an upload's name, type, size and SHA-256, not its content.
 - **Another account.** A sharing change, move, copy or upload fails if another Google account is
   connected when it is approved. A comment, a rename or an edit to a Doc, Sheet or presentation is
   made as whichever account is connected then.
@@ -455,6 +478,8 @@ gadget has it open, its changes wait for review unless a rule covers them.
 
 Deletions in Docs, Sheets and Slides can be covered because Google's version history restores them.
 A Docs, Sheets or Slides rule on a Drive connection covers every such file the connection reaches.
+The Slides rule for edits that keep every element also covers theme colors and the backgrounds of
+masters and layouts, which can restyle the whole deck.
 A Sheets rule trusts the formulas already in the file: a value written into a cell that an existing
 `IMAGE` or `IMPORTXML` reads makes Google fetch the URL it builds. A connection's approved actions
 run in order, so a comment that needs no approval waits behind a sharing change that does.
