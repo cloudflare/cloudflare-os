@@ -456,7 +456,8 @@ describe("a WiFi network", () => {
       if (key === LOCAL_KEY && sent.method === "PUT") await Promise.race([theyRead, new Promise(resolve => setTimeout(resolve, 300))]);
       return unifi.fetch(sent);
     });
-    await Promise.all([mine.apply(lastSubmitted(await mine.queue()).actionId), theirs.apply(lastSubmitted(await theirs.queue()).actionId)]);
+    const [mineId, theirsId] = [lastSubmitted(await mine.queue()).actionId, lastSubmitted(await theirs.queue()).actionId];
+    await Promise.all([mine.apply(mineId), theirs.apply(theirsId)]);
     const puts = console.writes().filter(call => call.method === "PUT");
     expect(puts).toHaveLength(2);
     expect(puts[1]!.body).toMatchObject({ securityConfiguration: { passphrase: "brand-new-pass" } });
