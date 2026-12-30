@@ -76,6 +76,12 @@ export type ChatSpaceInfo = {
    * return more entries than this: it also lists Chat apps, invited members, and Google Groups.
    */
   memberCount?: number;
+  /**
+   * On a Google Chat Bot room connection, whether the connection receives every message (`true`,
+   * Always listening) or only `@mention`s (`false`). Omitted on direct messages and ordinary user
+   * Chat connections.
+   */
+  listenAll?: boolean;
 };
 
 /** A listing result: space metadata plus a capability for that space. */

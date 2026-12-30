@@ -3052,6 +3052,27 @@ it("refuses a read on an open Chat bot session once a reconnect drops its grant,
   await expect(Promise.resolve(space.getMetadata())).rejects.toThrow(NOT_GRANTED);
 });
 
+/** What Ada's `connection()` says of its conversation. */
+async function metadata(displayName: string | null, listenAll = false) {
+  const {hooks, facetName, id, props} = await connection("ada", displayName, undefined, listenAll);
+  const queueId = crypto.randomUUID();
+  await hooks.chatStartSession(facetName, id, props, queueId);
+  return (await hooks.openChatSession(facetName, id, props, queueId)).getMetadata();
+}
+
+it("tells a room's bot whether it hears every message, and says nothing of it in a direct message or on a user's own connection", async () => {
+  const google = mockGoogle();
+  expect((await metadata("Ping Bot")).listenAll).toBe(false);
+  expect((await metadata("Ping Bot", true)).listenAll).toBe(true);
+  expect(await metadata(null)).not.toHaveProperty("listenAll");
+
+  google.space = {spaceType: "DIRECT_MESSAGE", spaceThreadingState: "UNTHREADED_MESSAGES"};
+  google.appDm = SPACE;
+  const direct = await metadata("Ping Bot");
+  expect(direct.type).toBe("directMessage");
+  expect(direct).not.toHaveProperty("listenAll");
+});
+
 it("refuses a read's retry on an open Chat bot session once a reconnect drops its grant while the read waits", async () => {
   const google = mockGoogle();
   const ada = await connection("ada");

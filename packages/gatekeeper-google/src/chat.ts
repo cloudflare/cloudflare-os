@@ -536,10 +536,12 @@ type ChatContext = {
    * Set on a Chat bot connection, whose writes go through `api` as the Chat app, each message a
    * card headed by `displayName` and, when known, `ownerName`. Reads still use the connected user's
    * `ChatContext.api`. `queued` tells the conversation's driver, best effort, that the post
-   * `actionId` was queued for approval (see ChatHookDriver.queued()).
+   * `actionId` was queued for approval (see ChatHookDriver.queued()). `listenAll` is set when its
+   * hook receives every message in a room rather than only @mentions.
    */
   readonly app?: {
     api: ChatApi; displayName: string; ownerName?: string; connectionId: string; credentialsId?: string;
+    readonly listenAll?: true;
     /** Refuses once the connected user's credentials were replaced, or no longer grant the connection. */
     checkAccess(): Promise<void>;
     queued(spaceName: string, threadName: string | undefined, queuedAt: number, messageId: string | undefined,
@@ -1422,7 +1424,8 @@ class ChatSpaceImpl extends ChatRpcTarget implements ChatSpace {
       "Read Google Chat conversation metadata",
       `Read the name, type, and description of ${spaceLabel(info)}.`,
       spaceSubresources([this.#spaceName]));
-    return info;
+    const { app } = this.ctx;
+    return app && info.type !== "directMessage" ? { ...info, listenAll: Boolean(app.listenAll) } : info;
   }
 
   async getCurrentUser(): Promise<ChatUser> {
@@ -2264,6 +2267,7 @@ export class GoogleChatGatekeeperImpl
     const appContext: ChatContext["app"] = app && {
       api: this.#appApi(), ...(ownerName ? { ownerName } : {}),
       displayName: app.displayName, connectionId: this.#connectionId(),
+      ...(app.listenAll ? { listenAll: true } : {}),
       // The credentials `self` was confirmed under, read together with it.
       credentialsId: this.#tokenCredentialsId, checkAccess: this.#checkCredentials,
       queued: (spaceName, threadName, queuedAt, messageId, actionId) => this.#tellDriver(spaceName,
