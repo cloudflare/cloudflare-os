@@ -1,0 +1,130 @@
+{
+  "openapi": "3.0.3",
+  "info": { "title": "Tracker", "version": "1" },
+  "servers": [{ "url": "https://api.tracker.test/v1" }],
+  "paths": {
+    "/projects": {
+      "get": {
+        "tags": ["Projects"], "operationId": "listProjects", "summary": "List projects",
+        "parameters": [{ "name": "team_ids[]", "in": "query", "schema": { "type": "array", "items": { "type": "string" }, "maxItems": 5 } }],
+        "responses": { "200": { "description": "OK", "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/Project" } } } } } }
+      }
+    },
+    "/projects/{project}": {
+      "get": {
+        "tags": ["Projects"], "operationId": "getProject", "summary": "Get a project",
+        "parameters": [{ "$ref": "#/components/parameters/project" }],
+        "responses": { "200": { "description": "OK", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Project" } } } } }
+      },
+      "delete": {
+        "tags": ["Projects"], "operationId": "deleteProject", "summary": "Delete a project",
+        "parameters": [{ "$ref": "#/components/parameters/project" }],
+        "responses": { "204": { "description": "Deleted" } }
+      }
+    },
+    "/projects/{project}/issues": {
+      "parameters": [{ "$ref": "#/components/parameters/project" }],
+      "get": {
+        "tags": ["Issues"], "operationId": "listIssues", "summary": "List issues",
+        "parameters": [
+          { "name": "state", "in": "query", "schema": { "type": "string", "enum": ["open", "closed"] } },
+          { "name": "page", "in": "query", "schema": { "type": "integer", "minimum": 1 } }
+        ],
+        "responses": { "200": { "description": "OK", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/IssueList" } } } } }
+      },
+      "post": {
+        "tags": ["Issues"], "operationId": "createIssue", "summary": "Create an issue",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/NewIssue" } } } },
+        "responses": { "201": { "description": "Created", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Issue" } } } } }
+      }
+    },
+    "/issues/export": {
+      "get": {
+        "tags": ["Issues"], "operationId": "exportIssues", "summary": "Export every issue",
+        "responses": { "200": { "description": "OK", "content": { "application/json": { "schema": { "type": "object" } } } } }
+      }
+    },
+    "/issues/{issue}": {
+      "parameters": [{ "$ref": "#/components/parameters/issue" }],
+      "get": {
+        "tags": ["Issues"], "operationId": "getIssue", "summary": "Get an issue",
+        "responses": { "200": { "description": "OK", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Issue" } } } } }
+      },
+      "patch": {
+        "tags": ["Issues"], "operationId": "updateIssue", "summary": "Update an issue",
+        "parameters": [{ "name": "force", "in": "query", "schema": { "type": "boolean" } }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": {
+          "type": "object", "minProperties": 1,
+          "properties": {
+            "title": { "type": "string", "minLength": 1, "maxLength": 80 },
+            "state": { "type": "string", "enum": ["open", "closed"] },
+            "id": { "type": "string", "readOnly": true }
+          }
+        } } } },
+        "responses": { "200": { "description": "OK", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Issue" } } } } }
+      }
+    },
+    "/issues/{issue}/log": {
+      "get": {
+        "tags": ["Issues"], "operationId": "getIssueLog", "summary": "Read the log of an issue's build",
+        "parameters": [{ "$ref": "#/components/parameters/issue" }],
+        "responses": { "200": { "description": "OK", "content": { "text/plain": { "schema": { "type": "string" } } } } }
+      }
+    },
+    "/issues/{issue}/attachments": {
+      "post": {
+        "tags": ["Issues"], "operationId": "attachFiles", "summary": "Attach files",
+        "parameters": [{ "$ref": "#/components/parameters/issue" }],
+        "requestBody": { "required": true, "content": { "multipart/form-data": { "schema": {
+          "type": "object", "required": ["comment", "file"],
+          "properties": {
+            "comment": { "type": "string", "maxLength": 200 },
+            "file": { "type": "array", "maxItems": 3, "items": { "type": "string", "format": "binary" } }
+          }
+        } } } },
+        "responses": { "201": { "description": "Created" } }
+      }
+    }
+  },
+  "components": {
+    "parameters": {
+      "project": { "name": "project", "in": "path", "required": true, "schema": { "type": "string", "maxLength": 40 } },
+      "issue": { "name": "issue", "in": "path", "required": true, "schema": { "type": "string", "maxLength": 40 } }
+    },
+    "schemas": {
+      "Project": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string" }, "name": { "type": "string" },
+          "webhook_secret": { "type": "string", "nullable": true },
+          "key": { "type": "string", "description": "The short name in issue keys" },
+          "parent": { "$ref": "#/components/schemas/Project" }
+        }
+      },
+      "IssueList": {
+        "type": "object",
+        "properties": {
+          "items": { "type": "array", "items": { "$ref": "#/components/schemas/Issue" } },
+          "next_page": { "type": "integer", "nullable": true }
+        }
+      },
+      "Issue": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string" }, "title": { "type": "string" }, "state": { "type": "string" },
+          "project": { "type": "object", "properties": { "id": { "type": "string" } } },
+          "assignee": { "type": "object", "nullable": true, "properties": { "id": { "type": "string" }, "api_token": { "type": "string" } } }
+        }
+      },
+      "NewIssue": {
+        "type": "object", "required": ["title"],
+        "properties": {
+          "title": { "type": "string", "minLength": 1, "maxLength": 80 },
+          "priority": { "type": "integer", "minimum": 1, "maximum": 5 },
+          "labels": { "type": "array", "maxItems": 10, "uniqueItems": true, "items": { "type": "string", "maxLength": 20 } },
+          "id": { "type": "string", "readOnly": true }
+        }
+      }
+    }
+  }
+}

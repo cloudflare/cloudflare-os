@@ -115,11 +115,23 @@ import {
 | `./git-objects` | Commit-id validation, raw commit-object parsing, and commit advertising (`advertiseCommits`, and `advertisePages` as a `PageHookCursor` hook). | A session returns commit ids (advertise them) or simulates reads of commits queued for push from their local bytes. |
 | `./git-diff` | Tree-to-tree diff over an injected `TreeDiffSource`, and `parseUnifiedPatch` for provider patches, both producing the unified-patch hunk shape agents see. | A pull/merge request's source branch has queued pushes and the provider cannot compute the diff yet, or a provider returns unified patches. |
 | `./http-gate` | `createHttpGate`: checks each HTTP request against a policy and an OpenAPI description, holds the only credential, queues changes, redacts and reports. `GateActions` adds changes no single route can express to the same queue. | A new gatekeeper wraps a REST API that has an OpenAPI description. |
-| `./http-gate/policy` | `definePolicy`, `addTo` and the rule types. | You write the policy the gate reads. |
+| `./http-gate/policy` | `definePolicy`, `addTo` and the rule types. | You write the policy the gate and the generator read. |
 | `./http-gate/caller` | Runtime of the generated session classes. | Only generated code imports it. |
 | `./http-gate/preview-ui` | `PREVIEW_UI`, the approval card's before-and-after frame. | A policy has a `compare`. |
 | `./http-gate/testing` | `TestingRoutes`, `FakeQueue` and `memoryStorage`. | Tests drive an HTTP gate outside a Worker. |
 | `./testing` | Workers-only test helpers: `branchHarnessCases` and `runBranchHarness` (branch conformance harness), `seedCredentials` (a connected account without a connect flow), `GatekeeperTestHost` (Durable Object a test worker subclasses to run scenarios against its gatekeeper as a facet, with `RecordingQueue`), and `Outcome` helpers for results that cross RPC. | A workerd suite needs a connected account, drives sessions/reads/actions as the overseer does, or runs the branch harness against its facet. |
+
+## Gate generation
+
+The `gatekeeper-gate-routes` bin checks a policy against an OpenAPI document and writes the gate's routes, the
+typed session class and its types. A policy that leaves something unsafe undecided fails to compile.
+The session is written by `forge/plugin/index.ts`, a standard `definePlugin` Forge plugin the bin runs in its
+own process through `parse()` from `@cloudflare/forge`, with no plugin build.
+
+```sh
+gatekeeper-gate-routes openapi.json --list [filter]
+gatekeeper-gate-routes openapi.json --policy src/policy.ts --out src/generated --session TrackerSession [--overlay overlay.json]
+```
 
 ## Schema generation
 

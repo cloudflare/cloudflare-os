@@ -5,6 +5,7 @@
   "description": "Building blocks for gatekeepers: connect-flow, credential, action, observation, and simulation primitives. Not a deployable Worker.",
   "type": "module",
   "bin": {
+    "gatekeeper-gate-routes": "./bin/gate-routes.ts",
     "gatekeeper-openapi-schema": "./bin/openapi-schema.ts"
   },
   "exports": {
