@@ -5,7 +5,8 @@ import { useAdmin, type AdminCapability } from './AdminContext'
 
 export type AdminSettingsState =
   | { status: 'loading' }
-  | { status: 'ready'; view: AdminSettingsView }
+  /** `of` is the capability that read them: what they say of the admin is that connection's answer, not a later one's. */
+  | { status: 'ready'; view: AdminSettingsView; of: AdminCapability }
   | { status: 'failed'; message: string; retry: () => void }
 
 /**
@@ -26,7 +27,7 @@ export const useAdminSettings = () => {
     const read = ++reads.current
     admin.getSettings().then(
       (view) => {
-        if (!cancelled && read === reads.current) setState({ status: 'ready', view })
+        if (!cancelled && read === reads.current) setState({ status: 'ready', view, of: admin })
       },
       (error) => {
         if (cancelled || read !== reads.current) return
@@ -44,12 +45,12 @@ export const useAdminSettings = () => {
     if (!admin) return
     const read = ++reads.current
     const view = await admin.getSettings()
-    if (read === reads.current) setState({ status: 'ready', view })
+    if (read === reads.current) setState({ status: 'ready', view, of: admin })
   }
 
   /** Shows the settings as they are now known to be, such as written as the server keeps them. */
   const show = (shown: (view: AdminSettingsView) => AdminSettingsView) =>
-    setState((current) => current.status === 'ready' ? { status: 'ready', view: shown(current.view) } : current)
+    setState((current) => current.status === 'ready' ? { ...current, view: shown(current.view) } : current)
 
   /**
    * Shows what a change does at once (`shown`, over what is shown), then makes it. Where it is

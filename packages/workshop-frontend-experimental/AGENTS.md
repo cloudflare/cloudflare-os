@@ -1435,7 +1435,7 @@ The deployment's own settings, main's Admin page, a tab to a part: an Admin grou
 user's own (`ADMIN_GROUP` in `settingsSections.ts`, ids `admin-*`), listed only once the server
 says the user is an admin (`useIsAdmin`, `amIAdmin()` asked once a connection). Anyone else named
 one is shown their first part instead. The parts are in `settings/admin/`, one file each, with
-their pieces in a folder of the part's (`models/`, `formats/`, `audit/`, `reports/`, `updates/`). Main's
+their pieces in a folder of the part's (`models/`, `formats/`, `workspaces/`, `audit/`, `reports/`, `updates/`). Main's
 `/admin?tab=<tab>` is the part's `/settings?section=admin-*` here (`routes/-legacy.ts`), and back
 (`rpc/classicRoute.ts`). Main's AI models page, `/providers`, is the user's Models part
 (`/settings?section=models`) the same way, both ways.
@@ -1463,6 +1463,24 @@ length is saved or discarded by hand (`SettingText`), as Enter is a new line the
   (Test, Settings…, moving it, Remove…) is in its more menu, so a row stays one line on a phone.
 - Access: sign-ups, finding people by name, and whether a gadget may be shared to view only
   (`setSnapshotSharingEnabled`), which the share dialog follows from the server's config.
+- Workspaces: main's Workspaces tab (`AdminWorkspaceSettings`). The deployment's workspaces as its
+  directory lists them, their titles and owners and nothing of their content, narrowed by an
+  owner or by words and a page at a time; one, or those ticked, given a new owner from a dialog
+  that says what a transfer does (`workspaces/TransferDialog`), a super admin's carried out as it
+  is asked for and anyone else's left for one to approve; and the transfers that wait, approved
+  after asking or denied (`RequestDecision`). A row says what is under way for its workspace: a
+  request waiting on it, which keeps it out of a transfer; a transfer held for a new owner who
+  has yet to open it, with the workspace's address to copy and send them; an approval that was
+  not confirmed; or that it changed hands while the directory still lists its last owner. What
+  those are worked out from, and when an open dialog may no longer ask, is
+  `workspaces/transferRequests.ts`, plain and tested. Nothing is asked for from a dialog whose
+  workspaces a request came to wait on, or that changed hands or left the directory, since it
+  opened, nor while what waits on them is not known; what waits on them is read again as the
+  dialog is submitted, and a change is shown in it before anything is sent. What came of a
+  transfer is said above the list and kept under Last transfer, as there are no toasts. What the
+  part remembers of its transfers (`TransferOutcomes`) is the settings page's for the visit
+  (`useTransferOutcomes`, beneath `AdminProvider`), so one asked for goes on, and is shown going
+  on, while another part shows, and a decision made in the Audit part lists the workspaces again.
 - Audit: what admins did this week, the log a page at a time under a filter menu (`ListToolbar`'s
   kind), and how far an admin may inspect and how long records are kept. What the log is narrowed
   to is in the address beside the part, under main's names

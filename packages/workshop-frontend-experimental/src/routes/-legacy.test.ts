@@ -93,6 +93,7 @@ describe('legacyTarget', () => {
     // What is malformed is left out, as the log would leave it out.
     expect(legacyTarget('/admin', { tab: 'audit', kind: 'everything', method: 'describe', pending: 'yes' })).toEqual({ href: '/settings?section=admin-audit&method=describe' })
     expect(legacyTarget('/admin', { tab: 'access', kind: 'grant' })).toEqual({ href: '/settings?section=admin-access' })
+    expect(legacyTarget('/admin', { tab: 'workspaces' })).toEqual({ href: '/settings?section=admin-workspaces' })
     expect(legacyTarget('/admin', { kind: 'grant' })).toEqual({ href: '/settings?section=admin-general' })
   })
 

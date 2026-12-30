@@ -77,6 +77,7 @@ describe('classicRoute', () => {
     expect(classicRoute('/settings', '?section=admin-audit&admin=42')).toBe('/admin?tab=audit&admin=%2242%22')
     // Another part's address keeps none.
     expect(classicRoute('/settings', '?section=admin-access&kind=grant')).toBe('/admin?tab=access')
+    expect(classicRoute('/settings', '?section=admin-workspaces')).toBe('/admin?tab=workspaces')
   })
 
   it('keeps the report its Reports part has open', () => {

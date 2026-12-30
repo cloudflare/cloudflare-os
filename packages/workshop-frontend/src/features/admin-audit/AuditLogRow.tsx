@@ -190,6 +190,15 @@ const GrantDetails = ({ record, decision, onFilterBy }: {
     <dl className="space-y-2">
       <WorkspaceDetail record={record} onFilterBy={onFilterBy} />
       <Detail term="Request"><span className="font-mono text-xs break-all">{record.requestId}</span></Detail>
+      {record.transfer && (
+        <>
+          <Detail term="New owner">{record.transfer.newOwner}</Detail>
+          {/* What the request asks for: a step's record does not say the workspace changed hands. */}
+          <Detail term="Previous owner">
+            {record.transfer.keepPreviousOwner ? 'To stay as a collaborator who can edit' : 'To lose access'}
+          </Detail>
+        </>
+      )}
       <Detail term="Reason">{record.reason}</Detail>
       {record.requestedBy !== record.admin && <Detail term="Requested by">{record.requestedBy}</Detail>}
       {/* The id the reads made under the grant carry (see "Under grant" on an access record). */}
@@ -279,7 +288,10 @@ export const AuditLogRow = ({ record, shaded, decision, onFilterBy }: {
         </Table.Cell>
         <Table.Cell>
           <span className="flex flex-wrap items-center gap-1.5">
-            <KindBadge kind={record.kind} />
+            {record.kind === 'grant' && record.transfer
+              // A step of a transfer is a grant record that gives no access to content.
+              ? <Badge variant="orange">Ownership transfer</Badge>
+              : <KindBadge kind={record.kind} />}
             {record.kind === 'workspace' && <ExposureBadge exposed={record.exposed} />}
             {pending && <Badge variant="info">Pending</Badge>}
             {record.kind === 'write' && record.agent && (

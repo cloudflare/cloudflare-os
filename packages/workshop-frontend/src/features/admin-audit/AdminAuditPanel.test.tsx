@@ -196,6 +196,10 @@ const fakeAdmin = () => ({
   approveContentAccess: vi.fn<AdminApi['approveContentAccess']>(
     async (id) => contentRequest({ id, state: 'approved', grantId: 'grant-1' })),
   denyContentAccess: vi.fn<AdminApi['denyContentAccess']>(async () => {}),
+  approveOwnershipTransfer: vi.fn<AdminApi['approveOwnershipTransfer']>(async (id) => contentRequest({
+    id, state: 'approved', transfer: { newOwner: 'new-owner@example.test', keepPreviousOwner: false, completed: true },
+  })),
+  denyOwnershipTransfer: vi.fn<AdminApi['denyOwnershipTransfer']>(async () => {}),
   setAdminWorkspaceAccess: vi.fn<AdminApi['setAdminWorkspaceAccess']>(async () => {}),
   setAdminAuditRetentionDays: vi.fn<AdminApi['setAdminAuditRetentionDays']>(async () => {}),
 })
@@ -289,11 +293,16 @@ describe('AdminAuditPanel', () => {
     userId: string | null = 'admin',
   ) => {
     const onSettingsChanged = vi.fn<() => Promise<void>>(async () => {})
+    const onRequestDecided = vi.fn<(approved?: AdminContentRequest) => void>()
     let filter = initialFilter
     let reported = settings
+    // How many decisions have settled anywhere on the admin page.
+    let settled = 0
     const draw = () => root.render(
       <AdminAuditPanel
         admin={admin as unknown as RpcStub<AdminApi>}
+        onRequestDecided={onRequestDecided}
+        decisionsSettled={settled}
         userId={userId ?? undefined}
         settings={reported}
         onSettingsChanged={onSettingsChanged}
@@ -310,7 +319,12 @@ describe('AdminAuditPanel', () => {
       draw()
     })
     await show(settings)
-    return { ...admin, onSettingsChanged, onFilterChange, show }
+    // A decision made in another of the admin page's tabs settles.
+    const settle = () => act(async () => {
+      settled++
+      draw()
+    })
+    return { ...admin, onSettingsChanged, onFilterChange, onRequestDecided, show, settle }
   }
 
   const hasButton = (name: string) =>
@@ -997,7 +1011,7 @@ describe('AdminAuditPanel', () => {
 
       expect(kindSelect().textContent).toBe('Any kind')
       expect((await openOptions(kindSelect())).map((option) => option.textContent))
-        .toEqual(['Any kind', 'Workspace access', 'User access', 'Workspace write', 'Content grant', 'Setting change'])
+        .toEqual(['Any kind', 'Workspace access', 'User access', 'Workspace write', 'Grants and transfers', 'Setting change'])
       await choose(kindSelect(), 'Workspace access')
       expect(onFilterChange).toHaveBeenLastCalledWith({ kind: 'workspace' })
       expect(listAdminAudit).toHaveBeenLastCalledWith(pageQuery({ kind: 'workspace' }))
@@ -1568,6 +1582,43 @@ describe('AdminAuditPanel', () => {
       expect(denyContentAccess).toHaveBeenCalledExactlyOnceWith('request-1')
       expect(approveContentAccess).not.toHaveBeenCalled()
       expect(addToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'Withdrawn: Quarterly report' }))
+    })
+
+    it('decides a pending transfer from its record, below Content too, by the transfer’s own methods', async () => {
+      const transfer = { newOwner: 'new-owner@example.test', keepPreviousOwner: false }
+      const admin = fakeAdmin()
+      admin.listAdminAudit.mockResolvedValue(testPage([
+        grantRecord({ method: 'requestOwnershipTransfer', transfer }),
+      ]))
+      admin.listContentAccessRequests.mockResolvedValue([contentRequest({ transfer })])
+      const { onRequestDecided } = await render(settingsWith({ superAdmin: true }), admin, {}, 'second-admin')
+
+      expect(admin.listContentAccessRequests).toHaveBeenLastCalledWith({ pending: true, ids: ['request-1'] })
+      expect(kindCell(0).textContent).toContain('Ownership transfer')
+      expect(kindCell(0).textContent).toContain('Pending')
+      const details = await expand(0)
+      expect(detail(details, 'New owner')).toBe('new-owner@example.test')
+      expect(detail(details, 'Previous owner')).toBe('To lose access')
+
+      // Each control says which transfer it decides.
+      await click(within(details, 'Approve the transfer of Quarterly report (ws-titled) to new-owner@example.test'))
+      expect(admin.approveOwnershipTransfer).toHaveBeenCalledExactlyOnceWith('request-1')
+      // The admin page hears what the approval came to, for its other tabs.
+      expect(onRequestDecided).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ id: 'request-1', state: 'approved' }))
+      expect(admin.approveContentAccess).not.toHaveBeenCalled()
+      expect(addToast).toHaveBeenCalledWith(expect.objectContaining({
+        title: 'Approved: Quarterly report', description: 'new-owner@example.test now owns it.',
+      }))
+    })
+
+    it('loads the log again when a decision made in another tab settles', async () => {
+      const { listAdminAudit, getAdminAuditStats, settle } = await render()
+      const listed = listAdminAudit.mock.calls.length
+      const counted = getAdminAuditStats.mock.calls.length
+      await settle()
+      expect(listAdminAudit.mock.calls.length).toBe(listed + 1)
+      expect(getAdminAuditStats.mock.calls.length).toBe(counted + 1)
     })
 
     it('offers a super admin Approve on their own request too', async () => {

@@ -21,6 +21,7 @@ const ADMIN_TABS: Record<string, string> = {
   'admin-formats': 'formats',
   'admin-models': 'models',
   'admin-access': 'access',
+  'admin-workspaces': 'workspaces',
   'admin-audit': 'audit',
   'admin-reports': 'reports',
   'admin-updates': 'updates',

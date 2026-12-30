@@ -33,6 +33,7 @@ import { ShimmerText } from '@/components/ShimmerText'
 import { ConnectButton } from '@/components/ConnectButton'
 import { WorkspaceIcon } from '@/components/WorkspaceIcon'
 import { AdminAuditPreview } from '@/gallery/AdminAuditPreview'
+import { AdminWorkspacesPreview } from '@/gallery/AdminWorkspacesPreview'
 import { AdminFormatsPreview } from '@/gallery/AdminFormatsPreview'
 import { AdminModelsPreview } from '@/gallery/AdminModelsPreview'
 import { AdminReportsPreview } from '@/gallery/AdminReportsPreview'
@@ -871,6 +872,7 @@ const PAGES: GalleryPage[] = [
   { id: 'admin', group: 'Settings', name: 'Admin', Page: AdminSettingsPreview },
   { id: 'admin-formats', group: 'Settings', name: 'Admin formats', Page: AdminFormatsPreview },
   { id: 'admin-models', group: 'Settings', name: 'Admin models', Page: AdminModelsPreview },
+  { id: 'admin-workspaces', group: 'Settings', name: 'Admin workspaces', Page: AdminWorkspacesPreview },
   { id: 'admin-audit', group: 'Settings', name: 'Admin audit', Page: AdminAuditPreview },
   { id: 'admin-reports', group: 'Settings', name: 'Admin reports', Page: AdminReportsPreview },
   { id: 'admin-updates', group: 'Settings', name: 'Admin updates', Page: AdminUpdatesPreview },

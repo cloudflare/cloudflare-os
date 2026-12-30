@@ -82,6 +82,15 @@ const CallDetails = ({ record }: { record: AdminAccessRecord | AdminUserAccessRe
 const GrantDetails = ({ record }: { record: AdminGrantRecord }) => (
   <>
     <Detail term="Request"><Id>{record.requestId}</Id></Detail>
+    {record.transfer && (
+      <>
+        <Detail term="New owner">{record.transfer.newOwner}</Detail>
+        {/* What the request asks for: a step's record does not say the workspace changed hands. */}
+        <Detail term="Previous owner">
+          {record.transfer.keepPreviousOwner ? 'To stay as a collaborator who can edit' : 'To lose access'}
+        </Detail>
+      </>
+    )}
     <Detail term="Reason">{record.reason}</Detail>
     {record.requestedBy !== record.admin && <Detail term="Requested by">{record.requestedBy}</Detail>}
     {/* The id the reads made under the grant carry (see "Under grant" on an access record). */}
@@ -150,7 +159,8 @@ export const AuditRecordRow = ({ record, decision, onFilterBy }: AuditRecordRowP
         <span className="flex min-w-0 flex-1 flex-col gap-1 leading-snug">
           <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
             <span className="min-w-0 font-mono text-sm wrap-anywhere text-kumo-default">{record.method}</span>
-            <Tag>{KIND_NAMES[record.kind]}</Tag>
+            {/* A step of a transfer is a grant record that gives no access to content. */}
+            <Tag>{record.kind !== 'grant' ? KIND_NAMES[record.kind] : record.transfer ? 'Ownership transfer' : 'Content grant'}</Tag>
             {record.kind === 'workspace' && <ExposureTag exposed={record.exposed} />}
             {pending && <Tag className="border-kumo-info text-kumo-info">Pending</Tag>}
             {agent && <Tag>Admin connection</Tag>}

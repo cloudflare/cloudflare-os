@@ -11,6 +11,7 @@ import { AdminFormatSettings } from './admin/AdminFormatSettings'
 import { AdminGeneralSettings } from './admin/AdminGeneralSettings'
 import { AdminModelSettings } from './admin/AdminModelSettings'
 import { AdminReportSettings } from './admin/AdminReportSettings'
+import { AdminWorkspaceSettings } from './admin/AdminWorkspaceSettings'
 import { useFeedbackReportsShown } from '@/feedbackReports/FeedbackReportsContext'
 import { AdminServiceSettings } from './admin/AdminServiceSettings'
 import { AdminUpdateSettings } from './admin/AdminUpdateSettings'
@@ -88,6 +89,7 @@ export const SettingsPane = ({ section, onSectionChange, sectionHref, onOpenApp,
     'admin-formats': <AdminFormatSettings />,
     'admin-models': <AdminModelSettings />,
     'admin-access': <AdminAccessSettings />,
+    'admin-workspaces': <AdminWorkspaceSettings />,
     'admin-audit': <AdminAuditSettings {...audit} />,
     'admin-reports': <AdminReportSettings reportId={report} onOpenReport={onOpenReport} reportHref={reportHref} onShowWorkspaceAudit={onShowWorkspaceAudit} workspaceAuditHref={workspaceAuditHref} />,
     'admin-updates': <AdminUpdateSettings />,

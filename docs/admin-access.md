@@ -936,6 +936,27 @@ never finds one among the content requests and approves it as one. What differs:
   name the accounts, their sessions, the new owner and the reason. Unlike a content grant, the
   workspace's members also see who its new owner is.
 
+**In the Workshop.** Both Workshop UIs have it: the classic admin page's Workspaces tab, and the
+reworked app's Workspaces part of the settings (`/settings?section=admin-workspaces`), which do
+the same. The Workspaces tab lists the deployment's workspaces
+(`listWorkspaces()`), by owner or by id and title, and transfers those selected, or one from its
+row, each by its own request, which names the owner the row showed (`expectedOwner`). Its dialog
+asks for the new owner, what becomes of the previous one
+and the reason, and says what a transfer does. The tab lists the transfers waiting for approval
+with Approve, offered to a super admin with what approving it does said beside it, beside Deny, or Withdraw on the
+admin's own. A workspace whose transfer waits for approval says so and cannot be put in another;
+one held for a new owner to open says that, and a new transfer of it, once approved, replaces
+the held one. A workspace with a content access request waiting says that too, and is held out of
+a transfer for as long, as the server would refuse it. After a
+transfer is asked for, the page keeps a result for each workspace until it is dismissed, across a
+look at another tab: whether it
+changed hands, waits, was refused, was not confirmed because the reply never came, or was not
+attempted. No row can be selected until the requests waiting on workspaces have been listed, and
+Refresh lists both again. The
+Audit tab decides a pending transfer from its record too, and marks each step of one **Ownership
+transfer**. Whether admin writes are on is not sent to the page, so a transfer asked for while they
+are off is refused there.
+
 ### What the workspace does
 
 `OverseerDurableObject.transferOwnership()`, which only `AdminApiImpl` calls for a claimed

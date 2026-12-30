@@ -13,6 +13,8 @@ import { auditSettingsOf, type AuditSettings } from './audit/auditSettings'
 import { AuditStats } from './audit/AuditStats'
 import { ACCESS_LEVEL_NAMES, accessHelp } from './audit/auditText'
 import { useAdminSettings } from './useAdminSettings'
+import { useTransferOutcomes } from './workspaces/TransferOutcomesContext'
+import { transferDecided } from './workspaces/transferRequests'
 
 // The days the statistics are of.
 const STATS_DAYS = 7
@@ -42,8 +44,11 @@ const AuditParts = ({ admin, settings, onSettingsChanged, filter, onFilterChange
   const { user } = useApi()
   const notice = useConnectionNotice()
   const { problem, attempt } = useAttempt()
-  // Each load is one of these; a new one replaces those before it (Refresh).
-  const [loads, setLoads] = useState(0)
+  // Each load is one of `loads`; a new one replaces those before it (Refresh). A transfer or a
+  // decision that settles in the Workspaces part is one too, as it may while this part shows.
+  const [outcomes, setOutcomes] = useTransferOutcomes()
+  const [reloads, setLoads] = useState(0)
+  const loads = reloads + outcomes.settled
   // Each change to the settings is one of these, which sends the log back to its newest page.
   const [changes, setChanges] = useState(0)
   const [statsAnswer, setStatsAnswer] = useState<StatsAnswer>()
@@ -131,7 +136,10 @@ const AuditParts = ({ admin, settings, onSettingsChanged, filter, onFilterChange
           // Below Content a request and an approval are refused.
           contentLevel={access.effective === 'content'}
           superAdmin={settings.superAdmin}
-          onDecided={reload}
+          // The Workspaces part lists requests too, and guards a workspace an approval gave away.
+          // What came of it is kept for the visit, as this part may be left while it is on its way.
+          onDecided={({ approved, text, failed }) => setOutcomes((held) => ({ ...transferDecided(held, approved), auditSaid: { text, failed } }))}
+          outcome={outcomes.auditSaid ?? undefined}
           filter={filter}
           onFilterChange={onFilterChange}
           admins={stats?.topAdmins.map(({ admin: name }) => name) ?? []}
