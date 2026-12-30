@@ -15,7 +15,7 @@ import { sensitivePaths } from "./lint.ts";
 const RESERVED = new Set([
   "constructor", "hasOwnProperty", "isPrototypeOf", "propertyIsEnumerable", "toLocaleString", "toString",
   "valueOf", "then", "catch", "finally", "map", "dup", "onRpcBroken", "__proto__", "previewChange",
-]);
+].map(name => name.toLowerCase()));
 
 const words = (name: string): string[] =>
   name.replaceAll(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
@@ -127,7 +127,7 @@ export function describe(doc: Node, policy: AnyPolicy, compiled: Compiled, sessi
       say(`${name === undefined ? "has no operationId" : `cannot be called "${name}"`}. Give it a name, such as "issues.list"`);
       continue;
     }
-    const reserved = name.split(".").find(part => RESERVED.has(part));
+    const reserved = name.split(".").find(part => RESERVED.has(part.toLowerCase()));
     if (reserved) { say(`"${reserved}" in "${name}" already means something on an RPC stub. Give it another name`); continue; }
     const taken = [...names].find(([, other]) =>
       other === name || other.startsWith(`${name}.`) || name.startsWith(`${other}.`));
@@ -176,6 +176,10 @@ export function describe(doc: Node, policy: AnyPolicy, compiled: Compiled, sessi
           Object.hasOwn(fields, field) && filesOf(fields[field]!, compiled.routes.definitions));
         for (const field of files) delete properties[field];
       for (const field of Object.keys(properties)) if (!Object.hasOwn(fields, field)) delete properties[field];
+      // The generated call takes its uploads from `files`, and would send them there instead.
+      if (Object.hasOwn(properties, "files") || (made.parameters as Node[]).some(({ name }) => name === "files")) {
+        say('has a parameter named "files" beside its uploads, which the generated call cannot tell apart');
+      }
       if (route.body.required) facts.needs = files.filter(field => route.body!.schema.required?.includes(field));
         if (Array.isArray(body.required)) body.required = body.required.filter(field => !files.includes(field as string));
         facts.files = files;

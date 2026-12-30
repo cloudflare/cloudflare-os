@@ -102,7 +102,7 @@ function lookUp(schema: JsonSchema, path: string, definitions: Definitions): "mi
 const RISKY_QUERY = /^(\$?(select|expand|fields|format|callback|alt)|jsonp|\$?\.?xgafv|(access|oauth|auth|api)?[_-]?(token|key)|authorization|password|(client[_-]?)?secret)$/i;
 
 /** Every way `policy` fails to fit what was compiled, each naming its route. Adds hints to `compiled.notes`. */
-export function lint(policy: AnyPolicy, { routes, testing, operations, problems: found, notes }: Compiled): string[] {
+export function lint(policy: AnyPolicy, { routes, testing, refusals, operations, problems: found, notes }: Compiled): string[] {
   const problems = [...found];
   const required = new Set(bindingNames(policy).filter(one => one.required).map(({ name }) => name));
   const refused = new Map<string, string[]>();
@@ -271,6 +271,10 @@ export function lint(policy: AnyPolicy, { routes, testing, operations, problems:
         if (missing.length > 0) notes.push(`${name}: requires ${missing.join(", ")}, which the API does not describe, so the gate refuses it. Describe it in an overlay`);
         if (write.overlay && !write.subresources) say("shows itself in reads, so subresources has to say whose data it names, or be [] for only the binding's");
       }
+      // The gate hides these by the names in `redact` and by what looks like a credential, and no more.
+      const refusal = refusals.responses[name];
+      const passed = refusal ? sensitivePaths(refusal, refusals.definitions).filter(one => !SENSITIVE_NAME.test(one.name) && !policy.redact?.includes(one.name)) : [];
+      if (passed.length > 0) say(`providerErrors passes on what could be a credential: ${passed.map(({ path }) => path).join(", ")}. List the name in redact`);
       if (rule.providerErrors && fromResponse) {
         say("cannot pass on providerErrors: only its answer says whose data it is, and a refusal has none");
       }

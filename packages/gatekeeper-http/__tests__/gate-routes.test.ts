@@ -241,6 +241,36 @@ describe("what the compiler makes of a description", () => {
       .toMatch(/\(\{\s*name: string;\s*\} & Record<string, string>\)\[\]/);
   });
 
+  it("asks about a marked field of a refusal that is passed on", () => {
+    const refused = { type: "object", properties: { message: text, recovery: { type: "string", writeOnly: true } } };
+    const at = (rule: object, more: object = {}) => make({ "/a": { get: { responses: { ...answers(), 422: answers(refused)[200] } } } },
+      { ...more, reads: { "GET /a": { ...plain, name: "a.get", ...rule } } }).problems;
+    expect(at({ providerErrors: true })).toContain("passes on what could be a credential: recovery");
+    expect(at({ providerErrors: true }, { redact: ["recovery"] })).toBe("");
+    expect(at({})).toBe("");
+  });
+
+  it("refuses unevaluatedProperties that a nested alternative decides", () => {
+    const either = { anyOf: [{ type: "object", properties: { a: text }, required: ["a"] }, { type: "object", properties: { b: text } }] };
+    const at = (schema: object) => make({ "/a": { post: takes({ "application/json": { schema: { type: "object", unevaluatedProperties: false, ...schema } } }) } },
+      { writes: { "POST /a": { ...change, name: "a.add" } } }, { schemas: { Either: either, Plain: { type: "object", properties: { a: text } } } }).problems;
+    for (const schema of [{ allOf: [either] }, { allOf: [{ $ref: "#/components/schemas/Either" }] }, { $ref: "#/components/schemas/Either" }]) {
+      expect(at(schema)).toContain("unevaluatedProperties");
+    }
+    expect(at({ allOf: [{ $ref: "#/components/schemas/Plain" }] })).toBe("");
+  });
+
+  it("refuses a parameter named files beside uploads", () => {
+    const at = (name: string) => make({ "/a": { post: { parameters: [query(name, text, true)], ...takes({ "multipart/form-data": { schema: { type: "object", properties: { file: { type: "string", format: "binary" } } } } }) } } },
+      { writes: { "POST /a": { ...change, name: "a.add", query: [name] } } }).problems;
+    expect(at("files")).toContain('named "files"');
+    expect(at("tag")).toBe("");
+  });
+
+  it.each(["a.onRPCBroken", "a.Then", "a.has_own_property"])("refuses the name %s, which Forge writes as one a stub already has", name => {
+    expect(make({ "/a": { get: { responses: answers() } } }, { reads: { "GET /a": { ...plain, name } } }).problems).toMatch(/already means something|cannot be called/);
+  });
+
   it("offers a file as a file when a $ref describes it", () => {
     const schemas = { File: { type: "string", format: "binary" } };
     const form = { type: "object", required: ["file"], properties: {

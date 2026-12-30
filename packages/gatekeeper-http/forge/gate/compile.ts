@@ -92,13 +92,13 @@ export class SchemaReader {
     this.#problem = problem;
   }
 
-  read(schema: unknown, composed = false): JsonSchema {
+  read(schema: unknown, composed = false, varied = varies(schema, this.#doc)): JsonSchema {
     if (schema === true || schema === undefined) return { additionalProperties: true };
     if (!isNode(schema)) return { not: {} };
     const { $ref, ...beside } = schema;
     if (typeof $ref === "string") {
       const named = { $ref: this.#define($ref) };
-      const rest = this.read(beside, true);
+      const rest = this.read(beside, true, varies(schema, this.#doc));
       // OpenAPI 3.1 lets keywords stand beside a `$ref`, and 3.0 descriptions do it anyway.
       if (Object.keys(rest).length === 0) return named;
       const { nullable, readOnly, writeOnly, ...others } = rest;
@@ -131,7 +131,7 @@ export class SchemaReader {
         if (key === "unevaluatedProperties" && composed && this.#strict) {
           // `false` is what the gate does with any field no part describes. Beside alternatives it means
           // the fields of the one that matched, which the gate does not work out.
-          const plain = value === true || value === false && !("anyOf" in schema || "oneOf" in schema);
+          const plain = value === true || value === false && !varied;
           if (!plain) this.#problem("the gate cannot check unevaluatedProperties beside other schemas");
           continue;
         }
@@ -199,6 +199,15 @@ export function successes({ node }: Operation, doc: Node, counts: (status: strin
     }
   }
   return { schemas: [...schemas.values()], empty };
+}
+
+/** Whether which fields a value may have depends on which alternative it matched, here or in what this includes. */
+function varies(schema: unknown, doc: Node, seen = new Set<unknown>()): boolean {
+  if (!isNode(schema) || seen.has(schema)) return false;
+  seen.add(schema);
+  return "anyOf" in schema || "oneOf" in schema
+    || (Array.isArray(schema.allOf) && schema.allOf.some(part => varies(part, doc, seen)))
+    || (typeof schema.$ref === "string" && varies(pointee(schema.$ref, doc), doc, seen));
 }
 
 /** Every answer the gate could show as a success, for the audit: `default` covers a 2xx that is not described. */
@@ -328,6 +337,8 @@ function couldSpell(offered: string, other: string): boolean {
 export type Compiled = {
   routes: CompiledRoutes;
   testing: TestingRoutes;
+  /** What the reads that pass on a refusal can be refused with. Only `lint` needs it. */
+  refusals: Pick<TestingRoutes, "definitions" | "responses">;
   operations: Map<string, Operation>;
   problems: string[];
   notes: string[];
@@ -343,6 +354,8 @@ export function compile(doc: Node, policy: AnyPolicy, source: string): Compiled 
   const note = (message: string): void => { notes.push(`${at}: ${message}`); };
   const requests = new SchemaReader(doc, true, problem);
   const responses = new SchemaReader(doc, false, problem);
+  const errors = new SchemaReader(doc, false, problem);
+  const refusals: Record<string, JsonSchema> = {};
   const compiled: CompiledRoute[] = [];
   const answers: Record<string, JsonSchema> = {};
   const named = [...Object.keys(policy.reads), ...Object.keys(policy.writes ?? {})];
@@ -364,6 +377,10 @@ export function compile(doc: Node, policy: AnyPolicy, source: string): Compiled 
     if (unsent) made.body = withUnsent(made.body, unsent, requests.definitions, problem);
     compiled.push(made);
     const rule = policy.reads[route];
+    if (rule?.providerErrors) {
+      const { schemas } = successes(operation, doc, status => !status.startsWith("2"));
+      if (schemas.length > 0) refusals[route] = { anyOf: schemas.map(schema => errors.read(schema)) };
+    }
     if (!rule || rule.text) continue;
     const schema = responseSchema(operation, doc);
     if (schema !== undefined) answers[route] = responses.read(schema);
@@ -394,6 +411,7 @@ export function compile(doc: Node, policy: AnyPolicy, source: string): Compiled 
       reserved: denied.filter(route => named.some(offered => couldSpell(offered, route))),
     },
     testing: { definitions: responses.definitions, responses: answers, denied },
+    refusals: { definitions: errors.definitions, responses: refusals },
     operations, problems, notes,
   };
 }
