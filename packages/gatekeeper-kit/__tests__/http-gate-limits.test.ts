@@ -1,0 +1,426 @@
+import { describe, expect, it } from "vitest";
+import { compile } from "../forge/gate/compile";
+import { lint } from "../forge/gate/lint";
+import { createHttpGate, type HttpGateOptions } from "../src/http-gate/gate";
+import type { AnyPolicy, Subresource } from "../src/http-gate/policy";
+import { subresourceIds } from "../src/http-gate/routes";
+import { createGateSecurityTests, FakeQueue, memoryStorage } from "../src/http-gate/testing";
+
+// Small policies for cases the self-test's gatekeeper does not have.
+
+const MAIN = { branch: null };
+const TOKEN = "tok/en==";
+const json = (schema: object = { type: "object" }) => ({ responses: { 200: { description: "", content: { "application/json": { schema } } } } });
+const body = (properties: object) => ({ requestBody: { required: true, content: { "application/json": { schema: { type: "object", properties } } } } });
+const text = { type: "string" };
+const path = (name: string) => ({ name, in: "path", required: true, schema: text });
+const read = { title: "T", subresources: "everyRead" };
+const write = { kind: { tag: "t", label: "T" }, autoApprovable: true, retryPolicy: "never", card: () => ({ title: "T" }) };
+
+function build(paths: object, rules: object) {
+  const policy = { provider: "V", baseUrl: "https://v.test", everyRead: [{ account: "binding:account" }], reads: {}, ...rules } as unknown as AnyPolicy;
+  const compiled = compile({ openapi: "3.0.0", paths }, policy, "");
+  return { policy, compiled, problems: lint(policy, compiled) };
+}
+async function start(paths: object, rules: object, respond: (request: Request) => Response | Promise<Response>, options: Partial<HttpGateOptions> = {}) {
+  const { policy, compiled, problems } = build(paths, rules);
+  const queue = new FakeQueue();
+  const sent: Request[] = [];
+  const gate = createHttpGate({
+    policy, routes: compiled.routes, binding: { account: "a" }, storage: memoryStorage(), vendorId: "v",
+    connect: async () => ({ generation: "one", headers: { authorization: `Bearer ${TOKEN}` }, secrets: [TOKEN] }),
+    fetch: async request => { sent.push(request.clone() as Request); return respond(request); },
+    ...options,
+  });
+  const session = await gate.open(queue.stub());
+  const ask = (route: string, call: object = {}) => session.request({ route, ...call });
+  const why = (route: string, call: object = {}) => ask(route, call).then(() => undefined, (error: Error) => error.message);
+  return { gate, queue, sent, ask, why, problems };
+}
+
+describe("the binding", () => {
+  const paths = { "/p/{project}": { get: { parameters: [path("project")], ...json() } } };
+  const rules = { bind: ["project"], reads: { "GET /p/{project}": read } };
+  it.each([[{ account: "a" }], [{ account: "a", projectId: "web" }], [{ account: "a", project: "" }], [{ account: undefined, project: "web" }]])(
+    "has to give every name: %j", async binding => {
+      await expect(start(paths, rules, () => Response.json({}), { binding })).rejects.toThrow(/binding/);
+    });
+  it("limits nothing where it says undefined, and its tests need every value", async () => {
+    const { ask } = await start(paths, rules, () => Response.json({}), { binding: { account: "a", project: undefined } });
+    expect((await ask("GET /p/{project}", { path: { project: "other" } })).status).toBe(200);
+    const { policy, compiled } = build(paths, rules);
+    expect(() => createGateSecurityTests({ policy, routes: compiled.routes, testing: compiled.testing, binding: { account: "a" } })).toThrow("project");
+  });
+  it("is refused a route that does not hold it, and only then", async () => {
+    const wide = { bind: ["project"], reads: { "GET /all": read } };
+    const all = { "/all": { get: json() } };
+    const narrow = await start(all, wide, () => Response.json({}), { binding: { account: "a", project: "web" } });
+    expect(narrow.problems).toEqual([]);
+    expect(await narrow.why("GET /all")).toContain("reads beyond");
+    const account = await start(all, wide, () => Response.json({}), { binding: { account: "a", project: undefined } });
+    expect((await account.ask("GET /all")).status).toBe(200);
+  });
+  it("holds every source of a name, and gives hooks its values", async () => {
+    const moving = {
+      "/i/{i}": {
+        get: { parameters: [path("i")], ...json({ type: "object", properties: { project: text } }) },
+        put: { parameters: [path("i")], ...body({ project: text, title: text }), ...json() },
+      },
+    };
+    const { why, ask, problems } = await start(moving, {
+      bind: ["project"], reads: { "GET /i/{i}": { ...read, bind: { project: "response:project" } } },
+      writes: { "PUT /i/{i}": { ...write, subresources: [], bind: { project: [{ read: "GET /i/{i}", from: "response:project" }, "body:project?"] },
+        check: ({ body: { title } }: any, _: unknown, { project }: any) => title === project ? { refuse: "same" } : undefined } },
+    }, () => Response.json({ project: "web" }), { binding: { account: "a", project: "web" } });
+    expect(problems).toEqual([]);
+    expect(await why("PUT /i/{i}", { path: { i: "1" }, body: { project: "other" } })).toContain("covers one project");
+    expect(await why("PUT /i/{i}", { path: { i: "1" }, body: { title: "web" } })).toContain("same");
+    expect((await ask("PUT /i/{i}", { path: { i: "1" }, body: { title: "x" } })).status).toBe(202);
+  });
+});
+
+it.each([[["team", "item"]], [["item", "team"]]])("asks nothing about a request it can refuse by itself, bound in order %j", async bind => {
+  const { why, ask, sent } = await start({
+    "/i/{i}": { get: { parameters: [path("i")], ...json({ type: "object", properties: { team: text } }) }, put: { parameters: [path("i")], ...body({ title: text }), ...json() } },
+  }, {
+    bind, reads: { "GET /i/{i}": { ...read, bind: { item: "path:i", team: "response:team" } } },
+    writes: { "PUT /i/{i}": { ...write, subresources: [], bind: { item: "path:i", team: { read: "GET /i/{i}", from: "response:team" } } } },
+  }, () => Response.json({ team: "t" }), { binding: { account: "a", team: "t", item: "1" } });
+  expect(await why("PUT /i/{i}", { path: { i: "2" }, body: { title: "x" } })).toContain("covers one item");
+  expect(sent).toHaveLength(0);
+  expect((await ask("PUT /i/{i}", { path: { i: "1" }, body: { title: "x" } })).status).toBe(202);
+});
+
+describe("a change that names its item in the body", () => {
+  const paths = {
+    "/s/{s}": { get: { parameters: [path("s")], ...json({ type: "object", properties: { team: text } }) } },
+    "/i": { post: { requestBody: { required: true, content: { "application/json": { schema: { type: "object", required: ["service"], properties: { service: text } } } } }, ...json() } },
+  };
+  const rules = (over: object = {}, bound: object = { with: { s: "body:service" } }) => ({
+    bind: ["team"], reads: { "GET /s/{s}": { ...read, bind: { team: "response:team" } } },
+    writes: { "POST /i": { ...write, subresources: [], bind: { team: { read: "GET /s/{s}", from: "response:team", ...bound } }, ...over } },
+  });
+  const binding = { binding: { account: "a", team: "t" } };
+  const respond = ({ url }: Request): Response =>
+    url.endsWith("/s/mine") ? Response.json({ team: "t" }) : url.endsWith("/s/theirs") ? Response.json({ team: "u" }) : Response.json({}, { status: 404 });
+
+  it("asks whose it is, and answers alike for another's and for none", async () => {
+    const { why, ask, problems, queue } = await start(paths, rules(), respond, binding);
+    expect(problems).toEqual([]);
+    const theirs = await why("POST /i", { body: { service: "theirs" } });
+    expect(theirs).toContain("no such item");
+    expect(await why("POST /i", { body: { service: "none" } })).toBe(theirs);
+    expect(await why("POST /i", { body: { service: "../s/mine" } })).toBe(theirs);
+    expect(queue.submitted).toHaveLength(0);
+    expect((await ask("POST /i", { body: { service: "mine" } })).status).toBe(202);
+  });
+  it("hides in a hook whether an item is there, but not an outage", async () => {
+    const check = async (_: unknown, get: any) => { await get("/s/x"); };
+    for (const [status, says] of [[403, "no such item"], [404, "no such item"], [410, "no such item"], [429, "could not be checked"], [500, "could not be checked"]] as const) {
+      const { why } = await start(paths, rules({ check }), ({ url }) => url.endsWith("/s/x") ? Response.json({}, { status }) : respond({ url } as Request), binding);
+      expect(await why("POST /i", { body: { service: "mine" } })).toContain(says);
+    }
+  });
+  it("does not compile with a value that is not one of the request's", () => {
+    const said = (fill: object) => build(paths, rules({}, fill)).problems.join();
+    expect(said({})).toContain("without a s");
+    expect(said({ with: { s: "body:other" } })).toContain("body:other");
+    expect(said({ with: { s: "response:team" } })).toContain("has to be one path:, query: or body: value");
+    expect(said({ with: { s: "body:service", z: "body:service" } })).toContain("has no z");
+  });
+  const { policy, compiled } = build(paths, rules());
+  for (const { name, run } of createGateSecurityTests({ policy, routes: compiled.routes, testing: compiled.testing, ...binding })) it(name, run);
+});
+
+it("samples a body whose parts require what another part describes", async () => {
+  const ref = { allOf: [{ type: "object", properties: { id: text, type: text } }, { required: ["id", "type"] }] };
+  const { policy, compiled, problems } = build({ "/i": { post: { requestBody: { required: true, content: { "application/json": { schema: { type: "object", required: ["user"], properties: { user: ref } } } } }, ...json() } } },
+    { reads: {}, writes: { "POST /i": { ...write, subresources: [] } } });
+  expect(problems).toEqual([]);
+  const sent: unknown[] = [];
+  const cases = createGateSecurityTests({ policy: { ...policy, writes: { "POST /i": { ...write, subresources: [], check: ({ body }: any) => { sent.push(body); } } } } as AnyPolicy,
+    routes: compiled.routes, testing: compiled.testing, binding: { account: "a" } });
+  for (const { run } of cases) await run();
+  expect(sent).toContainEqual({ user: { id: "sample", type: "sample" } });
+});
+
+it("notes an overlay that compares IDs of two kinds", () => {
+  const item = { get: { parameters: [path("id")], ...json() } };
+  const notesFor = (shown: string): string => build({ "/pages/{id}": { ...item, put: { parameters: [path("id")], ...json() } },
+    "/pages/{id}/labels": item, "/spaces/{id}/pages": item }, { reads: { [`GET ${shown}`]: read },
+    writes: { "PUT /pages/{id}": { ...write, subresources: [], overlay: { [`GET ${shown}`]: (page: unknown) => page } } } }).compiled.notes.join();
+  expect(notesFor("/spaces/{id}/pages")).toContain("runs only where id is the same");
+  expect(notesFor("/pages/{id}/labels")).not.toContain("runs only where");
+});
+
+it("notes a field a body requires and nothing describes", () => {
+  const typed = { type: "object", required: ["type"], properties: { details: text } };
+  const described = { allOf: [{ required: ["id"] }, { properties: { id: text } }] };
+  const notesFor = (properties: object): string => build(
+    { "/i": { post: { ...body(properties), ...json() } } }, { reads: {}, writes: { "POST /i": { ...write, subresources: [] } } },
+  ).compiled.notes.join();
+  expect(notesFor({ body: typed, list: { type: "array", items: typed } })).toContain("requires body.type, list[].type, which");
+  expect(notesFor({ item: described, open: { ...typed, additionalProperties: true } })).not.toContain("requires");
+});
+
+describe("several kinds of binding on one policy", () => {
+  const item = (name: string) => json({ type: "object", required: ["id"], properties: { id: text, [name]: text } });
+  const { policy, compiled, problems } = build({
+    "/teams/{t}": { get: { parameters: [path("t")], ...item("name") } },
+    "/services/{s}": { get: { parameters: [path("s")], ...item("team") }, put: { parameters: [path("s")], ...body({ name: text }), ...json() } },
+    "/priorities": { get: json() },
+  }, {
+    bind: ["team", "service"],
+    reads: {
+      "GET /teams/{t}": { ...read, bind: { team: "path:t" } },
+      "GET /services/{s}": { ...read, bind: { service: "path:s", team: "response:team" } },
+      "GET /priorities": { ...read, unbound: { team: "public", service: "public" } },
+    },
+    writes: { "PUT /services/{s}": { ...write, bind: { service: "path:s" }, subresources: [],
+      overlay: { "GET /services/{s}": (service: any, { input }: any) => ({ ...service, ...input.body }) } } },
+  });
+  it("compiles, and lists what each kind is refused", () => {
+    expect(problems).toEqual([]);
+    expect(compiled.notes).toEqual(expect.arrayContaining([
+      "a binding limited to one service is refused GET /teams/{t}", "a binding limited to one team is refused PUT /services/{s}",
+    ]));
+  });
+  for (const { name, run } of createGateSecurityTests({
+    policy, routes: compiled.routes, testing: compiled.testing, binding: { account: "a", team: "t1", service: "s1" },
+  })) it(name, run);
+});
+
+it("holds an item to what it belongs to, which none of is not", async () => {
+  const schema = { type: "object", properties: { items: { type: "array", items: { type: "object", properties: { teams: { type: "array", items: { type: "object", properties: { id: text } } } } } } } };
+  let teams: object[][] = [];
+  const { why } = await start({ "/i": { get: json(schema) } },
+    { bind: ["team"], reads: { "GET /i": { ...read, bind: { team: "response:items[].teams[*].id" } } } },
+    () => Response.json({ items: teams.map(one => ({ teams: one })) }), { binding: { account: "a", team: "t1" } });
+  for (const [given, shown] of [[[], true], [[[{ id: "t1" }, { id: "t2" }]], true], [[[{ id: "t1" }], []], false], [[[{ id: "t2" }]], false]] as const) {
+    teams = given as never;
+    expect(await why("GET /i") === undefined, JSON.stringify(given)).toBe(shown);
+  }
+});
+
+it("refuses an item whose own list is empty, where every entry of it has to be the binding's", async () => {
+  const schema = { type: "array", items: { type: "object", properties: { teams: { type: "array", items: text } } } };
+  const { why } = await start({ "/i": { get: json(schema) } }, { bind: ["team"], reads: { "GET /i": { ...read, bind: { team: "response:[].teams[]" } } } },
+    () => Response.json([{ teams: ["t1"] }, { teams: [] }]), { binding: { account: "a", team: "t1" } });
+  expect(await why("GET /i")).toContain("no such item");
+});
+
+it.each<[string, Subresource, unknown, string[]]>([
+  ["unrelated lists go with each other", { service: "query:s[]", incident: "response:i[].id" }, { i: [{ id: "1" }, { id: "2" }] },
+    ["service/A/incident/1", "service/A/incident/2"]],
+  ["an empty nested list", { repo: "response:[].repo", label: "response:[].l[].id" }, [{ repo: "r1", l: [{ id: "x" }] }, { repo: "r2", l: [] }],
+    ["repo/r1/label/x", "repo/r2"]],
+  ["an absent optional value", { issue: "response:[].id", team: "response:[].team?" }, [{ id: "1", team: "t" }, { id: "2", team: null }],
+    ["issue/1/team/t", "issue/2"]],
+  ["the same list keeps its entries together", { a: "response:[].a", b: "response:[].b" }, [{ a: "1", b: "2" }, { a: "3", b: "4" }], ["a/1/b/2", "a/3/b/4"]],
+])("reports IDs: %s", (_, rule, response, ids) => {
+  expect(subresourceIds(rule, { input: { path: {}, query: { "s[]": ["A"] }, body: undefined, files: [] }, binding: {}, response })).toEqual(ids);
+});
+
+describe("a change", () => {
+  const paths = { "/x": { post: { ...body({ n: text }), ...json() } }, "/i/{i}": { get: { parameters: [path("i")], ...json() } } };
+  const reads = { "GET /i/{i}": read };
+  const refusing = { reads, writes: { "POST /x": { ...write, refusedBy: (answer: any) => answer.ok ? undefined : answer.error } } };
+  it.each([
+    ["nothing", () => new Response(null, { status: 204 })], ["a page", () => new Response("<p>")],
+    ["too much", () => new Response("x".repeat(11 * 1024 * 1024))], ["null", () => Response.json(null)],
+  ])("that answered with %s is unknown, and never sent again", async (_, respond) => {
+    const { gate, ask, sent } = await start(paths, refusing, respond);
+    await ask("POST /x", { body: { n: "1" } });
+    expect((await gate.applyActions(MAIN, [1])).failed).toMatchObject({ retryable: false, outcomeUnknown: true });
+    await gate.applyActions(MAIN, [1]);
+    expect(sent).toHaveLength(1);
+  });
+  it("is checked again before it is sent, without quoting what is live", async () => {
+    let service = "web";
+    const { gate, ask, sent } = await start(paths, {
+      reads, writes: { "POST /x": { ...write, subresources: [], check: async (_: unknown, get: any) => {
+        const live = await get("/i/1");
+        return live.service === "web" ? undefined : { refuse: `it is in ${live.service}` };
+      } } },
+    }, () => Response.json({ service }));
+    await ask("POST /x", { body: { n: "1" } });
+    service = "payroll";
+    const { failed } = await gate.applyActions(MAIN, [1]);
+    expect(failed).toMatchObject({ retryable: false });
+    expect(failed!.message).not.toContain("payroll");
+    expect(sent.every(({ method }) => method === "GET")).toBe(true);
+  });
+  it("takes its auto-approval from what state found", async () => {
+    const { ask, queue } = await start(paths, { reads, writes: { "POST /x": {
+      ...write, state: async (_: unknown, get: any) => (await get("/i/1")).bot, autoApprovable: (_: unknown, bot: unknown) => bot !== true,
+    } } }, () => Response.json({ bot: true }));
+    await ask("POST /x", { body: { n: "1" } });
+    expect(queue.submitted[0]!.description.autoApprovable).toBe(false);
+  });
+});
+
+it("tells no one what the sign-in failed with", async () => {
+  const paths = { "/x": { get: json(), post: { ...body({ n: text }), ...json() } } };
+  let failing = false;
+  const { gate, ask, why } = await start(paths, { reads: { "GET /x": read }, writes: { "POST /x": write } }, () => Response.json({}), {
+    connect: async () => {
+      if (failing) throw new Error("refresh_token=SECRET");
+      return { generation: "one", headers: {}, secrets: [] };
+    },
+  });
+  await ask("POST /x", { body: { n: "1" } });
+  failing = true;
+  expect(await why("GET /x")).toMatch(/^Not sent: the V sign-in could not be read/);
+  const { failed } = await gate.applyActions(MAIN, [1]);
+  expect(failed).toMatchObject({ retryable: true });
+  expect(failed!.message).not.toContain("SECRET");
+  const gone = await start(paths, { reads: { "GET /x": read } }, () => Response.json({}), { connect: async () => null });
+  expect(await gone.why("GET /x")).toContain("disconnected");
+});
+
+it("refuses a path that spells a route left out, where each has a word the other lacks", async () => {
+  const { why, sent } = await start({
+    "/o/{id}/router": { get: { parameters: [path("id")], ...json() } }, "/o/services/{s}": { get: { parameters: [path("s")], ...json() } },
+  }, { reads: { "GET /o/{id}/router": read } }, () => Response.json({}));
+  expect(await why("GET /o/{id}/router", { path: { id: "services" } })).toContain("not offered");
+  expect(sent).toEqual([]);
+});
+
+it("passes on what a provider or a check said only with whose data it is", async () => {
+  const paths = { "/i/{i}": { get: { parameters: [path("i")], ...json({ type: "object", properties: { id: text } }) } } };
+  const locked = () => Response.json({ message: "'Layoffs' is locked" }, { status: 409 });
+  const named = await start(paths, { reads: { "GET /i/{i}": { title: "T", subresources: [{ i: "path:i" }], providerErrors: true } } }, locked);
+  expect(await named.why("GET /i/{i}", { path: { i: "7" } })).toContain("Layoffs");
+  expect(named.queue.observations.at(-1)?.subresources).toEqual(["account/a", "i/7"]);
+  const unnamed = await start(paths, { reads: { "GET /i/{i}": { title: "T", subresources: [{ i: "response:id" }],
+    check: async (_: unknown, get: any) => ({ refuse: `held by ${(await get("/i/7")).id}` }) } } }, () => Response.json({ id: "Layoffs" }));
+  expect(await unnamed.why("GET /i/{i}", { path: { i: "7" } })).not.toContain("Layoffs");
+});
+
+it("removes a credential that JSON spells with escapes", async () => {
+  const { ask } = await start({ "/x": { get: json() } }, { reads: { "GET /x": read } },
+    () => new Response(String.raw`{"n":"tok\/en\u003d\u003d"}`));
+  expect((await ask("GET /x")).data).toEqual({ n: "[credential removed]" });
+});
+
+describe("a route that only redirects", () => {
+  const paths = { "/log": { get: { responses: { 302: { description: "" } } } } };
+  it("has to say where to", () => {
+    expect(build(paths, { reads: { "GET /log": { ...read, text: true } } }).problems.join()).toContain("redirectTo");
+  });
+  it("is followed to a listed host without the credentials, and nowhere else", async () => {
+    let location = "https://a.blob.test/1";
+    const { ask, why, sent, problems } = await start(paths, { reads: { "GET /log": { ...read, text: true, redirectTo: ["*.blob.test"] } } },
+      request => request.url.startsWith("https://v.test") ? new Response(null, { status: 302, headers: { location } }) : new Response("line"));
+    expect(problems).toEqual([]);
+    expect((await ask("GET /log")).data).toBe("line");
+    expect([...sent[1]!.headers.keys()]).toEqual(["accept"]);
+    for (location of ["https://blob.test/1", "https://a.blob.test.evil.test/1", "http://a.blob.test/1", "https://u:p@a.blob.test/1", "/log"]) {
+      const before = sent.length;
+      expect(await why("GET /log")).toContain("redirect");
+      expect(sent).toHaveLength(before + 1);
+    }
+  });
+});
+
+describe("a map whose names people choose", () => {
+  const entry = { type: "object", properties: { text, token: text } };
+  const schema = { type: "object", properties: { access_token: text, rows: { type: "array", items: { type: "object", properties: {
+    props: { type: "object", additionalProperties: entry } } } } } };
+  const paths = { "/rows": { get: json(schema) } };
+  const reads = (waive: object) => ({ redact: ["access_token"], reads: { "GET /rows": { ...read, waive } } });
+
+  it("is shown by a waiver of every name in it, and nothing under or beside it is", async () => {
+    const waive = { "rows[].props.*": "Named by people" };
+    expect(build(paths, reads(waive)).problems.join()).toContain("rows[].props.*.token");
+    const answer = { access_token: "a", rows: [{ secret: "b", props: { "Key.results": { text: "c", token: "d" }, "a.token": { text: "e" } } }] };
+    const { ask, problems } = await start(paths, { redact: ["access_token", "token"], reads: reads(waive).reads }, () => Response.json(answer));
+    expect(problems).toEqual([]);
+    expect((await ask("GET /rows")).data).toEqual({ access_token: "[hidden]", rows: [{ secret: "[hidden]", props: {
+      "Key.results": { text: "c", token: "[hidden]" }, "a.token": { text: "e" } } }] });
+  });
+
+  it("can have one field under every name waived", async () => {
+    const { ask, problems } = await start(paths, reads({ "rows[].props.*.token": "A page token" }),
+      () => Response.json({ rows: [{ props: { A: { token: "1" }, "Key B": { token: "2" } } }] }));
+    expect(problems).toEqual([]);
+    expect((await ask("GET /rows")).data).toEqual({ rows: [{ props: { A: { token: "1" }, "Key B": "[hidden]" } }] });
+  });
+
+  it("has to be one the API describes", () => {
+    expect(build(paths, reads({ "rows[].*": "No map" })).problems.join()).toContain('"rows[].*" is not a map');
+  });
+});
+
+describe("a check that finds no such item", () => {
+  const paths = { "/i/{i}": { get: { parameters: [path("i")], ...json() }, put: { parameters: [path("i")], ...body({ title: text }), ...json() } } };
+  const only = (missing: () => boolean) => ({
+    reads: { "GET /i/{i}": { ...read, check: () => missing() ? { missing: true } : undefined } },
+    writes: { "PUT /i/{i}": { ...write, check: () => missing() ? { missing: true } : undefined } },
+  });
+
+  it("is answered as the provider's own", async () => {
+    const { why, queue, sent } = await start(paths, only(() => true), () => Response.json({}));
+    const gone = await start(paths, { reads: { "GET /i/{i}": { ...read, check: async (_: unknown, get: any) => { await get("/i/1"); } } } },
+      () => new Response(null, { status: 404 }));
+    const answer = await gone.why("GET /i/{i}", { path: { i: "1" } });
+    expect(answer).toContain("no such item");
+    expect(await why("GET /i/{i}", { path: { i: "1" } })).toBe(answer);
+    expect(await why("PUT /i/{i}", { path: { i: "1" }, body: { title: "x" } })).toBe(answer);
+    expect([...sent, ...queue.submitted, ...queue.observations]).toEqual([]);
+  });
+
+  it("shows no preview of an item that moved out while the change waits", async () => {
+    let moved = false;
+    const { reads, writes } = only(() => moved);
+    const compare = async () => [{ label: "Title", before: "Layoffs", after: "x" }];
+    const rules = { reads, writes: { "PUT /i/{i}": { ...writes["PUT /i/{i}"], compare } } };
+    const { ask, gate, queue } = await start(paths, rules, () => Response.json({}));
+    using session = await gate.open(queue.stub());
+    await ask("PUT /i/{i}", { path: { i: "1" }, body: { title: "x" } });
+    const { anchor } = queue.submitted[0]!.description.location!;
+    expect(await session.previewChange(anchor)).toMatchObject({ state: "waiting" });
+    moved = true;
+    const preview = await session.previewChange(anchor);
+    expect(preview).toMatchObject({ state: "unavailable" });
+    expect(JSON.stringify(preview)).not.toContain("Layoffs");
+  });
+
+  it("stops an approved change for good", async () => {
+    let moved = false;
+    const { ask, gate, sent } = await start(paths, only(() => moved), () => Response.json({}));
+    await ask("PUT /i/{i}", { path: { i: "1" }, body: { title: "x" } });
+    moved = true;
+    const { failed } = await gate.applyActions(MAIN, [1]);
+    expect(failed).toMatchObject({ message: expect.stringContaining("its item is gone") });
+    expect(failed?.retryable).toBeFalsy();
+    expect(sent).toEqual([]);
+  });
+
+  it("can be told by a hook from an outage", async () => {
+    const rules = { reads: { "GET /i/{i}": { ...read, check: (_: unknown, get: any) =>
+      get("/i/a").catch((error: Error) => { if (error.name !== "NoSuchItem") throw error; }) } } };
+    const at = (status: number) => start(paths, rules, request => request.url.endsWith("/a") ? new Response(null, { status }) : Response.json({}));
+    expect(await (await at(404)).why("GET /i/{i}", { path: { i: "1" } })).toBeUndefined();
+    expect(await (await at(500)).why("GET /i/{i}", { path: { i: "1" } })).toContain("could not be checked");
+  });
+});
+
+describe("the suite, for a function in subresources", () => {
+  const paths = { "/i": { get: json({ type: "object", properties: { owner: text, team: text } }) } };
+  const id = (kind: string, value?: string) => value ? [`${kind}/${value}`] : [];
+  const { policy, compiled } = build(paths, { reads: { "GET /i": { title: "T", subresources: [
+    (_: unknown, one: any) => id("owner", one.owner), (_: unknown, one: any) => id("team", one.team)] } } });
+  const run = (reports?: object) => createGateSecurityTests({ policy, routes: compiled.routes, testing: compiled.testing,
+    binding: { account: "a" }, reports: reports as never }).find(({ name }) => name.includes("its functions find"))!.run();
+  const both = { answer: { owner: "1", team: "2" }, ids: ["owner/1", "team/2"] };
+
+  it("fails without answers, for an ID missed or made up, and for a function none of them reach", async () => {
+    await expect(run()).rejects.toThrow("Add reports");
+    await expect(run({ "GET /i": [{ ...both, ids: ["owner/1"] }] })).rejects.toThrow('"team/2" was reported');
+    await expect(run({ "GET /i": [{ ...both, ids: [...both.ids, "team/3"] }] })).rejects.toThrow('"team/3" was shown and not');
+    await expect(run({ "GET /i": [{ answer: { owner: "1" }, ids: ["owner/1"] }] })).rejects.toThrow("Function 2");
+    expect(() => run({ "GET /other": [both] })).toThrow("has no function");
+    await run({ "GET /i": [both, { answer: { owner: "1" }, ids: ["owner/1"] }] });
+  });
+});
