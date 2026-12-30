@@ -23,10 +23,13 @@ export function refusalOf(checked: Refusal): string | undefined {
 /** Reads for the gate's own checks. `used` says whether one ran, since a refusal may then show its result. */
 export function reader(connection: Connection, policy: AnyPolicy, fetch: Fetch): Read & { used: boolean } {
   const base = baseOf(connection, policy.baseUrl);
+  const root = new URL(base);
   const read = async (path: string): Promise<unknown> => {
     const url = new URL(base + path);
     // A hook builds the path from a request's values. One left unencoded would move it elsewhere.
-    if (`${url.origin}${url.pathname}${url.search}` !== base + path) throw new Error("A check needs an encoded path.");
+    if (!path.startsWith("/") || url.origin !== root.origin ||
+        !url.pathname.startsWith(root.pathname.replace(/\/$/, "") + "/") ||
+        `${url.origin}${url.pathname}${url.search}` !== base + path) throw new Error("A check needs an encoded path.");
     read.used = true;
     const { status, headers, text } = await send({ method: "GET", url: url.href }, connection, fetch);
     // "You may not see it" gets the answer of "it is not yours", in a hook as in a binding. An outage stays an outage.
@@ -60,8 +63,10 @@ export async function checkBounds(
       if (unbound && Object.hasOwn(unbound, name) && unbound[name]) continue;
       throw new NotSent(`this route reads beyond this connection's ${name}`);
     }
+    let established = false;
     for (const source of sources) {
       if (isObject(source)) {
+        established = true;
         if (response !== undefined) continue;
         const named = Object.fromEntries(Object.entries(source.with ?? {}).map(([param, from]) => {
           const [id] = attempt(() => readSource(from, values)) ?? [];
@@ -73,16 +78,19 @@ export async function checkBounds(
           expectAll(source.from, { ...values, response: asked }, fixed);
         });
       } else if (source.startsWith("response:")) {
+        established = true;
         if (response !== undefined) expectAll(source as `response:${string}`, values, fixed);
       } else if (response === undefined) {
         const held = attempt(() => readSource(source, values)) ?? [];
         // A value may be left out only where another source still says which item this is.
+        if (held.length > 0) established = true;
         const left = held.length === 0 && source.endsWith("?") && sources.length > 1;
         if (!left && (held.length === 0 || held.some(value => value !== fixed))) {
           throw new NotSent(`this connection covers one ${name}: set ${source.replace(":", " ").replace(/\?$/, "")} to "${fixed}"`);
         }
       }
     }
+    if (response === undefined && !established) throw new NotSent(`this request must identify the bound ${name}`);
   }
   for (const ask of asks) await ask();
 }

@@ -156,7 +156,7 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
         connection = await options.connect();
       } catch (error) {
         if (error instanceof NotSent) throw error;
-        options.onError?.(error);
+        options.onError?.(new Error("Provider connection failed."));
         // A failed refresh can quote its own request, with the refresh token in it.
         throw new NotSent(`the ${options.policy.provider} sign-in could not be read. Try again`);
       }
@@ -218,11 +218,10 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
       return refusal(why);
     }
 
-    async function answerRead(parsed: Parsed, rule: ReadRule<unknown, unknown>, authorize: Report): Promise<Response> {
+    async function answerRead(connection: Connection, parsed: Parsed, rule: ReadRule<unknown, unknown>, authorize: Report): Promise<Response> {
       // Listed before the provider is asked: a change approved while this read runs then shows for a
       // moment as both, never as neither, which would have the caller ask for it again.
       const waiting = session.pending().filter(({ action }) => action.kind.includes(" "));
-      const connection = await connect();
       const read = reader(connection, policy, sending);
       const values: Values = { input: parsed.input, binding };
       await checkBounds(rule, parsed.compiled, policy, values, read);
@@ -305,9 +304,8 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
         : Response.json(shown, { status, headers: passed });
     }
 
-    async function queueWrite(parsed: Parsed, authorize: Report): Promise<Response> {
+    async function queueWrite(connection: Connection, parsed: Parsed, authorize: Report): Promise<Response> {
       const rule = writes.ruleOf(parsed.compiled.route);
-      const connection = await connect();
       const read = reader(connection, policy, sending);
       const values = { input: parsed.input, binding };
       const ids = (rule.subresources ?? []).flatMap(one => subresourceIds(one, values));
@@ -320,18 +318,18 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
       return Response.json(queued, { status: 202 });
     }
 
-    async function answer(request: Request, report: Report): Promise<Response> {
+    async function answer(request: Request, report: Report, snapshot?: Connection): Promise<Response> {
       try {
         live();
-        const connection = await connect();
+        const connection = snapshot ?? await connect();
         const asked = await parsed(request, connection);
         if ("refuse" in asked) return refusal(asked.refuse, asked.status);
         const rule = own(policy.reads, asked.compiled.route);
-        return await (rule ? answerRead(asked, rule, report) : queueWrite(asked, report));
+        return await (rule ? answerRead(connection, asked, rule, report) : queueWrite(connection, asked, report));
       } catch (error) {
         if (error instanceof OutOfBounds) return refusal(error.message, 404);
         if (error instanceof NotSent) return refusal(error.message);
-        deps.onError?.(error);
+        deps.onError?.(new Error("Gate request failed."));
         if (error instanceof MissingValue) return refusal("whose data the answer is could not be told, so it was withheld");
         // The cause can quote what a check read, or a request with its credentials.
         return Response.json({ error: "Not done: the request could not be checked, sent or shown here. Try again." }, { status: 502 });
@@ -339,8 +337,8 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
     }
 
     const requestWith = async (call: GateCall, report: Report): Promise<GateReply> => {
-      const { baseUrl } = await connect().catch((error: Error) => { throw new Error(`Not sent: ${error.message}.`); });
-      const response = await answer(toRequest(call, routes, (baseUrl ?? policy.baseUrl).replace(/\/$/, "")), report);
+      const snapshot = await connect().catch((error: Error) => { throw new Error(`Not sent: ${error.message}.`); });
+      const response = await answer(toRequest(call, routes, baseOf(snapshot, policy.baseUrl)), report, snapshot);
       const text = await response.text();
       const data = response.headers.get("content-type")?.startsWith("text/plain") ? text : parse(text);
       if (!response.ok) throw new Refused((data as { error: string }).error, response.status);
@@ -380,7 +378,7 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
       pending: () => writes.customOf(session.pending()) as unknown as JournalEntry<TaggedAction<M>>[],
       observe: description => authorize({ ...description, subresources: [...everyRead, ...description.subresources ?? []] }),
       async previewChange(anchor) {
-        const found = await writes.find(anchor);
+        const found = await writes.find(anchor, session.undecided());
         if (!found) return { state: "settled" };
         const { write, generation } = found;
         const { compare, state, subresources = [], bind, unbound } = writes.ruleOf(write.route);

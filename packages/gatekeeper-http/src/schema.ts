@@ -195,9 +195,11 @@ function mismatch(schema: JsonSchema, value: unknown, at: string, definitions: D
   }
   const all = first(s.allOf ?? [], part => mismatch(part, value, at, definitions));
   if (all) return all;
-  for (const choices of [s.anyOf, s.oneOf]) {
-    const problems = choices?.map(part => mismatch(part, value, at, definitions));
-    if (problems?.length && !problems.includes(undefined)) return problems[0];
+  if (s.anyOf && !s.anyOf.some(part => mismatch(part, value, at, definitions) === undefined)) {
+    return `${at} must match at least one alternative`;
+  }
+  if (s.oneOf && s.oneOf.filter(part => mismatch(part, value, at, definitions) === undefined).length !== 1) {
+    return `${at} must match exactly one alternative`;
   }
   return undefined;
 }

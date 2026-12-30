@@ -47,13 +47,17 @@ export async function send(out: Outgoing, connection: Connection, fetch: Fetch):
   }));
   // The answer stands whether or not the account could be told: a change that got a 401 was refused.
   if (response.status === 401) await connection.rejected?.().catch(() => {});
+  const safeHeaders = new Headers(response.headers);
+  for (const [name, value] of response.headers) {
+    if (scrub(value, connection.secrets) !== value) safeHeaders.delete(name);
+  }
   try {
     const bytes = await readBytesCapped(response, MAX_RESPONSE_BYTES);
     const text = clean(new TextDecoder().decode(bytes), connection.secrets);
-    return { status: response.status, headers: response.headers, text };
+    return { status: response.status, headers: safeHeaders, text };
   } catch (error) {
     if (!(error instanceof ResponseTooLargeError)) throw error;
-    return { status: response.status, headers: response.headers, text: undefined };
+    return { status: response.status, headers: safeHeaders, text: undefined };
   }
 }
 

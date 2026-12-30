@@ -7,7 +7,7 @@ import { ActionFileStore, type ActionFileReference, type ActionFileStorage } fro
 import {
   ActionApplyError, type ActionContext, type ActionDefinition, ActionJournal,
   ActionOutcomeUnknownError, type ActionPresentation, type ActionSession, type ActionSessionQueue,
-  defineActions, type TaggedAction, visibleIn,
+  defineActions, type JournalEntry, type TaggedAction, visibleIn,
 } from "@gadgets/gatekeeper-kit/actions";
 import { SerialTaskQueue } from "@gadgets/gatekeeper-kit/serial-queue";
 import { Retry, SendFailed, type GateAction, type GateHost, type RevertOutcome } from "./custom";
@@ -57,8 +57,8 @@ export type GateDeps = {
   connect: () => Promise<Connection>;
   fetch: Fetch;
   vendorId: string;
-  /** Told why a request, a check or the sign-in failed where the caller gets fixed text. For a log or a test. */
-  onError?: (error: unknown) => void;
+  /** Receives a fixed diagnostic identifying the failed step, never a raw cause, credentials or provider data. */
+  onError?: (error: Error) => void;
   limits: Limits;
 };
 
@@ -99,7 +99,12 @@ export function createWrites(
     const kept = needed();
     for (const { file } of files ?? []) if (!kept.has(file.handle)) store.delete(file);
   };
-  const drop = (write: SavedWrite): void => { for (const { file } of write.files ?? []) store.delete(file); };
+  const drop = (write: SavedWrite): void => {
+    for (const { file } of write.files ?? []) {
+      // Orphan pruning retries cleanup. A storage failure must never replay a provider effect.
+      try { store.delete(file); } catch { /* best effort */ }
+    }
+  };
 
   const ruleOf = (route: string): WriteRule<unknown, unknown> => {
     const rule = Object.hasOwn(policy.writes ?? {}, route) ? policy.writes![route] : undefined;
@@ -148,7 +153,7 @@ export function createWrites(
         : { body: JSON.stringify(sentBody(write)), contentType: "application/json" };
     }
     const form = new FormData();
-    for (const [name, value] of Object.entries(sentBody(write) as Record<string, unknown>)) {
+    for (const [name, value] of Object.entries((sentBody(write) ?? {}) as Record<string, unknown>)) {
       form.append(name, typeof value === "string" ? value : JSON.stringify(value));
     }
     for (const [index, { field, name, type }] of write.input.files.entries()) {
@@ -181,7 +186,7 @@ export function createWrites(
       }
     } catch (error) {
       if (error instanceof SendFailed) throw error;
-      deps.onError?.(error);
+      deps.onError?.(new Error("Approved request check failed."));
       if (error instanceof OutOfBounds) return stop("its item is gone, or is no longer in this connection");
       // Nothing was sent. The cause can quote what is live, so it is not repeated here.
       throw new SendFailed("not-sent", `${name} was not sent: what is live could not be checked. Try again.`);
@@ -211,7 +216,7 @@ export function createWrites(
       if (lostBefore) throw unknown("did not answer the first time, and refused the second");
       throw new SendFailed("refused", `${name} was refused by ${policy.provider}, so nothing changed.`, status);
     }
-    if (answer && isLimited(answer)) {
+    if (!lostBefore && answer && isLimited(answer)) {
       throw new SendFailed("not-sent", `${name} was not done: ${policy.provider} is limiting requests. Try again later.`, status);
     }
     // After a lost first try, a refusal of the second can mean that the first one worked.
@@ -458,8 +463,8 @@ export function createWrites(
     autoApprovableKinds: () => actions.autoApprovableKinds(),
     ruleOf, valuesOf, titleOf,
     /** The waiting change an approval card's anchor names. */
-    async find(anchor: string): Promise<{ write: SavedWrite; generation?: string } | undefined> {
-      for (const { id, action } of journal.listUndecidedAcrossBranches().filter(isRoute)) {
+    async find(anchor: string, entries: readonly JournalEntry<TaggedAction<Writes>>[]): Promise<{ write: SavedWrite; generation?: string } | undefined> {
+      for (const { id, action } of entries.filter(isRoute)) {
         if (await anchorOf(action.payload) !== anchor) continue;
         return { write: action.payload, generation: journal.get(id)?.fence?.generation };
       }
