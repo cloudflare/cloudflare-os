@@ -11,11 +11,11 @@ not depend on it. What another gatekeeper could use without a policy belongs in 
 
 | Module | Provides | Used when |
 | --- | --- | --- |
-| `.` | `createHttpGate`: checks each HTTP request against a policy and an OpenAPI description, holds the only credential, queues changes, redacts and reports. `GateActions` adds changes no single route can express to the same queue. | A new gatekeeper wraps a REST API that has an OpenAPI description. |
+| `.` | `createHttpGate`: checks each HTTP request against a policy and an OpenAPI description, holds the only credential, queues changes, redacts and reports. `GateActions` adds changes no single route can express to the same queue. See [HTTP-GATE.md](HTTP-GATE.md). | A new gatekeeper wraps a REST API that has an OpenAPI description. |
 | `./policy` | `definePolicy`, `addTo` and the rule types. | You write the policy the gate and the generator read. |
 | `./caller` | Runtime of the generated session classes. | Only generated code imports it. |
 | `./preview-ui` | `PREVIEW_UI`, the approval card's before-and-after frame. | A policy has a `compare`. |
-| `./testing` | `TestingRoutes`, `FakeQueue` and `memoryStorage`. | Tests drive an HTTP gate outside a Worker. |
+| `./testing` | `createGateSecurityTests`, `FakeQueue` and `memoryStorage`. | Every gatekeeper on the gate runs the generated security cases. |
 
 ## Gate generation
 
