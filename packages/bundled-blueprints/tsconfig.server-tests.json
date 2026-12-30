@@ -15,8 +15,9 @@
 // bindings. At run time the tests get `cloudflare:workers` as a stub of its base classes (see
 // vitest.config.ts); the types here are the real ones.
 //
-// `files: []` alongside `include`: a blueprint set with no server tests is a valid state, and
-// without it tsc reports "no inputs found" as an error.
+// `types/cloudflare-workers.d.ts` in `files` adds what the package's `cloudflare:workers` types
+// lack, as in the server program. It also keeps a blueprint set with no server tests, a valid
+// state, from failing as "no inputs found".
 {
   "extends": "../../tsconfig.json",
   "compilerOptions": {
@@ -33,7 +34,7 @@
     "types": ["node", "@cloudflare/workers-types/experimental"],
     "noEmit": true
   },
-  "files": [],
+  "files": ["types/cloudflare-workers.d.ts"],
   "include": [
     "blueprints/*/__tests__/**/server.test.ts",
     "blueprints/*/__tests__/**/*.server.test.ts",

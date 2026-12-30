@@ -21,8 +21,9 @@
 // imports is checked here, while a DOM-touching editor module the server never reaches is checked
 // only by the client program.
 //
-// `files: []` alongside `include`: a blueprint set with no TypeScript is a valid state (every
-// blueprint may be plain JavaScript), and without it tsc reports "no inputs found" as an error.
+// `types/cloudflare-workers.d.ts` in `files` adds what the package's `cloudflare:workers` types
+// lack. It also keeps a blueprint set with no TypeScript, a valid state (every blueprint may be
+// plain JavaScript), from failing as "no inputs found".
 {
   "extends": "../../tsconfig.json",
   "compilerOptions": {
@@ -39,6 +40,6 @@
     "types": ["@cloudflare/workers-types/experimental"],
     "noEmit": true
   },
-  "files": [],
+  "files": ["types/cloudflare-workers.d.ts"],
   "include": ["blueprints/*/files/server.ts", "libraries/*/server.ts"]
 }

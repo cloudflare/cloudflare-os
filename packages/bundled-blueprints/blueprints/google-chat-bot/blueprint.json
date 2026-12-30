@@ -1,0 +1,30 @@
+{
+  "$comment": "No output: a chat bot is a template whose code people are expected to change, not one of the deployment's document formats.",
+  "blueprintId": "template.google-chat-bot",
+  "title": "Google Chat Bot",
+  "description": "A Google Chat bot that answers @mentions, or listens to the whole conversation and joins in when it can help. Give it a persona, try it in a live simulator, and see every message it answered or ignored.",
+  "author": {
+    "type": "user",
+    "name": "Cloudflare",
+    "id": "agent@cloudflare.com"
+  },
+  "revision": 1,
+  "created": "2026-12-30T00:00:00.000Z",
+  "version": 1,
+  "lastUpdated": "2026-12-30T00:00:00.000Z",
+  "bindings": {
+    "GOOGLE_CHAT_BOT": {
+      "type": "gatekeeper",
+      "gatekeeperName": "google",
+      "resourceTypeId": "chat-app-space",
+      "typeUrlPattern": "https://chat.google.com/app/:kind(room|dm)/:spaceId/:name",
+      "title": "Google Chat Bot",
+      "description": "Google Chat space or direct message where this bot listens and replies as the Cloudflare OS app."
+    },
+    "LLM": {
+      "type": "aiModel",
+      "title": "AI Model",
+      "description": "Language model used to generate bot replies and optional relevance checks in Always listening mode."
+    }
+  }
+}
