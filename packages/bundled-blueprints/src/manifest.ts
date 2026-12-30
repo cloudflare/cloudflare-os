@@ -13,7 +13,8 @@ export type BundledBlueprintManifest = {
   blueprintId: string;
   title: string;
   description: string;
-  output: {id: string; noun: string; plural: string; icon: string};
+  /** What a gadget made from it is called; absent for a template that is not an output format. */
+  output?: {id: string; noun: string; plural: string; icon: string};
   author: {type: "user"; name: string; id: string};
   revision: number;
   created: string;
@@ -107,14 +108,22 @@ function parsePresentation(
   if (typeof revision !== "number" || !Number.isInteger(revision) || revision < 1) {
     bad("revision must be a positive integer");
   }
-  if (typeof output !== "object" || output === null) bad("output is required");
-  let { id, noun, plural, icon, ...outputRest } = output as Record<string, unknown>;
-  if (Object.keys(outputRest).length > 0) {
-    bad(`unknown output keys: ${Object.keys(outputRest).join(", ")}`);
-  }
-  if (!OUTPUT_ICONS.includes(icon as string)) {
-    bad(`output.icon must be one of: ${OUTPUT_ICONS.join(", ")}`);
-  }
+  let parseOutput = (): NonNullable<BundledBlueprintManifest["output"]> => {
+    if (typeof output !== "object" || output === null) bad("output must be an object");
+    let { id, noun, plural, icon, ...outputRest } = output as Record<string, unknown>;
+    if (Object.keys(outputRest).length > 0) {
+      bad(`unknown output keys: ${Object.keys(outputRest).join(", ")}`);
+    }
+    if (!OUTPUT_ICONS.includes(icon as string)) {
+      bad(`output.icon must be one of: ${OUTPUT_ICONS.join(", ")}`);
+    }
+    return {
+      id: string(id, "output.id"),
+      noun: string(noun, "output.noun"),
+      plural: string(plural, "output.plural"),
+      icon: icon as string,
+    };
+  };
   if (typeof author !== "object" || author === null) bad("author is required");
   let {
     type: authorType, name: authorName, id: authorId, ...authorRest
@@ -128,12 +137,7 @@ function parsePresentation(
     blueprintId: blueprintId as string,
     title: string(title, "title"),
     description: string(description, "description"),
-    output: {
-      id: string(id, "output.id"),
-      noun: string(noun, "output.noun"),
-      plural: string(plural, "output.plural"),
-      icon: icon as string,
-    },
+    ...(output === undefined ? {} : {output: parseOutput()}),
     author: {
       type: "user",
       name: string(authorName, "author.name"),

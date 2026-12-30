@@ -191,7 +191,8 @@ export type BundledBlueprint = {
   blueprintId: string;
   title: string;
   description: string;
-  output: BlueprintOutput;
+  // Absent for a template that is not one of the deployment's output formats.
+  output?: BlueprintOutput;
   author: AiChatAuthorInfo;
 
   // Bumped when the blueprint changes, to trigger a reinstall on deployments already holding an

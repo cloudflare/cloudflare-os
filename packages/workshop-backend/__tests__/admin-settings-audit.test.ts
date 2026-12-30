@@ -14,6 +14,9 @@ import { BUNDLED_BLUEPRINTS } from "../src/generated/bundled-blueprints.js";
 import {
   DEFAULT_ADMIN_CONFIG, type AdminConfig, type AdminSettingsStorage,
 } from "../src/storage-schema/admin-settings-storage.js";
+import {
+  FEATURED_BLUEPRINTS_KEY, parseFeaturedBlueprints,
+} from "../src/storage-schema/blueprints-kv.js";
 import type { UserDirectoryDurableObject } from "../src/user-directory.js";
 
 declare module "cloudflare:workers" {
@@ -399,10 +402,41 @@ describe("AdminSettings records each admin's change before making it", () => {
 });
 
 describe("AdminSettings promotes bundled formats", () => {
-  it.skipIf(BUNDLED_BLUEPRINTS.length === 0)(
+  const bundledFormats = BUNDLED_BLUEPRINTS.filter(entry => entry.output);
+  const bundledTemplates = BUNDLED_BLUEPRINTS.filter(entry => !entry.output);
+
+  it.skipIf(bundledTemplates.length === 0)(
+      "features a bundled template with no output, but does not offer it as a format", async () => {
+    const { inDo, config, kv } = adminSettings();
+    expect(await inDo(admin => admin.ensureBundledBlueprintsInstalled())).toBe(true);
+
+    const featured = parseFeaturedBlueprints(kv.blueprints.get(FEATURED_BLUEPRINTS_KEY)!);
+    expect(featured.map(({ id }) => id)).toEqual(
+        expect.arrayContaining(BUNDLED_BLUEPRINTS.map(entry => entry.blueprintId)));
+    const offered = (await config()).formats.map(format => format.blueprintId);
+    expect(offered).toStrictEqual(bundledFormats.map(entry => entry.blueprintId));
+  });
+
+  it.skipIf(bundledTemplates.length === 0)(
+      "lets an admin promote a bundled template and remove it again, for good", async () => {
+    const { inDo, config } = adminSettings();
+    const { blueprintId } = bundledTemplates[0]!;
+    await inDo(async admin => {
+      await admin.ensureBundledBlueprintsInstalled();
+      await admin.promoteFormat(blueprintId, ACTOR);
+      const { formats } = await admin.getSettings(ACTOR.admin);
+      expect(formats.find(format => format.blueprintId === blueprintId)).toMatchObject({ bundled: false });
+      await admin.removeFormat(blueprintId, ACTOR);
+      await admin.ensureBundledBlueprintsInstalled();
+    });
+    expect((await config()).formats.map(format => format.blueprintId))
+        .toStrictEqual(bundledFormats.map(entry => entry.blueprintId));
+  });
+
+  it.skipIf(bundledFormats.length === 0)(
       "keeps an admin's format change that lands while promotion waits for it", async () => {
     const { inDo, storageOf, seed, config, records, audit } = adminSettings();
-    const [pending, ...promoted] = BUNDLED_BLUEPRINTS;
+    const [pending, ...promoted] = bundledFormats;
     await seed({ formats: [{ blueprintId: "bp-a", enabled: true }] });
     // Installed already, with one bundled blueprint still to promote.
     await inDo(admin => {

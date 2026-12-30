@@ -1,5 +1,5 @@
-// Installing the deployment's bundled blueprints, which it then offers as its standard output
-// formats.
+// Installing the deployment's bundled blueprints. Those that declare an `output` it then offers as
+// its standard output formats; the rest are templates, listed with the featured blueprints.
 //
 // The reviewable source and its presentation come from a directory chosen at build time (see
 // scripts/build-bundled-blueprints.ts), so a deployment ships its own formats by pointing
@@ -60,7 +60,7 @@ async function installOne(env: InstallEnv, entry: BundledBlueprint)
     version: entry.version,
     lastUpdated: new Date(entry.lastUpdated),
     commitId,
-    output: entry.output,
+    ...(entry.output ? {output: entry.output} : {}),
     bindings: entry.bindings,
   };
 

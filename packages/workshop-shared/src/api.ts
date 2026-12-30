@@ -1498,7 +1498,8 @@ export interface AuthenticatedApi extends RpcTarget {
    * Empty when the deployment promotes none.
    *
    * These are ordinary blueprints an admin has promoted. Each blueprint bundled with the
-   * deployment is promoted once, when it is first installed, and an admin may turn it off.
+   * deployment that declares an `output` is promoted once, when it is first installed, and an
+   * admin may turn it off.
    */
   listOutputFormats(): Promise<OutputFormatOffer[]>;
 
@@ -2218,9 +2219,11 @@ export type AdminFormat = {
   missing: boolean;
 
   /**
-   * The blueprint ships with the deployment (see packages/bundled-blueprints and the
-   * BUNDLED_BLUEPRINTS the backend's build generates from it), so an upgrade can replace its contents. Curation stays the admin's: an upgrade never re-promotes something they
-   * removed, nor resets their overrides.
+   * The blueprint ships with the deployment as one of its formats (see packages/bundled-blueprints
+   * and the BUNDLED_BLUEPRINTS the backend's build generates from it), so an upgrade can replace its
+   * contents. Curation stays the admin's: an upgrade never re-promotes something they removed, nor
+   * resets their overrides. False for a bundled template, which declares no `output` and is a
+   * format only if an admin promoted it.
    */
   bundled: boolean;
 };

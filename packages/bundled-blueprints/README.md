@@ -3,9 +3,11 @@
 This package holds the blueprints that ship with this repo, the gadget libraries they import, and
 the build that turns a blueprint directory into the files the Workshop backend installs. A fresh
 deployment installs the blueprints into BLUEPRINTS KV and BLUEPRINT_CONTENT R2 on its first `/api`
-request, after which they are ordinary blueprints, and promotes them as its standard output formats.
-"Bundled" is what this package holds; "format" is a curation state an admin controls at runtime --
-a bundled blueprint can be taken out of the formats menu, and an unbundled one promoted into it.
+request, after which they are ordinary, featured blueprints, and promotes those that declare an
+`output` as its standard output formats. A blueprint with no `output` is a template to start a
+gadget from, such as the Google Chat bot. "Bundled" is what this package holds; "format" is a
+curation state an admin controls at runtime -- a bundled blueprint can be taken out of the formats
+menu, and an unbundled one promoted into it.
 
 Nothing here is deployed on its own. The Workshop backend's `scripts/build-bundled-blueprints.ts`
 imports `src/` to generate the gitignored `src/generated/bundled-blueprints.ts` it compiles the
@@ -27,6 +29,7 @@ src/                   the build: source and archive reader (files.ts), manifest
                        (manifest.ts), module generator (generate.ts); index.ts is what the backend imports
 __tests__/             the build's own tests, and stubs/ of the runtime modules for the gadget tests
 types/capnweb.d.ts     the slice of `capnweb` a client may import, for the client and tests programs
+types/cloudflare-workers.d.ts  what a server may import that the Workers types do not declare yet
 ```
 
 `files/` is the gadget's code. `blueprint.json` contains its install ID, presentation, provenance,
@@ -206,8 +209,9 @@ pnpm import:bundled-blueprint ~/Downloads/Brief.gadget --new acme-brief
 ```
 
 This extracts the files and writes a valid scaffolded `blueprint.json`. Before deploying, replace
-the scaffold description and review `output`. Prefer a generic `output.id` such as `document`; the
-Outputs page uses it to group related formats.
+the scaffold description and review `output`, or remove it from a template that is not an output
+format. Prefer a generic `output.id` such as `document`; the Outputs page uses it to group related
+formats.
 
 ## Shipping your own formats
 

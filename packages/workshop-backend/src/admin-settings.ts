@@ -29,6 +29,11 @@ import { type DeployServiceInstall, NO_ANSWER, type VersionAnswer, deployService
 
 const logger = createWorkshopLogger("workshop.admin.settings");
 
+// The bundled blueprints that ship as output formats. The rest are templates, which declare no
+// `output`: one is a format only if an admin promoted it, and can then be removed again.
+const BUNDLED_FORMATS = BUNDLED_BLUEPRINTS.filter(entry => entry.output);
+const BUNDLED_FORMAT_IDS = new Set(BUNDLED_FORMATS.map(entry => entry.blueprintId));
+
 // How long a gatekeeper has to report its version tag (Workers RPC has no timeout of its own), and
 // how long a gatekeeper's answer is served before it is asked again.
 const VERSION_TAG_TIMEOUT_MS = 2_000;
@@ -205,7 +210,8 @@ export class AdminSettings extends DurableObject<Cloudflare.Env> {
   // Offer each bundled blueprint as a standard format, once ever. A separate one-shot decision per
   // blueprint: re-deriving the list from the manifest would undo an admin's removal on every
   // startup, and reinstalling an updated archive must refresh the blueprint without resetting how
-  // the deployment has chosen to offer it.
+  // the deployment has chosen to offer it. One that declares no `output` is a template to start
+  // from rather than a format, so it is only featured.
   //
   // The converse isn't handled: a blueprint dropped from the bundle, or given a new blueprintId,
   // leaves its record and its promotion behind for an admin to remove by hand. Withdrawing them
@@ -213,7 +219,7 @@ export class AdminSettings extends DurableObject<Cloudflare.Env> {
   // bundled set ever changes.
   async #promoteBundledFormats(): Promise<void> {
     let promoted = new Set(this.storage.promotedFormatBlueprints.get());
-    let pending = BUNDLED_BLUEPRINTS.filter(entry => !promoted.has(entry.blueprintId));
+    let pending = BUNDLED_FORMATS.filter(entry => !promoted.has(entry.blueprintId));
     if (pending.length === 0) return;
 
     // Always write, even when every pending format is already in DO storage. That is the retry
@@ -888,8 +894,6 @@ export class AdminSettings extends DurableObject<Cloudflare.Env> {
   // Admin view of the promoted formats: the deployment's curation joined with each blueprint, so
   // the panel can show what is being curated and flag entries whose blueprint has been deleted.
   async #listFormatConfig(config: AdminConfig): Promise<AdminFormat[]> {
-    let bundled = new Set(BUNDLED_BLUEPRINTS.map(entry => entry.blueprintId));
-
     // Every entry, not just the offered ones: the panel exists to show what is disabled and what
     // points at a deleted blueprint.
     return (await listPromotedFormats(this.env, config.formats)).map(
@@ -903,7 +907,7 @@ export class AdminSettings extends DurableObject<Cloudflare.Env> {
           enabled: entry.enabled,
           agentHint: entry.agentHint ?? "",
           missing: !metadata,
-          bundled: bundled.has(entry.blueprintId),
+          bundled: BUNDLED_FORMAT_IDS.has(entry.blueprintId),
         }));
   }
 
@@ -944,7 +948,7 @@ export class AdminSettings extends DurableObject<Cloudflare.Env> {
     // Enforced here, not just in the panel: this is an RPC an admin session can call directly.
     // Withdrawing a bundled entry is `enabled: false`, which keeps its overrides, hint and
     // position.
-    if (BUNDLED_BLUEPRINTS.some(entry => entry.blueprintId === blueprintId)) {
+    if (BUNDLED_FORMAT_IDS.has(blueprintId)) {
       throw new Error(
           "This format ships with the deployment, so it can't be removed. Turn it off instead.");
     }
