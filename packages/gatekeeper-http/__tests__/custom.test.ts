@@ -436,6 +436,7 @@ describe("what a policy fixes or withholds", () => {
       await cases.find(({ name }) => name.includes("its check refuses"))!.run();
     };
     await expect(run()).rejects.toThrow("Add outside");
+    await expect(run({ outside: { "GET /pages/{id}": [{}] } })).rejects.toThrow("without check");
     await expect(run({ outside: { "GET /pages/{id}": [{ path: { id: "1" } }] } })).rejects.toThrow("let through");
     await run({ outside: { "GET /pages/{id}": [{ path: { id: "other" } }] } });
   });

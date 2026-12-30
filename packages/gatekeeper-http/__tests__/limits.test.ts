@@ -311,7 +311,7 @@ describe("a route that only redirects", () => {
   it("is followed to a listed host without the credentials, and nowhere else", async () => {
     let location = "https://a.blob.test/1";
     const { ask, why, sent, problems } = await start(paths, { reads: { "GET /log": { ...read, text: true, redirectTo: ["*.blob.test"] } } },
-      request => request.url.startsWith("https://v.test") ? new Response(null, { status: 302, headers: { location } }) : new Response("line"));
+      request => new URL(request.url).origin === "https://v.test" ? new Response(null, { status: 302, headers: { location } }) : new Response("line"));
     expect(problems).toEqual([]);
     expect((await ask("GET /log")).data).toBe("line");
     expect([...sent[1]!.headers.keys()]).toEqual(["accept"]);
@@ -422,5 +422,70 @@ describe("the suite, for a function in subresources", () => {
     await expect(run({ "GET /i": [{ answer: { owner: "1" }, ids: ["owner/1"] }] })).rejects.toThrow("Function 2");
     expect(() => run({ "GET /other": [both] })).toThrow("has no function");
     await run({ "GET /i": [both, { answer: { owner: "1" }, ids: ["owner/1"] }] });
+  });
+});
+
+describe("generated policy checks", () => {
+  it("reports the fixed query without supplying it as caller input", async () => {
+    const route = "GET /files";
+    const { policy, compiled, problems } = build({ "/files": { get: { ...json(), parameters: [{ name: "drive", in: "query", required: true, schema: text }] } } }, {
+      reads: { [route]: { ...read, fixedQuery: { drive: "shared" }, subresources: [{ drive: "query:drive" }] } },
+    });
+    expect(problems).toEqual([]);
+    const cases = createGateSecurityTests({ policy, routes: compiled.routes, testing: compiled.testing, binding: { account: "a" } });
+    await cases.find(({ name }) => name.includes("reports whose data"))!.run();
+  });
+
+  it("uses the configured success envelope for an approved write", async () => {
+    const route = "POST /items";
+    const { policy, compiled, problems } = build({ "/items": { post: { ...json(), ...body({ label: text }) } } }, {
+      writes: { [route]: { ...write, refusedBy: (answer: any) => answer.success === true ? undefined : "Not successful" } },
+    });
+    expect(problems).toEqual([]);
+    const cases = createGateSecurityTests({ policy, routes: compiled.routes, testing: compiled.testing, binding: { account: "a" }, writeResponses: { [route]: { success: true } } });
+    await cases.find(({ name }) => name.includes("sends an approved change once"))!.run();
+  });
+
+  it("exercises typed map entries while respecting wildcard waivers", async () => {
+    const schema = { type: "object", properties: { props: { type: "object", additionalProperties: { type: "object", properties: { token: text, access_token: text } } } } };
+    const { policy, compiled, problems } = build({ "/items": { get: json(schema) } }, {
+      redact: ["access_token"],
+      reads: { "GET /items": { ...read, waive: { "props.*.token": "A page token" } } },
+    });
+    expect(problems).toEqual([]);
+    const cases = createGateSecurityTests({ policy, routes: compiled.routes, testing: compiled.testing, binding: { account: "a" } });
+    await cases.find(({ name }) => name.includes("shows no credential"))!.run();
+  });
+});
+
+describe("generated request and observation controls", () => {
+  it("checks a bound multipart write with its required file still attached", async () => {
+    const route = "POST /teams/{team}/files";
+    const schema = { type: "object", required: ["file"], properties: { file: { type: "string", format: "binary" } } };
+    const requestBody = { required: true, content: { "multipart/form-data": { schema } } };
+    const files: string[] = [];
+    const { policy, compiled, problems } = build({ "/teams/{team}/files": { post: { ...json(), parameters: [path("team")], requestBody } } }, {
+      bind: ["team"], writes: { [route]: { ...write, subresources: [{ team: "path:team" }],
+        check: (input: { files: { name: string }[] }) => { files.push(...input.files.map(file => file.name)); },
+      } },
+    });
+    expect(problems).toEqual([]);
+    const cases = createGateSecurityTests({ policy, routes: compiled.routes, testing: compiled.testing, binding: { account: "a", team: "blue" } });
+    await cases.find(({ name }) => name.includes("refuses another team in its path"))!.run();
+    expect(files).toContain("sample.txt");
+  });
+
+  it("checks the combined observation when a queued write changes a read", async () => {
+    const { policy, compiled, problems } = build({ "/items/{id}": {
+      parameters: [path("id")], get: json(), put: { ...json(), ...body({ label: text }) },
+    } }, {
+      reads: { "GET /items/{id}": { ...read, subresources: [{ item: "path:id" }] } },
+      writes: { "PUT /items/{id}": { ...write, subresources: [{ draft: "path:id" }],
+        overlay: { "GET /items/{id}": () => ({ changed: true }) },
+      } },
+    });
+    expect(problems).toEqual([]);
+    const cases = createGateSecurityTests({ policy, routes: compiled.routes, testing: compiled.testing, binding: { account: "a" } });
+    await cases.find(({ name }) => name.includes("can show it while it waits"))!.run();
   });
 });

@@ -73,7 +73,7 @@ export const policy = definePolicy<Api>()({
 | `headers` | reads | Response headers to pass on, such as `link`. |
 | `providerErrors` | both | Pass on why the provider refused. Not allowed where `response:` decides whose data it is. |
 | `card` | changes | What the approver reads, from the request only. The gate adds the exact URL, body and files itself. |
-| `autoApprovable` | changes | `true`, `false`, or `(input, state) => boolean`, where `state` is what the `state` hook found. Use `false` for what notifies people, costs money, deletes, or cannot be undone. |
+| `autoApprovable` | changes | `true`, `false`, or `(input, state) => boolean`, where `state` is what the `state` hook found. Follow the [auto-approval policy](../../.agents/skills/write-gatekeeper/SKILL.md#action-kinds-and-auto-approval) when setting this flag. |
 | `retryPolicy` | changes | `"idempotent"` sends once more after a lost answer. Only for a request that leaves the same result twice. |
 | `state` | changes | What the change relies on: `(input, read, binding)`, read when queued and again before it is sent. Different means not sent, so leave out fields that another waiting change may set: approving the first of two edits would refuse the second. An edit that replaces a whole text overwrites what someone wrote meanwhile: show the old text with `compare`. |
 | `overlay` | changes | How each read looks while this waits. Runs where path parameters of the same name agree. Return it unchanged where the change does not show, or its `subresources` are reported there too. Without one, the agent waits for the decision. |
@@ -188,7 +188,7 @@ export class TrackerGatekeeper extends DurableObject<Env, Props> implements Gate
 
 Create the gate once per Durable Object, never per session. `binding` needs every name in `bind`, `pin` and `everyRead`; `undefined` says this binding is not limited by it. A missing name throws.
 
-Callers get fixed text when a hook or the sign-in fails. Pass `onError: error => ...` to see the cause in a test or a log.
+Callers get fixed text when a hook or the sign-in fails. Use `onError` to log a fixed event with sanitized metadata only. Inspect errors only in tests with fake data.
 
 **`connect()`** runs in the account's Durable Object and returns one reading of the stored credentials:
 

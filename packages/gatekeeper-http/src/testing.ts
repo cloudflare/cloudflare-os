@@ -36,6 +36,8 @@ export type GateSecurityOptions = {
    * which a change that relies on it must not survive.
    */
   respond?: (path: string, changed: boolean) => unknown;
+  /** Successful JSON response bodies by write route. Defaults to `{ ok: true }` with `refusedBy`, otherwise `{}`. */
+  writeResponses?: Readonly<Record<string, unknown>>;
   /**
    * For each route whose `bind` names a `binding:` value, a request for something outside the
    * binding. Comparing the binding with itself passes anything, so only its `check` stands there.
@@ -103,6 +105,12 @@ function check(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
 }
 
+function mapKey(schema: JsonSchema): string {
+  let key = "entry";
+  while (Object.hasOwn(schema.properties ?? {}, key)) key += "_";
+  return key;
+}
+
 const steps = (path: string): string[] => path.replaceAll("[*]", "[]").split(/\.|(?=\[\])/).filter(Boolean);
 
 /** A value the schema allows, with only what it requires unless `full`. */
@@ -120,12 +128,13 @@ function sample(
   const composed = [...(s.allOf ?? []), ...(s.anyOf ?? s.oneOf ?? []).slice(0, 1)];
   const needed = [...outer, ...s.required ?? [], ...composed.flatMap(part => resolveSchema(part, definitions).required ?? [])];
   const parts = composed.map(part => sample(part, definitions, full, inside, needed));
-  if (s.type === "object" || s.properties || parts.some(isObject)) {
+  const mapValue = full && typeof s.additionalProperties === "object" ? s.additionalProperties : undefined;
+  if (s.type === "object" || s.properties || mapValue || parts.some(isObject)) {
     const required = new Set(needed);
     const own = Object.entries(s.properties ?? {})
       .filter(([name, field]) => full || (required.has(name) && !isReadOnly(field, definitions)))
       .map(([name, field]) => [name, next(field)] as const);
-    return Object.assign({}, ...parts.filter(isObject), Object.fromEntries(own)) as unknown;
+    return Object.assign({}, ...parts.filter(isObject), mapValue ? { [mapKey(s)]: next(mapValue) } : {}, Object.fromEntries(own)) as unknown;
   }
   if (s.type === "array" || s.items) return Array.from({ length: Math.max(s.minItems ?? 0, full ? 2 : 0) }, () => next(s.items ?? {}));
   if (s.type === "integer" || s.type === "number") {
@@ -155,18 +164,23 @@ function place(doc: unknown, path: string, value: (at: number[]) => unknown): un
 function secretPaths(policy: AnyPolicy, route: string, schema: JsonSchema, definitions: Definitions): string[] {
   const waived = Object.keys(policy.reads[route]?.waive ?? {});
   const found = new Set<string>();
-  const walk = (at: string, node: JsonSchema, inside: readonly string[]): void => {
+  const walk = (at: string, node: JsonSchema, inside: readonly string[], pattern = at): void => {
     if (node.$ref !== undefined && inside.includes(node.$ref)) return;
     const seen = node.$ref === undefined ? inside : [...inside, node.$ref];
     const s = resolveSchema(node, definitions);
     for (const [name, field] of Object.entries(s.properties ?? {})) {
       const path = at === "" ? name : `${at}.${name}`;
+      const declared = pattern === "" ? name : `${pattern}.${name}`;
       const named = policy.redact?.includes(name);
-      if (named || (SENSITIVE_NAME.test(name) && !waived.includes(path) && !waived.includes(`*.${name}`))) found.add(path);
-      else walk(path, field, seen);
+      if (named || (SENSITIVE_NAME.test(name) && !waived.includes(declared) && !waived.includes(path) && !waived.includes(`*.${name}`))) found.add(path);
+      else walk(path, field, seen, declared);
     }
-    if (s.items) walk(`${at}[]`, s.items, seen);
-    for (const part of [...(s.allOf ?? []), ...(s.anyOf ?? []), ...(s.oneOf ?? [])]) walk(at, part, seen);
+    if (s.items) walk(`${at}[]`, s.items, seen, `${pattern}[]`);
+    if (typeof s.additionalProperties === "object") {
+      const key = mapKey(s);
+      walk(at ? `${at}.${key}` : key, s.additionalProperties, seen, pattern ? `${pattern}.*` : "*");
+    }
+    for (const part of [...(s.allOf ?? []), ...(s.anyOf ?? []), ...(s.oneOf ?? [])]) walk(at, part, seen, pattern);
   };
   walk("", schema, []);
   return [...found];
@@ -256,13 +270,14 @@ export function createGateSecurityTests(options: GateSecurityOptions): GateCase[
 
   async function openWorld(
     answer: World["answer"] = () => undefined, limits: Readonly<Record<string, string | undefined>> = binding,
+    testPolicy = policy,
   ): Promise<World> {
     const sent: Request[] = [];
     const queue = new FakeQueue();
     const made = { queue, sent, generation: "one", changed: false, answer } as World;
     const storage = memoryStorage();
     made.restart = () => createHttpGate({
-      policy, routes, binding: limits, storage, vendorId: "gate-security-tests",
+      policy: testPolicy, routes, binding: limits, storage, vendorId: "gate-security-tests",
       connect: async () => {
         made.onConnect?.();
         return { generation: made.generation, headers: { authorization: `Bearer ${TOKEN}` }, secrets: [TOKEN] };
@@ -352,7 +367,8 @@ export function createGateSecurityTests(options: GateSecurityOptions): GateCase[
   }
 
   const pathOf = (route: string, path: Record<string, string | number> = {}): string =>
-    route.split(" ")[1]!.replace(/\{([^}]+)\}/g, (_, name: string) => encodeURIComponent(path[name] ?? "sample"));
+    route.split(" ")[1]!.split("/").map(segment => segment.startsWith("{") && segment.endsWith("}")
+      ? encodeURIComponent(path[segment.slice(1, -1)] ?? "sample") : segment).join("/");
   /** Sends a request as a script would, with nothing checked first. */
   async function raw(w: World, route: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<Response> {
     const method = route.split(" ")[0]!;
@@ -488,7 +504,10 @@ export function createGateSecurityTests(options: GateSecurityOptions): GateCase[
           else if (where === "body") call.body = place(call.body, path, () => other);
           else return;
           const w = await world();
-          await refused(w, await raw(w, route, pathOf(route, call.path) + queryOf(call.query), call.body), `another ${name}`);
+          await accepted(await world(), route);
+          const rejected = await w.session.request(call).then(() => false, () => true);
+          check(rejected, `Another ${name} was let through`);
+          check(w.sent.length === 0 && w.queue.submitted.length === 0, `Another ${name} was sent or queued`);
         });
       } else {
         const [asked, from] = typeof source === "string" ? [route, source] : [source.read, source.from];
@@ -524,8 +543,16 @@ export function createGateSecurityTests(options: GateSecurityOptions): GateCase[
       const calls = outside[route] ?? [];
       check(calls.length > 0, `Nothing says what is outside the binding. Add outside: { "${route}": [{ path, query, body }] }`);
       for (const call of calls) {
+        const key = isRead ? "reads" : "writes";
+        const rules = policy[key]!;
+        const control = await openWorld(undefined, binding, {
+          ...policy, [key]: { ...rules, [route]: { ...rules[route], check: undefined } },
+        });
+        await control.session.request({ ...call, route }).catch((cause: unknown) => {
+          throw new Error(`Invalid outside fixture for ${route}: refused even without check`, { cause });
+        });
         const w = await openWorld();
-        const error = await w.session.request({ route, ...call }).then(() => undefined, (cause: Error) => cause.message);
+        const error = await w.session.request({ ...call, route }).then(() => undefined, (cause: Error) => cause.message);
         check(error !== undefined, `A request in outside was let through: ${JSON.stringify(call)}`);
         check(w.calls(route).length === 0 && w.queue.submitted.length === 0, "A request in outside was sent or queued");
       }
@@ -646,7 +673,7 @@ export function createGateSecurityTests(options: GateSecurityOptions): GateCase[
         const w = await world((_request, at) => at !== route ? undefined : rule.text ? new Response(String(answer)) : Response.json(answer));
         const { path = {}, query = {}, body } = call;
         await w.session.request(call).catch((error: Error) => { throw new Error(`An answer in reports was refused: ${error.message}`); });
-        const input = { path, query, body, files: [] };
+        const input = { path, query: { ...query, ...rule.fixedQuery }, body, files: call.files ?? [] };
         for (const one of functions) if (one(input as never, (rule.text ? undefined : answer) as never, binding).length > 0) idle.delete(one);
         const reported = new Set(w.queue.observations.at(-1)?.subresources);
         const expected = new Set([...everyRead, ...wanted]);
@@ -660,6 +687,7 @@ export function createGateSecurityTests(options: GateSecurityOptions): GateCase[
   /** The IDs a rule stands for, worked out apart from the gate's own code: by walking, not joining. */
   function expectedIds(rule: Subresource, call: GateCall, doc: unknown): string[] {
     type Fragment = { name: string; id: string };
+    const fixed = (policy.reads[call.route] ?? policy.writes?.[call.route])?.fixedQuery;
     const ids: string[] = [];
     const walk = (left: [string, string][], chosen: ReadonlyMap<string, number>, fragments: Fragment[]): void => {
       const [first, ...rest] = left;
@@ -673,7 +701,7 @@ export function createGateSecurityTests(options: GateSecurityOptions): GateCase[
       const use = (value: unknown, taken: ReadonlyMap<string, number>): void =>
         walk(rest, taken, value === undefined || value === null ? fragments : [...fragments, { name, id: String(value) }]);
       if (where !== "response" && where !== "body") {
-        const value = where === "query" ? call.query?.[path] : where === "binding" ? binding[path] : call.path?.[path];
+        const value = where === "query" ? fixed?.[path] ?? call.query?.[path] : where === "binding" ? binding[path] : call.path?.[path];
         for (const one of [value].flat()) use(one, chosen);
         return;
       }
@@ -704,7 +732,8 @@ export function createGateSecurityTests(options: GateSecurityOptions): GateCase[
     };
     /** Answers the change itself, and leaves the gate's checks to the schema. */
     const sending = (make: () => Response | Promise<Response>): World["answer"] => (_request, at) => at === route ? make() : undefined;
-    const done = (): Response => Response.json(rule.refusedBy ? { ok: true } : {});
+    const done = (): Response => Response.json(options.writeResponses && Object.hasOwn(options.writeResponses, route)
+      ? options.writeResponses[route] : rule.refusedBy ? { ok: true } : {});
 
     add(`${route}: waits for approval, with a card that shows the request and nothing live`, async () => {
       const live = (doc: unknown): unknown => isObject(doc)
@@ -862,13 +891,19 @@ export function createGateSecurityTests(options: GateSecurityOptions): GateCase[
         const call = callFor(route);
         const read = callFor(shown);
         for (const name of Object.keys(read.path ?? {})) if (call.path?.[name] !== undefined) read.path![name] = call.path[name];
-        const before = await w.session.request(read).catch(() => undefined);
+        const before = await w.session.request(read);
+        const readIds = w.queue.observations.at(-1)?.subresources ?? [];
         await queued(w);
         const { status, data } = await w.session.request(read).catch((error: Error) => {
           throw new Error(`The read fails while the change waits: ${error.message}`);
         });
         check(status < 300, `The read answered HTTP ${status}`);
-        check(JSON.stringify(data) !== JSON.stringify(before?.data), "The read shows nothing of the change");
+        check(JSON.stringify(data) !== JSON.stringify(before.data), "The read shows nothing of the change");
+        const reported = new Set(w.queue.observations.at(-1)?.subresources);
+        const writeIds = (rule.subresources ?? []).flatMap(one => expectedIds(one, call, undefined));
+        for (const id of [...everyRead, ...readIds, ...writeIds]) {
+          check(reported.has(id), `The simulated read did not report "${id}"`);
+        }
         w.queue.refuseObservations = true;
         check(await w.session.request(read).then(() => false, () => true), "The waiting change was shown to a workspace that may not see it");
       });
