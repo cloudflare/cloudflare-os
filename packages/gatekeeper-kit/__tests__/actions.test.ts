@@ -1284,6 +1284,61 @@ describe("defineActions", () => {
     expect(order).toEqual(["apply:start", "apply:end", "revert"]);
   });
 
+  describe("with a recover hook", () => {
+    type Recover = NonNullable<ActionDefinition<Sql, Host>["recover"]>;
+    const withRecover = (recover: Recover, options: { claims?: boolean; retains?: boolean } = {}) => {
+      const host: Host = { ran: [] };
+      const outcomes: ResolveOutcome[] = [];
+      const journal = new ActionJournal<TaggedAction<{ execute: Sql }>>(makeKv(), { namespace: "pending" });
+      const actions = defineActions<Host, { execute: Sql }>({ execute: {
+        kind: { tag: "sql", label: "Run SQL" }, autoApprovable: true, delivery: "await-decision",
+        claimBeforeApply: options.claims ?? true, describe: () => presentation, recover,
+        apply: async (payload, target) => void target.ran.push(payload.sql),
+      } }, {
+        fence: "authority", retainApplied: options.retains ?? false,
+        afterResolve: (_host, outcome) => void outcomes.push(outcome),
+      }).bind(journal, host);
+      const orphan = (): number => {
+        const id = journal.allocate({ kind: "execute", payload: { sql: "one" } }, { generation: "g1" });
+        journal.markClaimed(id);
+        return id;
+      };
+      return { host, journal, outcomes, actions, orphan };
+    };
+
+    it("keeps what it found for a revert, and does not run the handler", async () => {
+      const { host, journal, outcomes, actions, orphan } =
+        withRecover(async () => ({ outcome: "applied", action: { sql: "found" } }), { retains: true });
+      const id = orphan();
+      await actions.apply(id, { generation: "g1" });
+      await actions.apply(id, { generation: "g1" });
+      expect(journal.get(id)).toMatchObject({ state: "applied", action: { payload: { sql: "found" } } });
+      expect([host.ran, outcomes]).toEqual([[], ["applied"]]);
+    });
+
+    it("keeps the claim when the check fails, so the next apply checks again", async () => {
+      const { host, journal, actions, orphan } = withRecover(async () => { throw new Error("down"); });
+      const id = orphan();
+      for (let call = 0; call < 2; call++) {
+        await expect(actions.apply(id, { generation: "g1" })).rejects.toThrow("could not be checked");
+        expect(journal.get(id)?.state).toBe("claimed");
+      }
+      await actions.reject(id);
+      expect([host.ran, journal.get(id)]).toEqual([[], undefined]);
+    });
+
+    it("is not asked under another authority, whose view proves nothing", async () => {
+      const recover = vi.fn<Recover>(async () => ({ outcome: "not-applied" }));
+      const { host, actions, orphan } = withRecover(recover);
+      await expect(actions.apply(orphan(), { generation: "g2" })).rejects.toThrow(APPLY_OUTCOME_UNKNOWN_MESSAGE);
+      expect([recover.mock.calls.length, host.ran]).toEqual([0, []]);
+    });
+
+    it("needs the claim that tells an interrupted action from a waiting one", () => {
+      expect(() => withRecover(async () => ({ outcome: "unknown" }), { claims: false })).toThrow("claimBeforeApply");
+    });
+  });
+
   it("rolls a claim back when the handler leaves the action retryable", async () => {
     let attempts = 0;
     const { actions, journal, host, outcomes } = bind({

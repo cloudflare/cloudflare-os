@@ -175,6 +175,10 @@ export class ActionOutcomeUnknownError extends Error {}
 /** Message stored when a dispatched action's outcome is unknown. */
 export const APPLY_OUTCOME_UNKNOWN_MESSAGE = "This action was interrupted after it was dispatched, "
   + "so it may or may not have taken effect. Check the provider before submitting it again.";
+const APPLY_UNCHECKED_MESSAGE = "This action was interrupted, so it may or may not have taken "
+  + "effect, and the provider could not be checked. Apply it again to check first.";
+const APPLY_NOT_LANDED_MESSAGE =
+  "This action was interrupted and did not take effect. Apply it again to retry it.";
 
 type KitOwnedField = "awaitDecision" | "autoApprovable" | "actionKind";
 type ProviderOwnedField =
@@ -287,7 +291,30 @@ export type ActionDefinition<Payload, Host> = {
    * @param ctx Durable action context.
    */
   reject?(payload: Payload, host: Host, ctx: ActionContext): Promise<void>;
+  /**
+   * Looks at the provider for what became of an apply that was cut short: by a crash, asked on the
+   * next apply of the action, or by an `ActionOutcomeUnknownError` from `apply`, asked at once.
+   * Without it either stays unknown for good. Needs `claimBeforeApply`, and is never asked under
+   * another authority than the action was staged under. A `batch` hook's unknown outcome is not.
+   *
+   * It must only look, since it can itself be cut short and asked again. Throw when the provider
+   * cannot be asked now: nothing is settled, and the next apply asks again.
+   * @param payload Stored action payload.
+   * @param host Bound provider host.
+   * @param ctx Durable action context, as `apply` had it.
+   */
+  recover?(payload: Payload, host: Host, ctx: ActionContext): Promise<ActionRecovery<Payload>>;
 };
+
+/** What `recover` found of an apply that was cut short. */
+export type ActionRecovery<Payload> =
+  /** All of it happened. `action` is what `apply` would have returned, for a later revert. */
+  | { outcome: "applied"; action?: Payload }
+  /**
+   * `not-applied`: none of it happened and none still can, so applying it again is safe. A request
+   * still under way at the provider can land later. `unknown`: no one can tell, so it is final.
+   */
+  | { outcome: "not-applied" | "unknown" };
 
 /** How a resolution ended, for cache invalidation. */
 export type ResolveOutcome = "applied" | "rejected" | "failed" | "reverted";
@@ -320,7 +347,7 @@ export type ActionSetOptions<Host, M> = {
   /** Kinds whose fence differs from the set's, named one by one so each is a decision. */
   fenceOverrides?: Partial<Record<keyof M, FencePolicy>>;
   /** Keeps applied records for revert or consumer-managed retention. */
-  retainApplied?: boolean;
+  retainApplied?: boolean | ((kind: keyof M) => boolean);
   /**
    * Handles a completed resolution. Failures are logged and do not change the action outcome.
    * @param host Bound provider host.
@@ -662,6 +689,8 @@ export function defineActions<Host, M extends Record<string, unknown>>(
   // would otherwise resolve an inherited one, reading as a policy that is neither "authority" nor
   // "none" and silently skipping the fence. `Object.entries` yields own properties only.
   const fenceByKind = new Map(Object.entries(options.fenceOverrides ?? {}));
+  const retains = (kind: keyof M | undefined): boolean => typeof options.retainApplied === "function"
+    ? kind !== undefined && options.retainApplied(kind) : options.retainApplied === true;
   const fencePolicyFor = (kind: keyof M): FencePolicy =>
     fenceByKind.get(String(kind)) ?? options.fence;
   for (const [name, definition] of declared) {
@@ -670,6 +699,10 @@ export function defineActions<Host, M extends Record<string, unknown>>(
     if (definition.dependsOn && options.isResolvedReference === undefined) {
       throw new Error(
         `Action "${name}" declares dependsOn, so the set needs isResolvedReference.`);
+    }
+    // An unclaimed action restarts as pending, so a crash would run it again without asking.
+    if (definition.recover && !definition.claimBeforeApply) {
+      throw new Error(`Action "${name}" declares recover, so it needs claimBeforeApply.`);
     }
     // The catalog advertises one label per tag, so a second spelling would put a name in the
     // approval UI that does not cover everything enabling that tag authorizes.
@@ -803,6 +836,43 @@ export function defineActions<Host, M extends Record<string, unknown>>(
         throw new ActionOutcomeUnknownError(APPLY_OUTCOME_UNKNOWN_MESSAGE);
       };
 
+      // What became of an apply that reached its handler and has no known end. An authority other
+      // than the one it ran under sees another provider state, which would prove nothing.
+      const recover = async (
+        id: number, { action, fence }: JournalRecord<TaggedAction<M>>, context?: ActionApplyContext,
+      ): Promise<ActionRecovery<unknown>> => {
+        const definition = definitionFor(action);
+        if (!definition?.recover) return { outcome: "unknown" };
+        if ((fence !== undefined || fencePolicyFor(action.kind) === "authority")
+          && fence?.generation !== requireGeneration(id, context)) return { outcome: "unknown" };
+        try {
+          return await definition.recover(action.payload, host, {
+            id,
+            ...(context?.gitCache ? { gitCache: context.gitCache } : {}),
+            ...(fence ? { fence } : {}),
+          });
+        } catch (error) {
+          // The claim stays, which is what has the next apply ask again rather than send again.
+          attributed.warn("could not check an interrupted action", {
+            event: "actions.recover.failed",
+            action: id,
+            error,
+          });
+          await resolved("failed");
+          throw new Error(APPLY_UNCHECKED_MESSAGE, { cause: error });
+        }
+      };
+
+      const settleApplied = async (
+        id: number, { action }: JournalRecord<TaggedAction<M>>, updated?: unknown,
+      ): Promise<void> => {
+        const applied = updated === undefined
+          ? undefined : { kind: action.kind, payload: updated } as TaggedAction<M>;
+        if (retains(action.kind)) journal.retain(id, applied);
+        else journal.retire(id);
+        await resolved("applied");
+      };
+
       const applyRecord = async (id: number, context?: ActionApplyContext): Promise<void> => {
         const record = journal.get(id);
         // Idempotent for a retry of an applied id ("applied" exists only in the retained tier;
@@ -834,7 +904,10 @@ export function defineActions<Host, M extends Record<string, unknown>>(
         // A terminal failure answers every later attempt with the same message, no provider call.
         if (record.state === "failed") throw new Error(record.error);
         if (record.state === "claimed" && !claimedHere.has(id)) {
-          return failOrphanedClaim(id);
+          const found = await recover(id, record, context);
+          if (found.outcome === "applied") return settleApplied(id, record, found.action);
+          if (found.outcome === "unknown") return failOrphanedClaim(id);
+          journal.restorePending(id);
         }
 
         const action = record.action;
@@ -894,6 +967,13 @@ export function defineActions<Host, M extends Record<string, unknown>>(
               journal.markFailed(id, error.message);
               strandDependents(id, record);
             } else if (error instanceof ActionOutcomeUnknownError) {
+              const found = await recover(id, record, context);
+              if (found.outcome === "applied") return await settleApplied(id, record, found.action);
+              if (found.outcome === "not-applied") {
+                journal.restorePending(id);
+                await resolved("failed");
+                throw new Error(APPLY_NOT_LANDED_MESSAGE, { cause: error });
+              }
               journal.markFailed(id, error.message, { outcome: "unknown" });
               if (!definition.claimBeforeApply) {
                 attributed.error("unknown outcome recorded without a pre-dispatch claim", {
@@ -907,12 +987,7 @@ export function defineActions<Host, M extends Record<string, unknown>>(
           }
 
           // Persist apply artifacts outside the handler catch so a failed write cannot replay the effect.
-          const applied = result?.action === undefined
-            ? undefined
-            : { kind: action.kind, payload: result.action } as TaggedAction<M>;
-          if (options.retainApplied) journal.retain(id, applied);
-          else journal.retire(id);
-          await resolved("applied");
+          await settleApplied(id, record, result?.action);
         } finally {
           claimedHere.delete(id);
         }
@@ -1124,7 +1199,7 @@ export function defineActions<Host, M extends Record<string, unknown>>(
             return "retry";
           }
           for (const { id } of run) {
-            if (options.retainApplied) journal.retain(id);
+            if (retains(journal.get(id)?.action.kind)) journal.retain(id);
             else journal.retire(id);
           }
           await resolved("applied");
@@ -1179,7 +1254,9 @@ export function defineActions<Host, M extends Record<string, unknown>>(
               // A terminal failure answers every later attempt the same way, an unknown outcome
               // included: it is never dispatched again.
               retryable: record?.state !== "failed",
-              ...(record?.state === "failed" && record.outcome === "unknown"
+              // A claim left behind is one `recover` could not check yet, so the next call asks again.
+              ...(record?.state === "claimed"
+                || (record?.state === "failed" && record.outcome === "unknown")
                 ? { outcomeUnknown: true as const } : {}),
             };
             break;
@@ -1299,7 +1376,7 @@ export function defineActions<Host, M extends Record<string, unknown>>(
 
         autoApprovableKinds: () => [...autoApprovableByTag.values()],
 
-        retainsApplied: options.retainApplied === true,
+        retainsApplied: options.retainApplied !== undefined && options.retainApplied !== false,
 
         resolved,
 
