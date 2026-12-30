@@ -161,6 +161,10 @@ export class ActionApplyError extends Error {}
  * rejects it and the reconciliation warning survives. Rejecting it retires the dependents whose
  * references it never bound, since nothing can bind them once it is withdrawn.
  *
+ * A definition with `recover` is asked first. Its answer settles the action as applied or returns it
+ * to pending, and only `unknown` is terminal. If the hook fails, the claim stays and is asked about
+ * again on the next apply.
+ *
  * Pair it with `claimBeforeApply`. Non-replay rests on the durable claim taken *before* dispatch:
  * without one the record is still `pending` when the handler throws, so an activation that dies
  * between the provider call and this mark leaves it replayable, which is the effect the class
@@ -245,8 +249,9 @@ export type ActionDefinition<Payload, Host> = {
   /** Whether pending effects are simulated or the agent must await the decision. */
   delivery: "continue-with-simulation" | "await-decision";
   /**
-   * Durably claims an irreversible provider call so a crash becomes a terminal unknown outcome. A
-   * plain handler error restores pending; `ActionApplyError` records a terminal failure.
+   * Durably claims an irreversible provider call so a crash becomes a terminal unknown outcome, or
+   * a question for `recover` where the definition has one. A plain handler error restores pending;
+   * `ActionApplyError` records a terminal failure.
    */
   claimBeforeApply?: boolean;
   /**
@@ -929,7 +934,8 @@ export function defineActions<Host, M extends Record<string, unknown>>(
           // Only claims written by a single-action dispatch may run `recover`; interrupted batch
           // claims (whose single-action handler never ran) and legacy claims stay outcome-unknown.
           if (!record.recoverable) return failOrphanedClaim(id);
-          const found = await recover(id, record, context);
+          // Its own copy: a hook that changes what it was handed must not change what is sent below.
+          const found = await recover(id, journal.get(id) ?? record, context);
           if (found.outcome === "applied") return settleApplied(id, record, found.action);
           if (found.outcome === "unknown") return failOrphanedClaim(id);
           journal.restorePending(id);

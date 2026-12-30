@@ -675,8 +675,10 @@ absent** — it retires the dependents waiting on references this action was to 
 request, or any failure after the provider was reached. That record is never replayed and never
 pruned, and holds a slot until the user rejects it, so the "check the provider" warning survives.
 It strands no dependent until then; rejecting it retires those whose references it never bound.
+A definition with a `recover` hook is asked first: it can settle the action as applied or return it
+to pending, and only its `unknown` answer is terminal.
 
-`claimBeforeApply` produces that same unknown outcome when an activation dies mid-dispatch. Neither
+`claimBeforeApply` produces that same outcome when an activation dies mid-dispatch. Neither
 substitutes for a provider idempotency key derived from the stable `ActionContext.id`, which is
 what makes a retry safe in the first place.
 

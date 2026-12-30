@@ -422,7 +422,7 @@ export class ActionJournal<A> {
   /**
    * Removes an applied action, remembering the id so a replayed resolution settles instead of
    * erroring or mislabeling it. Idempotent, so an interrupted retire can be finished by the next
-   * apply. Memory is bounded to the prunable allowance.
+   * apply. Memory is bounded to the prunable allowance, beyond any record that could not be removed.
    * @param id Action ID to retire.
    */
   retire(id: number): void {
@@ -432,7 +432,14 @@ export class ActionJournal<A> {
     // tombstone write leaves the record applicable again, which at-least-once apply already owns.
     if (!ids.includes(id)) {
       ids.push(id);
-      this.#kv.put(this.#appliedIdsKey, ids.slice(-this.#maxPending * PRUNABLE_RECORD_FACTOR));
+      const cut = Math.max(ids.length - this.#maxPending * PRUNABLE_RECORD_FACTOR, 0);
+      // An apply whose cleanup failed left its record, which only this memory keeps out of the
+      // scans. Forgetting it first would make a change that landed pending again, so it stays
+      // remembered until the record is gone.
+      const left = ids.slice(0, cut).filter(old => {
+        try { this.remove(old); return false; } catch { return true; }
+      });
+      this.#kv.put(this.#appliedIdsKey, [...left, ...ids.slice(cut)]);
     }
     this.remove(id);
   }

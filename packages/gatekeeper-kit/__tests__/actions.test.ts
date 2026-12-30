@@ -1503,6 +1503,49 @@ describe("defineActions", () => {
       expect(run).toHaveBeenCalledTimes(1);
     });
 
+    it("sends the approved payload after a recover hook changed its own", async () => {
+      const kv = makeKv();
+      const journal = new ActionJournal<TaggedAction<{ execute: Sql }>>(kv, { namespace: "pending" });
+      const entered = Promise.withResolvers<void>();
+      const sent: string[] = [];
+      const bindTo = (apply: (payload: Sql) => Promise<void>) => defineActions<Host, { execute: Sql }>({ execute: {
+        kind: { tag: "sql", label: "Run SQL" }, autoApprovable: true, delivery: "await-decision",
+        claimBeforeApply: true, describe: () => presentation, apply,
+        recover: async payload => { payload.sql = "consumed"; return { outcome: "not-applied" }; },
+      } }, { fence: "none" }).bind(journal, { ran: [] });
+      const id = journal.allocate({ kind: "execute", payload: { sql: "one" } });
+      journal.markSubmitted(id);
+      void bindTo(async () => { entered.resolve(); await new Promise(() => {}); }).apply(id);
+      await entered.promise;
+      await bindTo(async ({ sql }) => { sent.push(sql); }).apply(id);
+      expect(sent).toEqual(["one"]);
+    });
+
+    it("keeps an applied action applied when its record outlives the memory of it", async () => {
+      const kv = makeKv();
+      const journal = new ActionJournal<Sql>(kv, { namespace: "pending", maxPending: 1 });
+      const retire = (sql: string): number => {
+        const id = journal.allocate({ sql });
+        journal.markSubmitted(id);
+        try { journal.retire(id); } catch { /* its record stays */ }
+        return id;
+      };
+      const remove = kv.delete.bind(kv);
+      let stuck = true;
+      vi.spyOn(kv, "delete").mockImplementation(key => {
+        if (stuck && key.includes("1")) throw new Error("storage unavailable");
+        return remove(key);
+      });
+      expect(retire("one")).toBe(1);
+      for (const sql of ["two", "three", "four"]) retire(sql);
+      expect(journal.listPendingAcrossBranches()).toEqual([]);
+      expect(journal.wasApplied(1)).toBe(true);
+      stuck = false;
+      retire("five");
+      expect(journal.get(1)).toBeUndefined();
+      expect(journal.wasApplied(1)).toBe(false);
+    });
+
     it("marks the rest of a batch that landed, when one of it cannot be marked", async () => {
       const kv = makeKv();
       const journal = new ActionJournal<TaggedAction<{ execute: Sql }>>(kv, { namespace: "pending" });
