@@ -1,19 +1,21 @@
 import { expect, it, vi } from "vitest";
+import { ActionOutcomeUnknownError } from "@gadgets/gatekeeper-kit/actions";
 import { ActionFileStore } from "@gadgets/gatekeeper-kit/action-files";
 import { reader } from "../src/bounds";
 import { createHttpGate, type HttpGateOptions } from "../src/gate";
 import type { AnyPolicy } from "../src/policy";
-import { bodyProblem } from "../src/schema";
+import { fillPath, type CompiledRoute } from "../src/routes";
+import { bodyProblem, textProblem } from "../src/schema";
 import { FakeQueue, memoryStorage } from "../src/testing";
 
 const connection = { generation: "1", headers: {}, secrets: ["private-marker"] };
 const policy: AnyPolicy = {
   provider: "Example", baseUrl: "https://example.test", bind: ["project"],
   everyRead: [{ project: "binding:project" }],
-  reads: { "GET /items": { title: "Items", subresources: "everyRead", bind: { project: ["query:p?", "query:q?"] } } },
+  reads: { "GET /items": { title: "Items", headers: ["link"], subresources: "everyRead", bind: { project: ["query:p?", "query:q?"] } } },
   writes: { "POST /items": {
     kind: { tag: "add", label: "Add item" }, autoApprovable: false, card: () => ({ title: "Add item" }), retryPolicy: "idempotent",
-    bind: { project: "query:p" }, query: ["p"], compare: async () => [],
+    bind: { project: "query:p" }, query: ["p"], compare: async () => ({ comparison: [], subresources: [] }),
   } },
 };
 async function setup(options: Partial<HttpGateOptions> = {}) {
@@ -65,7 +67,10 @@ it("does not pass provider exceptions to the diagnostic hook", async () => {
   expect(String(onError.mock.calls[0]![0])).not.toContain("private-marker");
 });
 
-it("omits a credential-bearing link from an otherwise valid response", async () => {
+it("passes on a link the policy lists, but not one that holds a credential", async () => {
+  const safe = "<https://example.test/items?page=2>; rel=\"next\"";
+  const { session: plain } = await setup({ fetch: async () => Response.json({}, { headers: { link: safe } }) });
+  expect((await plain.request(read)).headers).toHaveProperty("link", safe);
   const { session } = await setup({ fetch: async () => Response.json({}, { headers: { link: "<https://example.test/private-marker>" } }) });
   expect((await session.request(read)).headers).not.toHaveProperty("link");
 });
@@ -108,4 +113,261 @@ it("requires exactly one match for oneOf, unlike anyOf", () => {
   expect(bodyProblem({ oneOf: choices }, "one", {})).toBeDefined();
   expect(bodyProblem({ oneOf: choices }, 1.5, {})).toBeUndefined();
   expect(bodyProblem({ anyOf: choices }, 1, {})).toBeUndefined();
+});
+
+const MAIN = { branch: null };
+const text = { type: "string" };
+/** A gate over the routes given, each with no parameters beyond those it names. */
+const over = (
+  rules: Partial<AnyPolicy>, routes: Record<string, Partial<CompiledRoute>>, options: Partial<HttpGateOptions> = {},
+) => setup({
+  policy: { ...policy, reads: {}, writes: {}, ...rules },
+  routes: {
+    source: "fixture", definitions: { File: { type: "string", binary: true } }, reserved: [],
+    routes: Object.entries(routes).map(([route, extra]) => ({ route, path: {}, query: {}, ...extra })),
+  },
+  ...options,
+});
+const everything = { title: "It", subresources: "everyRead" as const, unbound: { project: "for a test" } };
+const change = {
+  kind: { tag: "add", label: "Add" }, autoApprovable: false, retryPolicy: "never" as const,
+  card: () => ({ title: "Add" }), unbound: { project: "for a test" },
+};
+
+it("refuses a policy that limits a text answer, or a change, by an answer nothing reads for it", async () => {
+  const bind = { project: "response:project" } as const;
+  await expect(over({ reads: { "GET /log": { title: "Log", subresources: "everyRead", text: true, bind } } }, { "GET /log": {} }))
+    .rejects.toThrow("cannot be limited by its answer");
+  await expect(over({ writes: { "POST /a": { ...change, bind: bind as never } } }, { "POST /a": {} }))
+    .rejects.toThrow("cannot be limited by its answer");
+});
+
+it("shows a comparison only to who may see what it read", async () => {
+  const compare = async () => ({ comparison: [{ label: "Title", before: "private", after: "x" }], subresources: ["parent/7"] });
+  const { session, queue } = await over({ writes: { "POST /a": { ...change, compare } } }, { "POST /a": {} });
+  await session.request({ route: "POST /a" });
+  const { anchor } = queue.submitted[0]!.description.location!;
+  expect(await session.previewChange(anchor)).toMatchObject({ state: "waiting" });
+  expect(queue.observations.at(-1)!.subresources).toEqual(["project/one", "parent/7"]);
+  queue.refuseObservations = true;
+  expect(JSON.stringify(await session.previewChange(anchor))).not.toContain("private");
+});
+
+it.each<[string, object, Partial<CompiledRoute>, boolean]>([
+  ["is the same", { query: ["p", "q"] }, {}, true],
+  ["no longer offers a parameter it used", { query: ["p"] }, {}, false],
+  ["fixes a parameter it did not send", { query: ["p", "q"], fixedQuery: { safe: "true" } }, {}, false],
+  ["takes less in its body", { query: ["p", "q"] }, { body: { schema: { type: "object", properties: { title: { ...text, maxLength: 2 } } } } }, false],
+  ["leaves a field out of what it sends", { query: ["p", "q"], unsent: { title: "The title" } }, {}, false],
+])("sends an approved change only when its rule %s", async (_, rule, route, sent) => {
+  const fetch = vi.fn(async () => Response.json({}));
+  const storage = memoryStorage();
+  const described = { query: { p: { schema: text }, q: { schema: text }, safe: { schema: text } },
+    body: { schema: { type: "object", properties: { title: text } } } };
+  const old = await over({ writes: { "POST /a": { ...change, query: ["p", "q"] } } }, { "POST /a": described }, { storage, fetch });
+  await old.session.request({ route: "POST /a", query: { p: "one", q: "a b" }, body: { title: "long" } });
+  const { gate } = await over({ writes: { "POST /a": { ...change, ...rule } } }, { "POST /a": { ...described, ...route } }, { storage, fetch });
+  const result = await gate.applyActions(MAIN, [1]);
+  expect(fetch).toHaveBeenCalledTimes(sent ? 1 : 0);
+  if (sent) expect(result).toEqual({ applied: [1] });
+  else expect(result.failed).toMatchObject({ retryable: false, message: expect.stringContaining("rules for it have changed") });
+});
+
+it("sends an approved form with its files, fixed parameters and all, when nothing changed", async () => {
+  const bodies: string[] = [];
+  const { session, gate } = await over(
+    { writes: { "POST /a": { ...change, fixedQuery: { safe: "true" } } } },
+    { "POST /a": { query: { safe: { schema: text } }, body: { form: true, schema: { type: "object", properties: { file: { $ref: "File" }, count: { type: "integer" } } } } } },
+    { fetch: async request => { bodies.push(request.url, await request.text()); return Response.json({}); } },
+  );
+  await session.request({ route: "POST /a", body: { count: 3 }, files: [{ field: "file", name: "a.txt", type: "text/plain", bytes: new Uint8Array([104, 105]) }] });
+  expect(await gate.applyActions(MAIN, [1])).toEqual({ applied: [1] });
+  expect(bodies[0]).toBe("https://example.test/a?safe=true");
+  expect(bodies[1]).toMatch(/name="count"\r\n\r\n3\r\n[^]*filename="a.txt"[^]*\r\n\r\nhi\r\n/);
+});
+
+it("does not quote an answer that is not JSON when a check reads it", async () => {
+  const error = await reader(connection, policy, async () => new Response("private text"))("/items").catch(String);
+  expect(error).toContain("not answered with JSON");
+  expect(error).not.toContain("private");
+});
+
+/** An applied custom action whose undo is `revert`, over storage another activation can open. */
+async function applied(revert: () => Promise<void>, storage = memoryStorage(), sign = { generation: "1" }) {
+  const actions = { edit: {
+    kind: { tag: "edit", label: "Edit" }, autoApprovable: false, delivery: "await-decision" as const,
+    describe: () => ({ title: "Edit", description: "", implementsRevert: true }), apply: async () => {}, revert,
+  } };
+  const made = await setup({ storage, actions, connect: async () => ({ ...connection, ...sign }) } as Partial<HttpGateOptions>);
+  return { ...made, storage, sign };
+}
+async function edited(revert: () => Promise<void>) {
+  const made = await applied(revert);
+  await made.session.submit((() => ({ kind: "edit", payload: {} })) as never);
+  await made.gate.applyActions(MAIN, [1]);
+  return made;
+}
+
+it("does not run an undo again that a crash or a lost answer cut short", async () => {
+  const entered = Promise.withResolvers<void>();
+  const dead = await edited(async () => { entered.resolve(); await new Promise(() => {}); });
+  void dead.gate.revertAction(1);
+  await entered.promise;
+  const revert = vi.fn(async () => {});
+  const next = await applied(revert, dead.storage);
+  expect(await next.gate.revertAction(1)).toMatchObject({ canRetry: false, message: expect.stringContaining("may have happened") });
+  expect(revert).not.toHaveBeenCalled();
+
+  const lost = await edited(async () => { throw new ActionOutcomeUnknownError("lost"); });
+  await expect(lost.gate.revertAction(1)).rejects.toThrow("lost");
+  expect(await lost.gate.revertAction(1)).toMatchObject({ canRetry: false });
+});
+
+it("undoes a change once, after a failure that did nothing, and only under the sign-in that made it", async () => {
+  let fails = true;
+  const revert = vi.fn(async () => { if (fails) throw new Error("nothing sent"); });
+  const { gate, sign } = await edited(revert);
+  sign.generation = "2";
+  expect(await gate.revertAction(1)).toMatchObject({ canRetry: false, message: expect.stringContaining("reconnected") });
+  expect(revert).not.toHaveBeenCalled();
+  sign.generation = "1";
+  await expect(gate.revertAction(1)).rejects.toThrow("nothing sent");
+  fails = false;
+  expect(await gate.revertAction(1)).toBeUndefined();
+  expect(await gate.revertAction(1)).toBeUndefined();
+  expect(revert).toHaveBeenCalledTimes(2);
+});
+
+it("does not lay a change asked for under an earlier sign-in over a later one's answer", async () => {
+  const sign = { ...connection };
+  const { session } = await over({
+    reads: { "GET /a": everything },
+    writes: { "POST /a": { ...change, subresources: [], overlay: { "GET /a": () => ({ waiting: true }) } } },
+  }, { "GET /a": {}, "POST /a": {} }, { connect: async () => ({ ...sign }) });
+  await session.request({ route: "POST /a" });
+  expect((await session.request({ route: "GET /a" })).data).toEqual({ waiting: true });
+  sign.generation = "2";
+  expect((await session.request({ route: "GET /a" })).data).toEqual({});
+});
+
+it("offers no query parameter of a change whose list is undefined", async () => {
+  const { session, queue } = await over({ writes: { "POST /a": { ...change, query: undefined } } }, { "POST /a": { query: { force: { schema: text } } } });
+  await expect(session.request({ route: "POST /a", query: { force: "true" } })).rejects.toThrow("cannot set force");
+  expect(queue.submitted).toEqual([]);
+});
+
+it("counts a form's files against the field they are for", async () => {
+  const files = (count: number) => Array.from({ length: count }, (_, index) =>
+    ({ field: "files", name: `${index}.txt`, type: "text/plain", bytes: new Uint8Array([1]) }));
+  const schema = { type: "object", properties: { files: { type: "array", items: { $ref: "File" }, minItems: 2, maxItems: 3 } } };
+  const { session } = await over({ writes: { "POST /a": change } }, { "POST /a": { body: { form: true, schema } } });
+  for (const count of [1, 4]) await expect(session.request({ route: "POST /a", files: files(count) })).rejects.toThrow("files takes at least 2 files, 3 at most");
+  expect((await session.request({ route: "POST /a", files: files(3) })).status).toBe(202);
+});
+
+it("asks about one item for a binding, with what that read always sends, and refuses several", async () => {
+  const urls: string[] = [];
+  const { session } = await over({
+    reads: { "GET /items/{id}": { ...everything, fixedQuery: { scope: "all of it" } } },
+    writes: { "POST /move": { ...change, unbound: undefined, bind: { project: { read: "GET /items/{id}", from: "response:project", with: { id: "body:ids[]" } } } } },
+  }, {
+    "GET /items/{id}": { path: { id: { schema: text } }, query: { scope: { schema: text } } },
+    "POST /move": { body: { schema: { type: "object", properties: { ids: { type: "array", items: text } } } } },
+  }, { fetch: async request => { urls.push(request.url); return Response.json({ project: "one" }); } });
+  await expect(session.request({ route: "POST /move", body: { ids: ["1", "2"] } })).rejects.toThrow("one item at a time");
+  expect(urls).toEqual([]);
+  expect((await session.request({ route: "POST /move", body: { ids: ["1", "1"] } })).status).toBe(202);
+  expect(urls).toEqual(["https://example.test/items/1?scope=all%20of%20it"]);
+});
+
+it("sends a read's form as a form, and a JSON body as the type its route takes", async () => {
+  const sent: Request[] = [];
+  const { session } = await over({ reads: { "POST /search": everything, "POST /match": everything } }, {
+    "POST /search": { body: { form: true, schema: { type: "object", properties: { image: { $ref: "File" } } } } },
+    "POST /match": { body: { type: "application/merge-patch+json", schema: { type: "object", properties: { q: text } } } },
+  }, { fetch: async request => { sent.push(request.clone() as Request); return Response.json({}); } });
+  await session.request({ route: "POST /search", files: [{ field: "image", name: "a.png", type: "image/png", bytes: new Uint8Array([7]) }] });
+  await session.request({ route: "POST /match", body: { q: "x" } });
+  expect(((await sent[0]!.formData()).get("image") as unknown as File).name).toBe("a.png");
+  expect(sent[1]!.headers.get("content-type")).toBe("application/merge-patch+json");
+});
+
+it("needs the headers a route requires from the connection, before it reads, asks or sends", async () => {
+  const fetch = vi.fn(async () => Response.json({}));
+  const sign = { ...connection, headers: {} as Record<string, string> };
+  const headers = ["API-Version"];
+  const { session, queue, gate } = await over(
+    { reads: { "GET /a": everything }, writes: { "POST /a": change } }, { "GET /a": { headers }, "POST /a": { headers } },
+    { fetch, connect: async () => ({ ...sign }) },
+  );
+  for (const route of ["GET /a", "POST /a"]) await expect(session.request({ route })).rejects.toThrow("API-Version");
+  expect([fetch.mock.calls.length, queue.submitted.length]).toEqual([0, 0]);
+  sign.headers = { "api-version": "2" };
+  await session.request({ route: "GET /a" });
+  await session.request({ route: "POST /a" });
+  sign.headers = {};
+  expect((await gate.applyActions(MAIN, [1])).applied).toEqual([]);
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+it.each(["repeat", "comma"] as const)("holds a %s list in a query to what its schema says of a list", array => {
+  const schema = { type: "array", items: { type: "integer" }, uniqueItems: true, maxItems: 2 };
+  const problem = (...values: string[]) => textProblem({ schema, array }, "ids", array === "comma" ? [values.join(",")] : values, {});
+  expect(problem("1", "2")).toBeUndefined();
+  expect(problem("1", "1")).toContain("twice");
+  expect(problem("1", "2", "3")).toContain("entries");
+});
+
+it("reads a path of nothing but braces in linear time", () => {
+  const began = performance.now();
+  expect(fillPath(`GET /${"{".repeat(200_000)}`, {})).toHaveLength(200_001);
+  expect(performance.now() - began).toBeLessThan(1000);
+});
+
+it("sends nothing when the read that places its item needs a header the connection lacks", async () => {
+  const fetch = vi.fn(async () => Response.json({ project: "one" }));
+  const { session, queue } = await over({
+    reads: { "GET /items": { ...everything, unbound: undefined, bind: { project: "response:project" } } },
+    writes: { "POST /a": { ...change, unbound: undefined, bind: { project: { read: "GET /items", from: "response:project" } } } },
+  }, { "GET /items": { headers: ["Api-Version"] }, "POST /a": {} }, { fetch });
+  await expect(session.request({ route: "POST /a" })).rejects.toThrow("Api-Version");
+  expect([fetch.mock.calls.length, queue.submitted.length]).toEqual([0, 0]);
+});
+
+it("does not send a change once a name of the binding leads somewhere else", async () => {
+  let owner = "one";
+  const sent: string[] = [];
+  const { gate, session } = await over({
+    pin: { project: { read: "GET /items", from: "response:project" } },
+    reads: { "GET /items": everything }, writes: { "POST /a": change },
+  }, { "GET /items": {}, "POST /a": {} }, { fetch: async request => { sent.push(request.method); return Response.json({ project: owner }); } });
+  await session.request({ route: "POST /a" });
+  owner = "two";
+  expect((await gate.applyActions(MAIN, [1])).failed).toBeDefined();
+  expect(sent).not.toContain("POST");
+});
+
+it("says under which sign-in a waiting custom action was asked for", async () => {
+  const actions = { edit: { kind: { tag: "edit", label: "Edit" }, autoApprovable: false, delivery: "await-decision",
+    describe: () => ({ title: "Edit", description: "", implementsRevert: false }), apply: async () => {} } };
+  const { session } = await setup({ actions } as Partial<HttpGateOptions>);
+  await session.submit((() => ({ kind: "edit", payload: null })) as never);
+  expect(session.pending()).toMatchObject([{ id: 1, generation: "1" }]);
+  // Its payload is its own, so a read must not take it for a request waiting to be laid over.
+  expect((await session.request(read)).status).toBe(200);
+});
+
+it("sends an approved form that was just under the size limit", async () => {
+  const bytes = new Uint8Array(900);
+  const form = new FormData();
+  form.append("file", new File([bytes], "a.bin", { type: "application/x" }));
+  const plain = await new Response(form).arrayBuffer();
+  // A boundary as short as a client may choose, which the gate's own is longer than.
+  const body = new TextDecoder("latin1").decode(plain).replaceAll(/-*formdata-[\w-]+?(?=--\r|\r)/g, "--x");
+  const schema = { type: "object", properties: { file: { type: "string", binary: true } } };
+  const { gate, session } = await over({ writes: { "POST /a": change } }, { "POST /a": { body: { form: true, schema } } },
+    { limits: { maxBodyBytes: body.length }, fetch: async () => Response.json({}) });
+  const asked = await session.fetch(new Request(policy.baseUrl + "/a", { method: "POST", headers: { "content-type": "multipart/form-data; boundary=x" }, body: Uint8Array.from(body, char => char.charCodeAt(0)) }));
+  expect(asked.status, await asked.clone().text()).toBe(202);
+  expect(await gate.applyActions(MAIN, [1])).toEqual({ applied: [1] });
 });

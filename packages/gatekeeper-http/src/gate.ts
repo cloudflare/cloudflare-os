@@ -13,9 +13,9 @@ import type {
 } from "@gadgets/gatekeeper-kit/actions";
 import type { AnyAction, GateActions, RevertOutcome } from "./custom";
 import { checkBounds, checkPins, OutOfBounds, reader, refusalOf } from "./bounds";
-import { bindingNames, bindSources, type Binding, type Comparison, type Input, type Read, type ReadRule, type Source, type Subresource } from "./policy";
+import { bindingNames, bindSources, type Binding, type Compared, type Comparison, type Input, type Read, type ReadRule, type Source, type Subresource } from "./policy";
 import { HIDDEN, redact } from "./redact";
-import { fillPath, MissingValue, parseRequest, subresourceIds, type Limits, type Parsed, type QueryRule, type Values } from "./routes";
+import { encodeBody, fillPath, MissingValue, parseRequest, subresourceIds, type Limits, type Parsed, type QueryRule, type Values } from "./routes";
 import { baseOf, follow, NotSent, saysMissing, send, type Connection, type Fetch } from "./send";
 import {
   asPending, canonical, createWrites, parse, pendingId, PENDING_ID, providerDetail, whileAsked, type GateDeps, type QueuedWrite,
@@ -81,8 +81,12 @@ export type GateSession<M extends Record<string, unknown> = {}> = Disposable & {
    * ended or the turn stopped. Two calls are two actions, however alike.
    */
   submit(prepare: (read: Read) => TaggedAction<M> | undefined | Promise<TaggedAction<M> | undefined>): Promise<number | undefined>;
-  /** The custom actions waiting in this view, oldest first. Take it before the read it is laid over. */
-  pending(): JournalEntry<TaggedAction<M>>[];
+  /**
+   * The custom actions waiting in this view, oldest first. Take it before the read it is laid over.
+   * `generation` is the sign-in one was asked for under: leave out those of another, which can no
+   * longer be approved.
+   */
+  pending(): (JournalEntry<TaggedAction<M>> & { readonly generation?: string })[];
   /**
    * Reports a read made beside the gate, such as of a log or a git pack, adding the policy's
    * `everyRead`. Call it before showing any of the answer: it throws once the session has ended.
@@ -120,7 +124,7 @@ export type HttpGate<M extends Record<string, unknown> = {}> = {
   applyActions(branch: BranchView, actions: number[], gitCache?: RpcStub<GitCache>): Promise<ApplyActionsResult>;
   stageActions(branch: BranchView, actions: number[]): Promise<void>;
   rejectAction(action: number): Promise<ActionRejection>;
-  /** Undoes an applied custom action that has a `revert`. A route's change cannot be undone. */
+  /** Undoes an applied custom action that has a `revert`, once, under the sign-in that made it. A route's change cannot be undone. */
   revertAction(action: number): Promise<RevertOutcome>;
   autoApprovableKinds(): ActionKind[];
   /** For cards and for guards in custom actions. */
@@ -164,10 +168,27 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
       return connection;
     },
   };
+  const answered = [
+    ...Object.entries(options.policy.writes ?? {}),
+    ...Object.entries(options.policy.reads).filter(([, { text }]) => text),
+  ].find(([, { bind }]) => bindSources(bind).some(([, source]) => typeof source === "string" && source.startsWith("response:")));
+  // Nothing reads those answers for the binding, so the rule would hold in name only.
+  if (answered) throw new Error(`"${answered[0]}" cannot be limited by its answer. Use { read, from } in its bind.`);
   const { policy, routes, binding, connect } = deps;
-  const parsed = async (request: Request, connection: Connection): Promise<Parsed | { refuse: string; status?: number }> => {
-    const made = await parseRequest(request, baseOf(connection, policy.baseUrl), routes, queryRule, deps.limits);
+  /** The header `route`, or a read that places what it names, needs and the connection lacks. */
+  const absentHeader = (route: string, connection: Connection): string | undefined => {
+    const supplied = new Headers(connection.headers);
+    const rule = own(policy.reads, route) ?? own(policy.writes ?? {}, route);
+    const asked = new Set([route, ...bindSources(rule?.bind).flatMap(([, source]) => typeof source === "string" ? [] : [source.read]),
+      ...Object.values(policy.pin ?? {}).map(({ read }) => read)]);
+    return routes.routes.filter(one => asked.has(one.route)).flatMap(({ headers = [] }) => headers).find(name => !supplied.get(name));
+  };
+  const parsed = async (request: Request, connection: Connection, limits = deps.limits): Promise<Parsed | { refuse: string; status?: number }> => {
+    const made = await parseRequest(request, baseOf(connection, policy.baseUrl), routes, queryRule, limits);
     if ("refuse" in made) return made;
+    // Without a version header, say, the provider may read the request as another version of it would.
+    const absent = absentHeader(made.compiled.route, connection);
+    if (absent) return { refuse: `the API requires a "${absent}" header, which the connection does not supply` };
     if (!own(policy.writes ?? {}, made.compiled.route)) return made;
     // Either would replace what is really there with what stood in for it. Only as a whole value:
     // a page may well say "[hidden]", and refusing that would leave it impossible to edit.
@@ -176,13 +197,19 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
     if (given.some(value => typeof value === "string" && PENDING_ID.test(value))) return { refuse: "it names something that is still waiting for approval" };
     return made;
   };
-  const writes = createWrites(deps, async (call, connection) => {
+  const writes = createWrites(deps, async (call, connection, limits) => {
     if (own(policy.reads, call.route)) return { refuse: `"${call.route}" is a read. Use read` };
-    return parsed(toRequest(call, routes, baseOf(connection, policy.baseUrl)), connection);
+    return parsed(toRequest(call, routes, baseOf(connection, policy.baseUrl)), connection, limits);
   });
   const everyRead = policy.everyRead.flatMap(rule =>
     subresourceIds(rule, { input: { path: {}, query: {}, body: undefined, files: [] }, binding }));
-  const queryRule = (route: string): QueryRule => own(policy.reads, route) ?? { query: [], ...own(policy.writes ?? {}, route) };
+  const queryRule = (route: string): QueryRule => {
+    const read = own(policy.reads, route);
+    if (read) return read;
+    const write = own(policy.writes ?? {}, route);
+    // A flag can skip a safety check, so leaving the list out offers none, however it is left out.
+    return { ...write, query: write?.query ?? [] };
+  };
 
   async function open(queue: RpcStub<ApprovalQueue>, branch?: BranchView): Promise<GateSession<M>> {
     let ended = false;
@@ -221,7 +248,10 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
     async function answerRead(connection: Connection, parsed: Parsed, rule: ReadRule<unknown, unknown>, authorize: Report): Promise<Response> {
       // Listed before the provider is asked: a change approved while this read runs then shows for a
       // moment as both, never as neither, which would have the caller ask for it again.
-      const waiting = session.pending().filter(({ action }) => action.kind.includes(" "));
+      // Only what could still be sent under this sign-in: another account's answer is not what a change
+      // asked for before a reconnect would alter, and approving that one is refused.
+      const waiting = session.pending().filter(({ id, action }) => action.kind.includes(" ")
+        && writes.isCurrent(id, action.payload, connection));
       const read = reader(connection, policy, sending);
       const values: Values = { input: parsed.input, binding };
       await checkBounds(rule, parsed.compiled, policy, values, read);
@@ -234,7 +264,7 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
       let answer = await send({
         method: method!, url: baseOf(connection, policy.baseUrl) + parsed.target,
         accept: rule.text ? "text/plain, */*;q=0.5" : undefined,
-        ...(parsed.input.body !== undefined && { body: JSON.stringify(parsed.input.body), contentType: "application/json" }),
+        ...encodeBody(parsed.compiled, parsed.input.body, parsed.files),
       }, connection, sending);
       if (rule.redirectTo && answer.status >= 300 && answer.status < 400) {
         answer = await follow(answer.headers.get("location"), rule.redirectTo, connection, sending) ?? answer;
@@ -375,7 +405,7 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
           return made as { kind: string; payload: unknown } | undefined;
         });
       },
-      pending: () => writes.customOf(session.pending()) as unknown as JournalEntry<TaggedAction<M>>[],
+      pending: () => writes.customOf(session.pending()) as unknown as (JournalEntry<TaggedAction<M>> & { generation?: string })[],
       observe: description => authorize({ ...description, subresources: [...everyRead, ...description.subresources ?? []] }),
       async previewChange(anchor) {
         const found = await writes.find(anchor, session.undecided());
@@ -386,11 +416,14 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
         if (!compare) return unavailable("This change has nothing to compare.");
         const title = writes.titleOf(write);
         let preview: ChangePreview;
+        let compared: Compared;
         try {
           const connection = await connect();
           if (generation !== connection.generation) {
             return unavailable(`The ${policy.provider} account was reconnected after this was asked for, so approving it will not send it.`);
           }
+          const absent = absentHeader(write.route, connection);
+          if (absent) return unavailable(`The API requires a "${absent}" header, which the connection does not supply.`);
           const read = reader(connection, policy, sending);
           await checkPins(policy, binding, read);
           await checkBounds({ bind, unbound }, routes.routes.find(({ route }) => route === write.route)!, policy,
@@ -400,10 +433,10 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
             return unavailable("What is live now rules this change out.");
           }
           const stale = state !== undefined && canonical(await state(write.input as never, read, binding)) !== write.state;
-          const compared = await compare(write.input as never, read, binding);
+          compared = await compare(write.input as never, read, binding);
           preview = {
             state: "waiting", title, stale,
-            comparison: compared.map(({ label, before, after }) => ({ label, before: String(before), after: String(after) })),
+            comparison: compared.comparison.map(({ label, before, after }) => ({ label, before: String(before), after: String(after) })),
           };
         } catch {
           return unavailable("What is live now could not be read. Try again.");
@@ -411,7 +444,11 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
         try {
           await authorize({
             title: "What is live, beside a waiting change", description: `Shown in the preview of "${title}". Nothing was changed.`,
-            subresources: [...everyRead, ...subresources.flatMap(rule => subresourceIds(rule, writes.valuesOf(write)))],
+            subresources: [
+              ...everyRead,
+              ...subresources.flatMap(rule => subresourceIds(rule, writes.valuesOf(write))),
+              ...compared.subresources,
+            ],
           });
         } catch {
           return unavailable("Not everyone in this workspace may see what is live, so it is not compared here.");
@@ -503,17 +540,18 @@ function toRequest(
     if (comma && texts.some(text => text.includes(","))) throw new NotSent(`a value of "${name}" cannot contain ","`);
     for (const text of comma && texts.length > 0 ? [texts.join(",")] : texts) url.searchParams.append(name, text);
   }
-  if (!files) {
+  const form = compiled?.body?.form;
+  if (form ? body === undefined && !files?.length : !files) {
     return new Request(url, {
       method, ...(body !== undefined && { body: toJson(body), headers: { "content-type": "application/json" } }),
     });
   }
-  const form = new FormData();
+  const data = new FormData();
   for (const [name, value] of Object.entries((body ?? {}) as Record<string, unknown>)) {
-    if (value !== undefined) form.append(name, typeof value === "string" ? value : toJson(value));
+    if (value !== undefined) data.append(name, typeof value === "string" ? value : toJson(value));
   }
-  for (const { field, name, type, bytes } of files) form.append(field, new File([bytes as BufferSource], name, { type }));
-  return new Request(url, { method, body: form });
+  for (const { field, name, type, bytes } of files ?? []) data.append(field, new File([bytes as BufferSource], name, { type }));
+  return new Request(url, { method, body: data });
 }
 
 export { HIDDEN, pendingId };

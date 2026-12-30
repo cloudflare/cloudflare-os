@@ -15,7 +15,7 @@ import type { GateCall } from "./gate";
 import { checkBounds, checkPins, OutOfBounds, reader, refusalOf } from "./bounds";
 import type { AnyPolicy, Comparison, Input, PendingWrite, Read, WriteRule } from "./policy";
 import { redact } from "./redact";
-import { withoutUnsent, type CompiledRoutes, type Limits, type Parsed, type Values } from "./routes";
+import { encodeBody, withoutUnsent, type CompiledRoutes, type Limits, type Parsed, type Values } from "./routes";
 import { type Answer, baseOf, type Connection, type Fetch, isLimited, NotSent, send } from "./send";
 
 /** A change as it was checked, which is exactly what approving it sends. */
@@ -71,6 +71,7 @@ export const canonical = (value: unknown): string => JSON.stringify(value, (_, i
 export const pendingId = (action: number): string => `waiting-for-approval-${action}`;
 export const PENDING_ID = /^waiting-for-approval-\d+$/;
 
+/** Per undone action: `true` once undone, `"started"` while an undo may have reached the provider. */
 const REVERTED = "http-gate:reverted:";
 const FILE_GRACE_MS = 60 * 60 * 1000;
 const DENY_FIRST = "Deny this request before approving newer ones.";
@@ -80,7 +81,7 @@ const DENY_FIRST = "Deny this request before approving newer ones.";
 const isLost = (status: number): boolean => status === 408 || status >= 500 || (status >= 300 && status < 400);
 
 export function createWrites(
-  deps: GateDeps, parseCall: (call: GateCall, connection: Connection) => Promise<Parsed | { refuse: string }>,
+  deps: GateDeps, parseCall: (call: GateCall, connection: Connection, limits?: Limits) => Promise<Parsed | { refuse: string }>,
 ) {
   const { policy, routes, storage, binding, connect, fetch, vendorId, limits } = deps;
   const journal: Journal = new ActionJournal(storage.kv, { namespace: "http-gate" });
@@ -147,19 +148,25 @@ export function createWrites(
     };
   }
 
-  async function bodyOf(write: SavedWrite, bytesOf: (index: number) => Promise<Uint8Array>): Promise<{ body?: BodyInit; contentType?: string }> {
-    if (!compiledFor.get(write.route)?.body?.form) {
-      return sentBody(write) === undefined ? {}
-        : { body: JSON.stringify(sentBody(write)), contentType: "application/json" };
+  /**
+   * Whether the policy would still make exactly this request of what was asked. A release can remove
+   * a parameter or fix one between the asking and the approval, and the person approved this text.
+   */
+  async function stillStands(write: SavedWrite, connection: Connection, files: Uint8Array[]): Promise<boolean> {
+    const { fixedQuery = {}, unsent } = ruleOf(write.route);
+    const { path, query, body } = write.input;
+    try {
+      const now = await parseCall({
+        route: write.route, path, body,
+        query: Object.fromEntries(Object.entries(query).filter(([name]) => !Object.hasOwn(fixedQuery, name))),
+        ...(write.files && { files: write.files.map(({ field, name, type }, index) => ({ field, name, type, bytes: files[index]! })) }),
+        // It was under the limit as it came. Written again, a form can be some bytes longer.
+      }, connection, { ...limits, maxBodyBytes: Infinity });
+      if ("refuse" in now || now.compiled.route !== write.route || now.target !== write.target) return false;
+      return canonical(withoutUnsent(now.input.body, unsent ?? {}, now.compiled)) === canonical(sentBody(write));
+    } catch {
+      return false;
     }
-    const form = new FormData();
-    for (const [name, value] of Object.entries((sentBody(write) ?? {}) as Record<string, unknown>)) {
-      form.append(name, typeof value === "string" ? value : JSON.stringify(value));
-    }
-    for (const [index, { field, name, type }] of write.input.files.entries()) {
-      form.append(field, new File([await bytesOf(index) as BufferSource], name, { type }));
-    }
-    return { body: form };
   }
 
   /**
@@ -174,6 +181,11 @@ export function createWrites(
     const stop = (why: string): never => { throw new SendFailed("refused", `${name} was not sent: ${why}.`); };
     if (connection.generation !== generation || baseOf(connection, policy.baseUrl) !== write.base) {
       return stop(`the ${policy.provider} account was disconnected or reconnected after it was asked for`);
+    }
+    const files = await Promise.all(write.input.files.map((_, index) => bytesOf(index)));
+    // One a custom action makes was built from the policy just now.
+    if (write.queuedAt && !await stillStands(write, connection, files)) {
+      return stop("this gatekeeper's rules for it have changed since it was asked for");
     }
     const read = reader(connection, policy, fetch);
     try {
@@ -191,7 +203,9 @@ export function createWrites(
       // Nothing was sent. The cause can quote what is live, so it is not repeated here.
       throw new SendFailed("not-sent", `${name} was not sent: what is live could not be checked. Try again.`);
     }
-    const out = { method: write.route.split(" ")[0]!, url: write.base + write.target, ...await bodyOf(write, bytesOf) };
+    const out = { method: write.route.split(" ")[0]!, url: write.base + write.target,
+      ...encodeBody(compiledFor.get(write.route)!, sentBody(write), write.input.files.map((file, index) => ({ ...file, bytes: files[index]! }))),
+    };
     let answer: Answer | undefined;
     let lostBefore = false;
     for (let attempts = rule.retryPolicy === "idempotent" ? 2 : 1; attempts > 0; attempts--) {
@@ -434,11 +448,16 @@ export function createWrites(
       return session.submit(made.kind, made.payload as SavedWrite, { fence: { generation: connection.generation } });
     },
     /**
-     * Undoes an applied change under the current sign-in, since the user asks for it now. Remembered
-     * once done, so that asking again after a lost answer does not undo something newer.
+     * Undoes an applied change, under the sign-in that made it. Remembered once done, so that asking
+     * again after a lost answer does not undo something newer.
      */
     revertAction: (id: number): Promise<RevertOutcome> => actions.runExclusive(async () => {
-      if (storage.kv.get(`${REVERTED}${id}`)) return undefined;
+      const key = `${REVERTED}${id}`;
+      const undone = storage.kv.get<unknown>(key);
+      if (undone === "started") {
+        return { message: "An earlier undo was cut short, so it may have happened. Check what is live.", canRetry: false };
+      }
+      if (undone) return undefined;
       const record = journal.get(id);
       const revert = record?.state === "applied" ? custom[record.action.kind]?.revert : undefined;
       if (!record || !revert) return { message: "This change cannot be undone automatically.", canRetry: false };
@@ -446,22 +465,36 @@ export function createWrites(
       let outcome: RevertOutcome;
       try {
         const { generation } = await connect();
+        // The payload names what that account changed, which in another one can be something else.
+        if (record.fence?.generation !== generation) {
+          return { message: `The ${policy.provider} account was reconnected after this was done, so it cannot be undone here.`, canRetry: false };
+        }
+        // Before the hook, as a claim is for an apply: cut short, it must not simply run again.
+        storage.kv.put(key, "started");
         outcome = await revert(record.action.payload, hostFor(generation, run), { id, fence: { generation } });
       } catch (error) {
+        const unknown = !(error instanceof Retry) && (run.landed || error instanceof ActionOutcomeUnknownError
+          || (error instanceof SendFailed && error.outcome === "unknown"));
+        if (!unknown) storage.kv.delete(key);
         if (error instanceof NotSent) return { message: `Not undone: ${error.message}.`, canRetry: true };
+        if (error instanceof Retry) return { message: error.message, canRetry: true };
         if (!(error instanceof SendFailed)) throw error;
-        return { message: error.message, canRetry: !run.landed && error.outcome === "not-sent" };
+        return { message: error.message, canRetry: !unknown && error.outcome === "not-sent" };
       }
       if (outcome?.message === undefined) {
-        storage.kv.put(`${REVERTED}${id}`, true);
+        storage.kv.put(key, true);
         journal.retire(id);
-      }
+      } else if (outcome.canRetry || !run.landed) storage.kv.delete(key);
       return outcome;
     }),
     /** The custom ones of what a session has waiting. */
-    customOf: <T extends { action: { kind: string } }>(entries: readonly T[]): T[] => entries.filter(one => !isRoute(one)),
+    customOf: <T extends { id: number; action: { kind: string } }>(entries: readonly T[]): (T & { generation?: string })[] =>
+      entries.filter(one => !isRoute(one)).map(one => ({ ...one, generation: journal.get(one.id)?.fence?.generation })),
     autoApprovableKinds: () => actions.autoApprovableKinds(),
     ruleOf, valuesOf, titleOf,
+    /** Whether a waiting change could still be sent under this sign-in. */
+    isCurrent: (id: number, write: SavedWrite, connection: Connection): boolean =>
+      journal.get(id)?.fence?.generation === connection.generation && write.base === baseOf(connection, policy.baseUrl),
     /** The waiting change an approval card's anchor names. */
     async find(anchor: string, entries: readonly JournalEntry<TaggedAction<Writes>>[]): Promise<{ write: SavedWrite; generation?: string } | undefined> {
       for (const { id, action } of entries.filter(isRoute)) {

@@ -107,6 +107,22 @@ function itemsOf(schema: JsonSchema, definitions: Definitions): JsonSchema[] {
   ];
 }
 
+/** Which files a form's field takes, through `$ref` and `allOf`, or `undefined` when it takes none. */
+export function filesOf(schema: JsonSchema, definitions: Definitions): { list: boolean; min: number; max: number } | undefined {
+  const parts = (part: JsonSchema): JsonSchema[] => {
+    const resolved = resolveSchema(part, definitions);
+    return [resolved, ...(resolved.allOf ?? []).flatMap(parts)];
+  };
+  const all = parts(schema);
+  if (all.some(({ binary }) => binary)) return { list: false, min: 0, max: 1 };
+  if (!all.some(({ items }) => items && parts(items).some(({ binary }) => binary))) return undefined;
+  return {
+    list: true,
+    min: Math.max(...all.map(({ minItems = 0 }) => minItems)),
+    max: Math.min(...all.map(({ maxItems = Infinity }) => maxItems)),
+  };
+}
+
 /** The path of a field that no schema lists, or that only the provider sets, if there is one. */
 function unknownField(
   schemas: readonly JsonSchema[], value: unknown, at: string, definitions: Definitions,
@@ -238,7 +254,11 @@ export function textProblem(
     const problems = items.flatMap(item => forms(text).map(value => mismatch(item, value, name, definitions)));
     return problems.length === 0 || problems.includes(undefined) ? undefined : problems[0];
   });
-  return wrong ?? boundsProblem(resolveSchema(schema, definitions), values, name);
+  if (wrong) return wrong;
+  // The list as a body would hold it, so that what the schema says of a whole list holds here too.
+  const list = values.map(text => forms(text).find(value =>
+    items.some(item => mismatch(item, value, name, definitions) === undefined)) ?? text);
+  return mismatch(schema, list, name, definitions);
 }
 
 /** Why a query string does not fit its schema, or `undefined` when it does. */

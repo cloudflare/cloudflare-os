@@ -35,7 +35,12 @@ export function reader(connection: Connection, policy: AnyPolicy, fetch: Fetch):
     // "You may not see it" gets the answer of "it is not yours", in a hook as in a binding. An outage stays an outage.
     if (saysMissing({ status, headers, text })) throw new OutOfBounds();
     if (status !== 200 || text === undefined) throw new Error(`a check of what is live answered HTTP ${status}`);
-    return JSON.parse(text);
+    try {
+      return JSON.parse(text);
+    } catch {
+      // A parser's own message quotes the text, and this one reaches logs and approval cards.
+      throw new Error("A check of what is live was not answered with JSON.");
+    }
   };
   read.used = false;
   return read;
@@ -69,12 +74,16 @@ export async function checkBounds(
         established = true;
         if (response !== undefined) continue;
         const named = Object.fromEntries(Object.entries(source.with ?? {}).map(([param, from]) => {
-          const [id] = attempt(() => readSource(from, values)) ?? [];
+          const [id, ...more] = new Set(attempt(() => readSource(from, values)));
+          // Asking about the first of several would let the rest through unchecked.
+          if (more.length > 0) {
+            throw new NotSent(`this connection covers one ${name}: ${from.replace(":", " ")} can name one item at a time`);
+          }
           if (id === undefined) throw new NotSent(`this connection covers one ${name}: ${from.replace(":", " ")} has to say which item this is`);
           return [param, id];
         }));
         asks.push(async () => {
-          const asked = await read(fillPath(source.read, { ...input.path, ...named }));
+          const asked = await read(guardPath(policy, source.read, { ...input.path, ...named }));
           expectAll(source.from, { ...values, response: asked }, fixed);
         });
       } else if (source.startsWith("response:")) {
@@ -95,13 +104,19 @@ export async function checkBounds(
   for (const ask of asks) await ask();
 }
 
+/** Where a check asks one of the policy's reads, with what that read always sends. */
+function guardPath(policy: AnyPolicy, route: string, path: Readonly<Record<string, string>>): string {
+  const query = new URLSearchParams(policy.reads[route]?.fixedQuery).toString().replaceAll("+", "%20");
+  return fillPath(route, path) + (query && `?${query}`);
+}
+
 /** Fails when a name the binding holds now leads to something else. */
 export async function checkPins(policy: AnyPolicy, binding: Values["binding"], read: Read): Promise<void> {
   for (const [name, { read: route, from }] of Object.entries(policy.pin ?? {})) {
     // An account-wide binding has no one item to check. `createHttpGate` had it say so.
     if (binding[name] === undefined) continue;
     const input = { path: binding, query: {}, body: undefined, files: [] };
-    const asked = await read(fillPath(route, binding));
+    const asked = await read(guardPath(policy, route, binding));
     expectAll(from, { input, binding, response: asked }, binding[name]!);
   }
 }

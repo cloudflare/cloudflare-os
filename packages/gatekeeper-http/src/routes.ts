@@ -2,7 +2,7 @@
 
 import { pathSegment } from "@gadgets/gatekeeper-kit/endpoint";
 import type { FileInfo, Input, ReadRule, Source, Subresource } from "./policy";
-import { bodyProblem, isObject, queryProblem, textProblem, type Definitions, type JsonSchema, type Param } from "./schema";
+import { bodyProblem, filesOf, isObject, queryProblem, textProblem, type Definitions, type JsonSchema, type Param } from "./schema";
 import { formatSubresourceId } from "@gadgets/gatekeeper-kit/subresource-ids";
 
 /** What the compiler keeps of one operation the policy names. */
@@ -11,10 +11,13 @@ export type CompiledRoute = {
   route: string;
   path: Record<string, Param>;
   query: Record<string, Param>;
-  /** Headers the description requires, which the connection has to supply. */
+  /** Headers the description requires. A request is refused while the connection does not supply them. */
   headers?: string[];
-  /** `unsentOnly` is for a route that takes no body, whose policy adds fields for `check` alone. */
-  body?: { form?: true; required?: boolean; unsentOnly?: true; schema: JsonSchema };
+  /**
+   * `type` is the JSON media type to send where it is not `application/json`. `unsentOnly` is for a
+   * route that takes no body, whose policy adds fields for `check` alone.
+   */
+  body?: { form?: true; type?: string; required?: boolean; unsentOnly?: true; schema: JsonSchema };
 };
 
 /** The compiler's `routes.json`. */
@@ -94,7 +97,7 @@ export function findRoute(
 
 /** Fills a route's path, encoding each value so that it stays one segment. */
 export const fillPath = (route: string, path: Readonly<Record<string, string>>): string =>
-  route.slice(route.indexOf(" ") + 1).replace(/\{([^}]+)\}/g, (_, name: string) => {
+  route.slice(route.indexOf(" ") + 1).replace(/\{([^{}]+)\}/g, (_, name: string) => {
     if (!Object.hasOwn(path, name)) throw new Error(`"${route}" needs a ${name}.`);
     return pathSegment(path[name]!);
   });
@@ -115,36 +118,58 @@ async function readForm(
   for (const [field, part] of form as unknown as Iterable<[string, string | File]>) {
     const described = Object.hasOwn(schema.properties ?? {}, field) ? schema.properties![field]! : undefined;
     if (!described) return { refuse: `the form cannot set ${field}` };
-    const binary = described.binary ?? described.items?.binary ?? false;
+    const takes = filesOf(described, definitions);
     if (typeof part === "string") {
-      if (binary) return { refuse: `${field} has to be a file` };
+      if (takes) return { refuse: `${field} has to be a file` };
       if (Object.hasOwn(body, field)) return { refuse: `${field} is given more than once` };
       // A form writes numbers and objects as text, so a value is read as what its schema allows.
       let value: unknown = part;
-      if (textProblem({ schema: described }, field, [part], definitions) !== undefined || /^[[{]/.test(part)) {
+      if (bodyProblem(described, part, definitions) !== undefined || /^[[{]/.test(part)) {
         try { value = JSON.parse(part); } catch { /* Stays text, which the schema then refuses. */ }
       }
       body[field] = value;
       continue;
     }
-    if (!binary) return { refuse: `${field} cannot be a file` };
+    if (!takes) return { refuse: `${field} cannot be a file` };
     if (files.length === maxFiles) return { refuse: `a form can hold at most ${maxFiles} files` };
     if (!FILE_NAME.test(part.name)) return { refuse: `"${field}" needs a plain file name` };
-    if (!described.items && files.some(file => file.field === field)) return { refuse: `${field} is given more than once` };
+    if (!takes.list && files.some(file => file.field === field)) return { refuse: `${field} is given more than once` };
     const content = new Uint8Array(await part.arrayBuffer());
     files.push({ field, name: part.name, type: part.type || "application/octet-stream", size: content.length, bytes: content });
+  }
+  // The fields are taken out of the schema before the rest is checked against it, and their counts too.
+  for (const field of new Set(files.map(file => file.field))) {
+    const { min, max } = filesOf(schema.properties![field]!, definitions)!;
+    const count = files.filter(file => file.field === field).length;
+    if (count < min || count > max) {
+      return { refuse: `${field} takes ${min > 0 ? `at least ${min}` : "any number of"} files${max < Infinity ? `, ${max} at most` : ""}` };
+    }
   }
   return { body, files };
 }
 
 /** `schema` with the file fields taken out, which are checked as files rather than values. */
-function withoutFiles(schema: JsonSchema, files: readonly UploadedFile[]): JsonSchema {
-  const values = Object.entries(schema.properties ?? {}).filter(([, s]) => !s.binary && !s.items?.binary);
+export function withoutFiles(schema: JsonSchema, files: readonly Pick<UploadedFile, "field">[], definitions: Definitions): JsonSchema {
+  const values = Object.entries(schema.properties ?? {}).filter(([, s]) => !filesOf(s, definitions));
   const given = new Set(files.map(file => file.field));
   return {
     ...schema, properties: Object.fromEntries(values),
     required: schema.required?.filter(name => !given.has(name)),
   };
+}
+
+/** A request's body as its route sends it, whether it reads or changes something. */
+export function encodeBody(
+  route: CompiledRoute, body: unknown, files: readonly (Pick<UploadedFile, "field" | "name" | "type"> & { bytes: Uint8Array })[],
+): { body?: BodyInit; contentType?: string } {
+  if (body === undefined && files.length === 0) return {};
+  if (!route.body?.form) return { body: JSON.stringify(body), contentType: route.body?.type ?? "application/json" };
+  const form = new FormData();
+  for (const [name, value] of Object.entries((body ?? {}) as Record<string, unknown>)) {
+    form.append(name, typeof value === "string" ? value : JSON.stringify(value));
+  }
+  for (const { field, name, type, bytes } of files) form.append(field, new File([bytes as BufferSource], name, { type }));
+  return { body: form };
 }
 
 /** The body to send: what the caller gave, without the fields that are only for `check`. */
@@ -215,7 +240,7 @@ export async function parseRequest(
         return { refuse: "the body is not JSON" };
       }
     }
-    const problem = bodyProblem(route.body.form ? withoutFiles(route.body.schema, files) : route.body.schema, body, definitions);
+    const problem = bodyProblem(route.body.form ? withoutFiles(route.body.schema, files, definitions) : route.body.schema, body, definitions);
     if (problem) return { refuse: problem };
   } else if (route.body?.required) {
     return { refuse: "this route needs a body" };

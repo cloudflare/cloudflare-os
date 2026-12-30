@@ -53,7 +53,8 @@ export type Subresource<From extends string = Source> = Readonly<Record<string, 
 /**
  * Which value of a request or response has to equal the binding's. `read` names a `GET` route to ask
  * first, for a change to an item whose container only the item itself names. Its path takes the request's
- * path parameters, and `with` fills those that another part of the request holds.
+ * path parameters, and `with` fills those that another part of the request holds, which has to name one
+ * item: a request that names several is refused. The read goes out with its own rule's `fixedQuery`.
  */
 // In a `response:` path, `[]` is a page of items, each of which has to hold the value, and `[*]` is a
 // list of what one item belongs to, some entry of which has to be it: `response:items[].teams[*].id`.
@@ -73,7 +74,7 @@ export const bindingNames = (policy: Pick<AnyPolicy, "bind" | "pin" | "everyRead
   const required = new Set((policy.everyRead ?? []).flatMap(rule => Object.values(rule)).map(source => source.slice("binding:".length)));
   // A pin is asked for with these, so a binding that has to give the pin has to give them too.
   for (const name of required) {
-    for (const [, param] of policy.pin?.[name]?.read.matchAll(/\{([^}]+)\}/g) ?? []) required.add(param!);
+    for (const [, param] of policy.pin?.[name]?.read.matchAll(/\{([^{}]+)\}/g) ?? []) required.add(param!);
   }
   return [...new Set([...required, ...(policy.bind ?? []), ...Object.keys(policy.pin ?? {})])]
     .map(name => ({ name, required: required.has(name) }));
@@ -106,6 +107,11 @@ export type PendingWrite<I = Input> = {
 
 /** What a change replaces, for the approver who opens it. Drawn from live data and never stored. */
 export type Comparison = { label: string; before: string; after: string }[];
+/**
+ * What `compare` found, and whose data that is: an ID for every item it read that the rule's own
+ * `subresources` do not name, or `[]`. Only who may see all of them is shown the comparison.
+ */
+export type Compared = { comparison: Comparison; subresources: readonly string[] };
 
 type RouteRule = {
   /** What an agent calls it, such as `issues.list`. By default, from its tag and operation ID. */
@@ -209,8 +215,8 @@ export type WriteRule<S, O> = RouteRule & {
     [R in RouteOf<Operations<S>>]?:
       (response: ResponseOf<At<S, R>>, write: PendingWrite<InputOf<O>>, read: InputOf<At<S, R>>) => unknown;
   };
-  /** Compares the change with what is live, for `preview()`. */
-  compare?: (input: InputOf<O>, read: Read, binding: Binding) => Promise<Comparison>;
+  /** Compares the change with what is live, for `preview()`, and says whose data it read to do so. */
+  compare?: (input: InputOf<O>, read: Read, binding: Binding) => Promise<Compared>;
   /** Why a 2xx answer means the provider refused, for one that answers 200 with `ok: false`. */
   refusedBy?: (response: ResponseOf<O>) => string | undefined;
 };

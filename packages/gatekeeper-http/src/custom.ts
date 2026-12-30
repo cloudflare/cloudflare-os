@@ -50,7 +50,11 @@ export type RevertOutcome = void | { message?: string; canRetry?: boolean; resta
  * short stays unknown unless its `recover` can tell what became of it.
  */
 export type GateAction<P> = Omit<ActionDefinition<P, GateHost>, "claimBeforeApply"> & {
-  /** Undoes an applied change. Declaring it keeps the record, with what `apply` returned as `action`. */
+  /**
+   * Undoes an applied change, under the sign-in that made it: after a reconnect it is refused. Declaring
+   * it keeps the record, with what `apply` returned as `action`. One cut short, or that throws an
+   * unknown outcome, is not run again. Throw `Retry` once everything is back as it was.
+   */
   revert?(payload: P, gate: GateHost, ctx: ActionContext): Promise<RevertOutcome>;
 };
 
