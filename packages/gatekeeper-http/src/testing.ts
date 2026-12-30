@@ -148,13 +148,13 @@ function sample(
   return parts[0] ?? null;
 }
 
-/** Puts `value(positions)` at a path of `doc`, making what leads there. Each list on the way gets two entries. */
+/** Puts `value(positions)` at a path of `doc`, making what leads there. Each list on the way gets two entries, alike where it had one. */
 function place(doc: unknown, path: string, value: (at: number[]) => unknown): unknown {
   const put = (node: unknown, [step, ...rest]: string[], at: number[]): unknown => {
     if (step === undefined) return value(at);
     if (step === "[]") {
       const list = Array.isArray(node) ? node : [];
-      return [0, 1].map(i => put(list[i], rest, [...at, i]));
+      return [0, 1].map(i => put(list[i] ?? list[0], rest, [...at, i]));
     }
     return { ...(isObject(node) ? node : {}), [step]: put(isObject(node) ? node[step] : undefined, rest, at) };
   };
@@ -299,7 +299,7 @@ export function createGateSecurityTests(options: GateSecurityOptions): GateCase[
       policy: testPolicy, routes, binding: limits, storage, vendorId: "gate-security-tests",
       connect: async () => {
         made.onConnect?.();
-        return { generation: made.generation, headers: { ...needed, authorization: `Bearer ${TOKEN}` }, secrets: [TOKEN] };
+        return { generation: made.generation, headers: { ...needed, authorization: `Bearer ${TOKEN}`, "x-connection-key": TOKEN }, secrets: [TOKEN] };
       },
       fetch: async request => {
         sent.push(request.clone() as Request);
@@ -410,7 +410,7 @@ export function createGateSecurityTests(options: GateSecurityOptions): GateCase[
     const method = route.split(" ")[0]!;
     return new Request(url, {
       method, headers: { ...(body !== undefined && !(body instanceof FormData) && { "content-type": "application/json" }), ...headers },
-      ...(body !== undefined && method !== "GET" && { body: typeof body === "string" || body instanceof FormData ? body : JSON.stringify(body) }),
+      ...(body !== undefined && method !== "GET" && method !== "HEAD" && { body: typeof body === "string" || body instanceof FormData ? body : JSON.stringify(body) }),
     });
   }
   async function refused(w: World, response: Response, what: string): Promise<void> {
@@ -498,6 +498,8 @@ export function createGateSecurityTests(options: GateSecurityOptions): GateCase[
     await accepted(await openWorld(undefined, limitsFor([route!])), route!);
     const path = pathOf(route!, call.path) + queryOf(route!, call.query);
     for (const url of [`https://elsewhere.test${path}`, `${base.replace("://", "://someone:pass@")}${path}`, `${base}x${path}`, `${new URL(base).origin}/`]) {
+      // A description can offer the base URL itself.
+      if (new URL(url).href === `${base}/` && routes.routes.some(({ route: one }) => one.endsWith(" /"))) continue;
       const w = await openWorld(undefined, limitsFor([route!]));
       let request: Request;
       try { request = requestOf(route!, url, payload(call)); } catch { continue; }
@@ -547,7 +549,7 @@ export function createGateSecurityTests(options: GateSecurityOptions): GateCase[
         w = await world();
         await refused(w, await raw(w, route, pathOf(route, call.path) + queryOf(route, { ...call.query, [name]: undefined }, [[name, String(first)], [name, String(first)]]), payload(call)), `${name} twice`);
       }
-      if (route.startsWith("GET ")) return;
+      if (/^(GET|HEAD) /.test(route)) return;
       if (compiled.body?.form) {
         w = await world();
         await refused(w, await raw(w, route, good, "x=1", { "content-type": "application/x-www-form-urlencoded" }), "a body that is no form");
@@ -681,9 +683,17 @@ export function createGateSecurityTests(options: GateSecurityOptions): GateCase[
     const world = (answer?: World["answer"]) => openWorld(answer, limitsFor([route]));
     const schema = testing.responses[route];
 
+    // The route's own answer, or the one given for a check that asks it, with `more` placed in it.
+    const given = (more: Record<string, (at: number[]) => unknown> = {}): unknown => {
+      const { path, query } = callFor(route);
+      const asked = new URLSearchParams(queryOf(route, { ...query, ...rule.fixedQuery }));
+      asked.sort();
+      const own = respond?.(pathOf(route, path) + (asked.size > 0 ? `?${asked.toString().replaceAll("+", "%20")}` : ""), false);
+      return own === undefined ? answerFor(route, more) : Object.keys(more).length === 0 ? own : answerFor(route, more, () => own);
+    };
     add(`${route}: sends only the gate's own headers, and passes back none of the provider's cookies`, async () => {
       const w = await world((_request, at) => at === route
-        ? new Response(rule.text ? "text" : JSON.stringify(answerFor(route)), { headers: { "set-cookie": SECRET, "x-internal": SECRET } }) : undefined);
+        ? new Response(rule.text ? "text" : JSON.stringify(given()), { headers: { "set-cookie": SECRET, "x-internal": SECRET } }) : undefined);
       const call = callFor(route);
       const response = await raw(w, route, pathOf(route, call.path) + queryOf(route, call.query), payload(call),
         { authorization: "Bearer mine", "x-http-method-override": "DELETE", "x-tenant": "other" });
@@ -700,10 +710,9 @@ export function createGateSecurityTests(options: GateSecurityOptions): GateCase[
       const paths = schema ? secretPaths(policy, route, schema, testing.definitions) : [];
       const echo = (doc: unknown): unknown => Array.isArray(doc) ? doc.map(echo) : isObject(doc) ? { ...doc, echoed: `token ${TOKEN}`, undocumented_secret: SECRET } : doc;
       for (const path of [undefined, ...paths]) {
-        const doc = echo(answerFor(route, path === undefined ? {} : { [path]: () => SECRET }));
         for (const status of [200, 400, 403, 404, 500]) {
           const w = await world((_request, at) => at === route
-            ? rule.text ? new Response(`${TOKEN} ${encodeURIComponent(TOKEN)}`, { status }) : Response.json(doc, { status }) : undefined);
+            ? rule.text ? new Response(`${TOKEN} ${encodeURIComponent(TOKEN)}`, { status }) : Response.json(echo(path === undefined ? given() : given({ [path]: () => SECRET })), { status }) : undefined);
           const call = callFor(route);
           const response = await raw(w, route, pathOf(route, call.path) + queryOf(route, call.query), payload(call));
           check(status !== 200 || path !== undefined || response.ok, `The read was refused: ${await response.clone().text()}`);
@@ -719,12 +728,12 @@ export function createGateSecurityTests(options: GateSecurityOptions): GateCase[
         const host = rule.redirectTo![0]!.replace("*.", "sample.");
         const call = callFor(route);
         for (const [location, allowed] of [[`https://${host}/log`, true], [`http://${host}/log`, false], [`https://${host}.elsewhere.test/log`, false], ["https://elsewhere.test/log", false]] as const) {
-          const w = await world((request, at) => at === route ? new Response(null, { status: 302, headers: { location } })
-            : request.url === location ? new Response("the log") : undefined);
+          const w = await world((request, at) => request.url === location ? new Response("the log")
+          : at === route ? new Response(null, { status: 302, headers: { location } }) : undefined);
           const response = await raw(w, route, pathOf(route, call.path) + queryOf(route, call.query), payload(call));
           const followed = w.sent.filter(({ url }) => url === location);
           check(response.ok === allowed && followed.length === (allowed ? 1 : 0), `A redirect to ${location} answered HTTP ${response.status}`);
-          check(followed.every(({ headers }) => !headers.has("authorization")), "The redirect was sent the credentials");
+          check(followed.every(({ headers }) => [...headers.keys()].every(name => name === "accept")), "The redirect was sent the connection's headers");
         }
       });
     }
@@ -739,7 +748,7 @@ export function createGateSecurityTests(options: GateSecurityOptions): GateCase[
         if (boundOf(route).some(([name, from]) => from === source && binding[name] !== undefined)) continue;
         ids[path] = at => typed(idAt(path, at), schema, path);
       }
-      const doc = answerFor(route, ids);
+      const doc = given(ids);
       const call = callFor(route);
       const w = await world((_request, at) => at === route && !rule.text ? Response.json(doc) : undefined);
       await accepted(w, route);
@@ -877,6 +886,10 @@ export function createGateSecurityTests(options: GateSecurityOptions): GateCase[
       if (sent !== undefined) {
         const shown = description.fields?.find(({ label }) => label === "Request body");
         check(shown?.kind === "json" && (shown.truncated || JSON.stringify(JSON.parse(shown.value)) === JSON.stringify(sent)), "The card does not show the exact body");
+      }
+      for (const { field, name } of call.files ?? []) {
+        const listed = description.fields?.filter(({ label }) => label.startsWith(`File "${field}"`)).length;
+        check(listed === call.files!.filter(file => file.field === field).length && card.includes(name), `The card does not list the file ${name} of ${field}`);
       }
       check(!card.includes(LIVE) && !card.includes(TOKEN), "The card shows live data, which everyone who reads the log would see");
       check(description.actionKind?.tag === rule.kind.tag && typeof description.autoApprovable === "boolean", "The card has no auto-approval verdict");

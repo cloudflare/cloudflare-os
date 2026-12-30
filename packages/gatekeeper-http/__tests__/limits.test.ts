@@ -655,6 +655,23 @@ describe("generated cases on requests of every shape", () => {
     await only(suite(paths, { reads: { "GET /a": read } }), "sends only the gate's own headers");
   });
 
+  it("passes for a HEAD, and for a policy that offers the base URL itself", async () => {
+    const paths = { "/": { get: json() }, "/a": { head: json(), get: json() } };
+    for (const { run } of suite(paths, { reads: { "GET /": read, "HEAD /a": read } }, { binding: { account: "a" } })) await run();
+  });
+
+  it("gives a check that asks its own route the answer it was given for that", async () => {
+    const paths = { "/i/{i}": { get: { parameters: [path("i")], ...json({ type: "object", properties: { active: { type: "boolean" }, note: text } }) } } };
+    const check = async (_: unknown, get: any) => (await get("/i/sample")).active ? undefined : { refuse: "It is not active" };
+    for (const { run } of suite(paths, { reads: { "GET /i/{i}": { ...read, check } } },
+      { respond: (path: string) => path === "/i/sample" ? { active: true, note: "x" } : undefined })) await run();
+  });
+
+  it("follows a redirect to an address like the one that was asked", async () => {
+    const paths = { "/{i}": { get: { parameters: [path("i")], ...json() } } };
+    for (const { run } of suite(paths, { reads: { "GET /{i}": { ...read, text: true, redirectTo: ["v.test"] } } })) await run();
+  });
+
   it("says so when a comparison cannot be made", async () => {
     const cases = suite({ "/items": { post: { ...body({ title: text }), ...json() } } },
       { writes: { "POST /items": { ...write, subresources: [], compare: async () => { throw new Error("down"); } } } });
