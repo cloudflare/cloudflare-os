@@ -13,21 +13,22 @@ const resolve = (schema: JsonSchema, definitions: Definitions): JsonSchema => {
 };
 const partsOf = ({ allOf = [], anyOf = [], oneOf = [] }: JsonSchema): JsonSchema[] => [...allOf, ...anyOf, ...oneOf];
 
-/** Whether a schema, any it is made of, or the entries it holds are ones the description says are never sent. */
-function isWriteOnly(schema: JsonSchema, definitions: Definitions, seen = new Set<JsonSchema>()): boolean {
+/** Whether a schema, any it is made of, or the entries it holds are marked never sent, or secret. */
+function isMarked(schema: JsonSchema, definitions: Definitions, seen = new Set<JsonSchema>()): boolean {
   const s = resolve(schema, definitions);
   if (seen.has(s)) return false;
   seen.add(s);
   const entries = [s.items, s.additionalProperties].filter(one => typeof one === "object");
-  return s.writeOnly === true || [...partsOf(s), ...entries].some(part => isWriteOnly(part, definitions, seen));
+  return s.writeOnly === true || s.sensitive === true || [...partsOf(s), ...entries].some(part => isMarked(part, definitions, seen));
 }
 
 /**
- * The path of every field of a response that looks like a credential, or that the description marks
- * `writeOnly` and so should never have sent. A schema that holds itself is walked once.
+ * Every field of a response that looks like a credential, or that the description marks `writeOnly`,
+ * and so should never have sent, or `x-forge-sensitive`. Each has its path, and its name apart from
+ * that, since a name can hold dots. A schema that holds itself is walked once.
  */
-export function sensitivePaths(schema: JsonSchema, definitions: Definitions): string[] {
-  const found = new Set<string>();
+export function sensitivePaths(schema: JsonSchema, definitions: Definitions): { path: string; name: string }[] {
+  const found = new Map<string, { path: string; name: string }>();
   const walk = (at: string, node: JsonSchema, inside: readonly string[]): void => {
     if (node.$ref !== undefined) {
       if (inside.includes(node.$ref)) return;
@@ -38,7 +39,7 @@ export function sensitivePaths(schema: JsonSchema, definitions: Definitions): st
       const path = at === "" ? name : `${at}.${name}`;
       const resolved = resolve(field, definitions);
       // A flag such as `has_password` holds no credential.
-      if (isWriteOnly(field, definitions) || (SENSITIVE_NAME.test(name) && resolved.type !== "boolean")) found.add(path);
+      if (isMarked(field, definitions) || (SENSITIVE_NAME.test(name) && resolved.type !== "boolean")) found.set(JSON.stringify([path, name]), { path, name });
       walk(path, field, inside);
     }
     if (s.items) walk(`${at}[]`, s.items, inside);
@@ -46,7 +47,7 @@ export function sensitivePaths(schema: JsonSchema, definitions: Definitions): st
     for (const part of partsOf(s)) walk(at, part, inside);
   };
   walk("", schema, []);
-  return [...found];
+  return [...found.values()];
 }
 
 /** Every field of a request that is required but not described, so that the gate refuses a body with it and one without. */
@@ -235,17 +236,17 @@ export function lint(policy: AnyPolicy, { routes, testing, operations, problems:
           notes.push(`${name}: only the entries it answers with are held to the binding, so a count or an empty page can tell of others. Add a check of its query if it can name them. If the list is what an item belongs to, write [*]`);
         }
         const sensitive = response ? sensitivePaths(response, testing.definitions) : [];
-        const covers = (key: string, path: string): boolean =>
-          key === path || (key.startsWith("*.") && path.replace(/(\[\])+$/, "").split(".").at(-1) === key.slice(2));
-        const open = sensitive.filter(path => !(policy.redact ?? []).some(field => covers(`*.${field}`, path))
-          && !Object.keys(read.waive ?? {}).some(key => covers(key, path)));
-        if (open.length > 0) say(`shows what could be a credential: ${open.join(", ")}. List the name in redact, or in waive with the reason it is safe`);
+        const covers = (key: string, { path, name: field }: { path: string; name: string }): boolean =>
+        key === path || key === `*.${field}`;
+        const open = sensitive.filter(one => !(policy.redact ?? []).includes(one.name)
+          && !Object.keys(read.waive ?? {}).some(key => covers(key, one)));
+        if (open.length > 0) say(`shows what could be a credential: ${open.map(({ path }) => path).join(", ")}. List the name in redact, or in waive with the reason it is safe`);
         for (const [key, reason] of Object.entries(read.waive ?? {})) {
           if (!reason) say(`waive."${key}" needs a reason`);
           // A map of names people choose. Sensitive names the API itself describes in it still need their own.
           if (/(^|\.)\*$/.test(key) && response) {
             if (lookUp(response, key, testing.definitions) === "missing") say(`waive."${key}" is not a map the API describes with additionalProperties`);
-          } else if (!sensitive.some(path => covers(key, path))) say(`waive."${key}" matches nothing the API describes`);
+          } else if (!sensitive.some(one => covers(key, one))) say(`waive."${key}" matches nothing the API describes`);
         }
       } else {
         const write = policy.writes![name]!;
@@ -279,7 +280,7 @@ export function lint(policy: AnyPolicy, { routes, testing, operations, problems:
   for (const [bound, routes] of refused) notes.push(`a binding limited to one ${bound} is refused ${routes.join(", ")}`);
   for (const field of policy.redact ?? []) {
     const used = Object.values(testing.responses).some(schema =>
-      sensitivePaths(schema, testing.definitions).some(path => path.split(".").at(-1)?.replace(/(\[\])+$/, "") === field));
+      sensitivePaths(schema, testing.definitions).some(({ name }) => name === field));
     if (!used) notes.push(`redact: no response the policy offers describes a sensitive "${field}"`);
   }
   return problems;

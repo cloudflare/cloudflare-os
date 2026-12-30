@@ -60,7 +60,10 @@ export class Types {
       case "enum": return type.values.map(value => JSON.stringify(value)).join(" | ");
       case "array": {
         const item = this.print(type.elem, side, indent);
-        const joined = ["union", "intersection", "enum"].includes(type.elem.kind) && /[|&]/.test(item);
+        const { elem } = type;
+        // An object with fields beside those of any name is written as two types joined.
+        const joined = (["union", "intersection", "enum"].includes(elem.kind) && /[|&]/.test(item))
+          || (elem.kind === "object" && elem.extra !== undefined && !item.startsWith("Record<"));
         return joined ? `(${item})[]` : `${item}[]`;
       }
       case "union": return [...new Set(type.members.map(member => this.print(member, side, indent)))].join(" | ");

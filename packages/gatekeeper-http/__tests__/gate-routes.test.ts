@@ -11,6 +11,7 @@ import { lint } from "../forge/gate/lint";
 import { files } from "../forge/plugin/index";
 import { doc } from "../forge/plugin/types";
 import type { AnyPolicy } from "../src/policy";
+import { bodyProblem } from "../src/schema";
 
 const fixture = join(import.meta.dirname, "fixtures");
 const bin = join(import.meta.dirname, "..", "bin", "gate-routes.ts");
@@ -153,6 +154,91 @@ describe("what the compiler makes of a description", () => {
     ], responses: answers() } } }, rules);
     expect(problems).toBe("");
     expect(Object.keys(compiled.routes.routes[0]!.query)).toEqual(["ids", "any"]);
+  });
+
+  it("asks about a field marked x-forge-sensitive, whatever it is called", () => {
+    const marked = { "x-forge-sensitive": true };
+    for (const field of [{ type: "string", ...marked }, { $ref: "#/components/schemas/Hidden", ...marked }]) {
+      const schema = { type: "object", properties: { recovery: field } };
+      const paths = { "/a": { get: { responses: answers(schema) } } };
+      const rules = (more: object) => ({ reads: { "GET /a": { ...plain, name: "a.get", ...more } } });
+      const extra = { schemas: { Hidden: { type: "string" } } };
+      expect(make(paths, rules({}), extra).problems).toContain("recovery");
+      expect(make(paths, rules({ waive: { "*.recovery": "Shown to its owner" } }), extra).problems).toBe("");
+      expect(make(paths, { ...rules({}), redact: ["recovery"] }, extra).problems).toBe("");
+    }
+  });
+
+  it("matches redact with the whole of a name that holds a dot, as the gate does", () => {
+    const paths = { "/a": { get: { responses: answers({ type: "object", properties: { "auth.token": text } }) } } };
+    const redact = (name: string) => make(paths, { redact: [name], reads: { "GET /a": { ...plain, name: "a.get" } } }).problems;
+    expect(redact("token")).toContain("auth.token");
+    expect(redact("auth.token")).toBe("");
+  });
+
+  it("refuses a GET that needs a body, and leaves out one it can do without", () => {
+    const at = (required: boolean) => make({ "/a": { get: { ...takes({ "application/json": { schema: { type: "object" } } }), requestBody: { required, content: { "application/json": { schema: { type: "object" } } } } } } },
+      { reads: { "GET /a": { ...plain, name: "a.get" } } });
+    expect(at(true).problems).toContain("a GET or HEAD cannot send");
+    expect(at(false).problems).toBe("");
+    expect(at(false).compiled.routes.routes[0]!.body).toBeUndefined();
+  });
+
+  it.each(["oneOf", "anyOf"])("leaves out a query parameter that is a text or a list by %s", key => {
+    const at = (parts: object[]) => make({ "/a": { get: { parameters: [query("tag", { [key]: parts })], responses: answers() } } },
+      { reads: { "GET /a": { ...plain, name: "a.get" } } }).compiled.routes.routes[0]!.query;
+    const list = { type: "array", items: text };
+    expect(at([text, list])).toEqual({});
+    expect(at([list, { type: "null" }])).toMatchObject({ tag: { array: "repeat" } });
+    expect(at([text, { type: "integer" }])).toHaveProperty("tag");
+  });
+
+  it.each([[["const", "enum"]], [["enum", "const"]]])("holds a value to its const and its enum, written %s", order => {
+    const both = (one: string) => Object.fromEntries(order.map(key => [key, key === "const" ? one : ["red", "blue"]]));
+    const at = (one: string) => make({ "/a": { post: takes({ "application/json": { schema: { type: "object", properties: { color: both(one) } } } }) } },
+      { writes: { "POST /a": { ...change, name: "a.add" } } });
+    expect(at("red").compiled.routes.routes[0]!.body!.schema.properties!.color).toMatchObject({ enum: ["red"] });
+    expect(at("red").types()).not.toContain("blue");
+    expect(at("green").problems).toContain("both its const");
+  });
+
+  it("keeps what stands beside a $ref on the way to another", () => {
+    const ref = (name: string) => ({ $ref: `#/components/schemas/${name}` });
+    const schemas = { Base: { type: "integer", minimum: 1 }, Named: { ...ref("Base"), maximum: 10 }, Round: ref("Trip"), Trip: ref("Round") };
+    const at = (name: string) => make({ "/a": { post: takes({ "application/json": { schema: { type: "object", properties: { size: ref(name) } } } }) } },
+      { writes: { "POST /a": { ...change, name: "a.add" } } }, { schemas });
+    const { definitions, routes } = at("Named").compiled.routes;
+    expect([5, 0, 15].map(size => bodyProblem(routes[0]!.body!.schema, { size }, definitions) === undefined)).toEqual([true, false, false]);
+    expect(() => at("Round")).toThrow("cannot be followed");
+  });
+
+  it.each([{ contentType: "application/json" }, { headers: { "X-Part": { schema: text } } }])("leaves out a form field that needs %j", how => {
+    const at = (required: string[], encoding: object) => make({ "/a": { post: takes({ "multipart/form-data": {
+      schema: { type: "object", required, properties: { metadata: { type: "object", additionalProperties: text }, note: text } }, encoding } }) } },
+      { writes: { "POST /a": { ...change, name: "a.add" } } });
+    expect(at(["metadata"], { metadata: how }).problems).toContain("its own media type or headers");
+    const optional = at([], { metadata: how, note: { contentType: "text/plain; charset=utf-8" } });
+    expect(optional.problems).toBe("");
+    expect(Object.keys(optional.compiled.routes.routes[0]!.body!.schema.properties!)).toEqual(["note"]);
+    expect(optional.types()).not.toContain("metadata");
+  });
+
+  it.each(["/tags/", "/a//b", "/a/%2e"])("refuses to offer %s, which the gate never lets through", path => {
+    expect(make({ [path]: { get: { responses: answers() } } }, { reads: { [`GET ${path}`]: { ...plain, name: "a.get" } } }).problems).toContain("always refuses");
+  });
+
+  it("asks for the files a form has to have, and only those", () => {
+    const file = { type: "string", format: "binary" };
+    const at = (required: string[]) => make({ "/a": { post: takes({ "multipart/form-data": { schema: { type: "object", required, properties: { file, more: file, note: text } } } }) } },
+      { writes: { "POST /a": { ...change, name: "a.add" } } }).types();
+    expect(at(["file"])).toMatch(/add\(request: \{[^}]*Has to hold "file"\. \*\/\n\s*files: FormFile/);
+    expect(at([])).toMatch(/add\(request\?: \{[^}]*files\?: FormFile/);
+  });
+
+  it("types a list of maps with named fields as a list of both", () => {
+    const item = { type: "object", required: ["name"], properties: { name: text }, additionalProperties: text };
+    expect(make({ "/a": { get: { responses: answers({ type: "array", items: item }) } } }, { reads: { "GET /a": { ...plain, name: "a.get" } } }).types())
+      .toMatch(/\(\{\s*name: string;\s*\} & Record<string, string>\)\[\]/);
   });
 
   it("offers a file as a file when a $ref describes it", () => {

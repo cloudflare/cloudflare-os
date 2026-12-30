@@ -6,7 +6,7 @@
 
 import type { AnyPolicy } from "../../src/policy.ts";
 import type { CompiledRoute, CompiledRoutes } from "../../src/routes.ts";
-import { fieldsOf, resolveSchema, type JsonSchema, type Param } from "../../src/schema.ts";
+import { fieldsOf, filesOf, resolveSchema, type JsonSchema, type Param } from "../../src/schema.ts";
 
 export type Node = Record<string, unknown>;
 
@@ -28,7 +28,7 @@ export const isNode = (value: unknown): value is Node =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
 /** What a `$ref` points to in `doc`. */
-function pointee(ref: string, doc: Node): unknown {
+export function pointee(ref: string, doc: Node): unknown {
   if (!ref.startsWith("#/")) throw new Error(`"${ref}" cannot be followed.`);
   return ref.slice(2).split("/").map(key => decodeURIComponent(key).replaceAll("~1", "/").replaceAll("~0", "~"))
     .reduce<unknown>((at, key) => (isNode(at) || Array.isArray(at) ? (at as Node)[key] : undefined), doc);
@@ -110,9 +110,18 @@ export class SchemaReader {
     composed ||= ["allOf", "anyOf", "oneOf"].some(key => key in schema);
     const kept: Node = {};
     for (const [key, value] of Object.entries(schema)) {
+      if (key === "enum" && "const" in schema) continue;
       if (KEPT.includes(key)) kept[key] = value;
       else if (["readOnly", "writeOnly", "nullable"].includes(key)) { if (value === true) kept[key] = true; }
-      else if (key === "const") kept.enum = [value];
+      else if (key === "const") {
+        // Beside an `enum` both have to hold, whichever is written first.
+        if (Array.isArray(schema.enum) && !schema.enum.some(one => JSON.stringify(one) === JSON.stringify(value))) {
+          this.#problem("no value can be both its const and in its enum");
+        }
+        kept.enum = [value];
+      } else if (key === "x-forge-sensitive") {
+        if (value === true && !this.#strict) kept.sensitive = true;
+      }
       else if (key === "properties") {
         kept.properties = Object.fromEntries(Object.entries(value as Node).map(([name, field]) => [name, this.read(field)]));
       } else if (key === "items" || key === "not") kept[key] = this.read(value);
@@ -157,7 +166,9 @@ export class SchemaReader {
     this.#names.set(ref, name);
     // Entered before it is read, since it can name itself.
     this.definitions[name] = {};
-    this.definitions[name] = this.read(deref({ $ref: ref }, this.#doc));
+    // One step at a time, so what stands beside a `$ref` on the way is kept. `deref` refuses a loop.
+    deref({ $ref: ref }, this.#doc);
+    this.definitions[name] = this.read(pointee(ref, this.#doc));
     return name;
   }
 }
@@ -220,6 +231,8 @@ function compileRoute(
     if (where === "path") path[name] = { schema };
     else {
       const array = isArraySchema(schema, reader.definitions);
+      // One value of either kind is written the same, so nothing says which was meant.
+      if (array === undefined) { refuse(); continue; }
       query[name] = { schema, ...(required && { required }), ...(array && { array: explode === false ? "comma" : "repeat" }) };
     }
   }
@@ -227,7 +240,12 @@ function compileRoute(
     if (!path[name!]) { note(`path parameter "${name}" is not described, so any text is accepted`); path[name!] = { schema: { type: "string" } }; }
   }
   let body: CompiledRoute["body"];
-  if (operation.node.requestBody !== undefined) {
+  const bodiless = /^(GET|HEAD) /.test(operation.route);
+  if (bodiless && operation.node.requestBody !== undefined) {
+    // `fetch` refuses to make such a request at all.
+    if (deref(operation.node.requestBody, doc).required === true) problem("requires a body, which a GET or HEAD cannot send");
+    else note("its body is left out, since a GET or HEAD cannot send one");
+  } else if (operation.node.requestBody !== undefined) {
     const request = deref(operation.node.requestBody, doc);
     const json = jsonOf(request.content);
     const form = isNode(request.content) ? request.content["multipart/form-data"] as Node | undefined : undefined;
@@ -238,11 +256,30 @@ function compileRoute(
       if (!json && (schema.allOf ?? schema.anyOf ?? schema.oneOf)) {
         problem("its form combines schemas, so the gate cannot tell its fields apart");
       }
+      if (!json && isNode(form!.encoding)) schema = withoutEncoded(schema, form!.encoding, reader.definitions, problem, note);
       const type = json && jsonType(request.content as Node);
       body = { schema, ...(!json && { form: true }), ...(type && !isPlainJson(type) && { type }), ...(request.required === true && { required: true }) };
     }
   }
   return { route: operation.route, path, query, ...(headers.length > 0 && { headers }), ...(body && { body }) };
+}
+
+/**
+ * Leaves out the parts of a form that need a media type or headers of their own. `FormData` gives a
+ * part a type only if it is a file, so a provider that wants JSON there would refuse the request.
+ */
+function withoutEncoded(
+  schema: JsonSchema, encoding: Node, definitions: Record<string, JsonSchema>, problem: (message: string) => void, note: (message: string) => void,
+): JsonSchema {
+  const properties = { ...schema.properties };
+  for (const [name, how] of Object.entries(encoding)) {
+    if (!isNode(how) || !Object.hasOwn(properties, name)) continue;
+    const typed = typeof how.contentType === "string" && !/(^|,)\s*(text\/(plain|\*)|\*\/\*)/i.test(how.contentType);
+    if (!how.headers && (!typed || filesOf(properties[name]!, definitions))) continue;
+    (schema.required?.includes(name) ? problem : note)(`form field "${name}" needs its own media type or headers, which the gate cannot send, so setting it is refused`);
+    delete properties[name];
+  }
+  return { ...schema, properties };
 }
 
 /** Adds the fields only `check` reads to the body a route takes, or gives it a body for them. */
@@ -267,9 +304,16 @@ function isText(schema: JsonSchema, definitions: Record<string, JsonSchema>, lis
   return allOf.every(part => isText(part, definitions, list)) && some(anyOf) && some(oneOf);
 }
 
-function isArraySchema(schema: JsonSchema, definitions: Record<string, JsonSchema>): boolean {
+/** Whether a query parameter is a list. Unset where some alternatives are and others are not. */
+function isArraySchema(schema: JsonSchema, definitions: Record<string, JsonSchema>): boolean | undefined {
   while (schema.$ref !== undefined) schema = definitions[schema.$ref]!;
-  return schema.type === "array" || (schema.allOf ?? []).some(part => isArraySchema(part, definitions));
+  if (schema.type === "array") return true;
+  const kinds = (parts: JsonSchema[] = []): (boolean | undefined)[] =>
+    parts.filter(({ type }) => type !== "null").map(part => isArraySchema(part, definitions));
+  const all = kinds(schema.allOf);
+  if (all.includes(true)) return true;
+  const [first = false, ...rest] = kinds([...(schema.anyOf ?? []), ...(schema.oneOf ?? [])]);
+  return all.includes(undefined) || rest.some(kind => kind !== first) ? undefined : first;
 }
 
 /** Whether some path fits both routes, and spells a word of `other` where `offered` has a parameter. */
@@ -312,6 +356,10 @@ export function compile(doc: Node, policy: AnyPolicy, source: string): Compiled 
       continue;
     }
     const made = compileRoute(operation, doc, requests, problem, note);
+    // The gate refuses a path with such a part, or reads it as other text than this.
+    if (route.split(" ")[1]!.split("/").slice(1).some(part => /^\.{0,2}$|[%?#\\\p{Cc}]/u.test(part))) {
+      problem("its path has an empty, relative or escaped segment, which the gate always refuses");
+    }
     const unsent = policy.writes?.[route]?.unsent;
     if (unsent) made.body = withUnsent(made.body, unsent, requests.definitions, problem);
     compiled.push(made);

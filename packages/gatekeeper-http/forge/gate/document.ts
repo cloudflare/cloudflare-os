@@ -8,7 +8,7 @@ import { bindSources, type AnyPolicy } from "../../src/policy.ts";
 import type { GateFacts } from "../plugin/facts.ts";
 import { WRITTEN } from "../plugin/types.ts";
 import { filesOf } from "../../src/schema.ts";
-import { deref, isNode, jsonOf, successes, type Compiled, type Node, type Operation } from "./compile.ts";
+import { deref, isNode, jsonOf, pointee, successes, type Compiled, type Node, type Operation } from "./compile.ts";
 import { sensitivePaths } from "./lint.ts";
 
 /** Names an RPC stub, a promise or JavaScript itself answers to, so no call would arrive. */
@@ -74,8 +74,7 @@ export function describe(doc: Node, policy: AnyPolicy, compiled: Compiled, sessi
   const hidden = new Set(policy.redact);
   for (const [route, { waive = {} }] of Object.entries(policy.reads)) {
     const response = compiled.testing.responses[route];
-    for (const path of response ? sensitivePaths(response, compiled.testing.definitions) : []) {
-      const name = path.split(/[.[\]]+/).findLast(Boolean)!;
+    for (const { path, name } of response ? sensitivePaths(response, compiled.testing.definitions) : []) {
       if (!Object.hasOwn(waive, path) && !Object.hasOwn(waive, `*.${name}`)) hidden.add(name);
     }
   }
@@ -92,13 +91,18 @@ export function describe(doc: Node, policy: AnyPolicy, compiled: Compiled, sessi
       }
       if (!Object.hasOwn(schemas, name)) {
         schemas[name] = {};
-        schemas[name] = copy(deref(value, doc));
+        schemas[name] = copy(pointee(value.$ref, doc));
       }
       return { ...value };
     }
     const made = Object.fromEntries(Object.entries(value).map(([key, inner]) =>
       [key, ["example", "examples", "default", "enum", "const"].includes(key) ? inner
         : key === "description" && typeof inner === "string" ? guidance(inner) : copy(inner, inside)]));
+    // Both hold, and one type is made of them: the last one read would win.
+    if (Array.isArray(made.enum) && "const" in made) {
+      made.enum = [made.const];
+      delete made.const;
+    }
     if (isNode(made.properties)) {
       for (const [name, property] of Object.entries(made.properties)) {
         if (!isNode(property)) continue;
@@ -171,6 +175,8 @@ export function describe(doc: Node, policy: AnyPolicy, compiled: Compiled, sessi
         const files = Object.keys(properties).filter(field =>
           Object.hasOwn(fields, field) && filesOf(fields[field]!, compiled.routes.definitions));
         for (const field of files) delete properties[field];
+      for (const field of Object.keys(properties)) if (!Object.hasOwn(fields, field)) delete properties[field];
+      if (route.body.required) facts.needs = files.filter(field => route.body!.schema.required?.includes(field));
         if (Array.isArray(body.required)) body.required = body.required.filter(field => !files.includes(field as string));
         facts.files = files;
       }

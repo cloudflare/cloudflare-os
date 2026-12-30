@@ -17,7 +17,8 @@ export interface IssuesMethods {
   attachFiles(request: {
     issue: string;
     comment: string;
-    files?: FormFile<"file">[];
+    /** Has to hold "file". */
+    files: FormFile<"file">[];
   }): Promise<Change<unknown>>;
   /** Create an issue. */
   create(request: {

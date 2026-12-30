@@ -14,6 +14,8 @@ export type GateFacts = {
   headers?: readonly string[];
   /** Its body is a form, and these of its fields are files. */
   files?: string[];
+  /** Those of `files` that a request has to have. */
+  needs?: string[];
   /** Which of the binding's names a part of the request has to equal, by its source, such as `path:owner`. */
   fixed?: Readonly<Record<string, readonly string[]>>;
   /** Can show a waiting change beside what is live. */

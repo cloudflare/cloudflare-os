@@ -112,7 +112,10 @@ function sessionTypes(groups: readonly Group[], calls: ReadonlyMap<Method, Call>
       request += `${inner}body${method.body!.required ? "" : "?"}: ${types.print(body, "request", inner)};\n`;
     }
     if (facts.files) {
-      request += `${inner}files?: FormFile<${facts.files.map(field => JSON.stringify(field)).join(" | ") || "never"}>[];\n`;
+      const needs = facts.needs ?? [];
+      required ||= needs.length > 0;
+      if (needs.length > 0) request += `${inner}/** Has to hold ${needs.map(field => JSON.stringify(field)).join(" and ")}. */\n`;
+      request += `${inner}files${needs.length > 0 ? "" : "?"}: FormFile<${facts.files.map(field => JSON.stringify(field)).join(" | ") || "never"}>[];\n`;
     }
     const data = answer(call, types, "  ") ?? "unknown";
     const headers = facts.headers?.map(header => `${key(header)}?: string`).join("; ");
