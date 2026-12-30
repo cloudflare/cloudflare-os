@@ -189,6 +189,10 @@ export function createWrites(
     if (write.queuedAt && !await stillStands(write, connection, files)) {
       return stop("this gatekeeper's rules for it have changed since it was asked for");
     }
+    // Written out before any hook runs: one that changes what it is handed must not change what is sent.
+    const out = { method: write.route.split(" ")[0]!, url: write.base + write.target,
+      ...encodeBody(compiledFor.get(write.route)!, sentBody(write), write.input.files.map((file, index) => ({ ...file, bytes: files[index]! }))),
+    };
     const read = reader(connection, policy, fetch, routes);
     const inBounds = async (): Promise<void> => {
       await checkPins(policy, binding, read);
@@ -196,6 +200,8 @@ export function createWrites(
       // Its reason can quote what is live, and everyone who reads the log would see it here.
       if (refusalOf(await rule.check?.(write.input as never, read, binding)) !== undefined) stop("what is live now rules it out");
     };
+    // What it was approved against can no longer be compared.
+    if (write.state !== undefined && !rule.state) return stop("this gatekeeper's rules for it have changed since it was asked for");
     try {
       await inBounds();
       const state = write.queuedAt && rule.state ? await rule.state(write.input as never, read, binding) : undefined;
@@ -213,13 +219,14 @@ export function createWrites(
       // Nothing was sent. The cause can quote what is live, so it is not repeated here.
       throw new SendFailed("not-sent", `${name} was not sent: what is live could not be checked. Try again.`);
     }
-    const out = { method: write.route.split(" ")[0]!, url: write.base + write.target,
-      ...encodeBody(compiledFor.get(write.route)!, sentBody(write), write.input.files.map((file, index) => ({ ...file, bytes: files[index]! }))),
-    };
     let answer: Answer | undefined;
     let lostBefore = false;
     for (let attempts = rule.retryPolicy === "idempotent" ? 2 : 1; attempts > 0; attempts--) {
-      answer = await send(out, connection, fetch).catch(() => undefined);
+      answer = await send(out, connection, fetch).catch((error: unknown) => {
+        // The `fetch` it was given says that it never left, unlike any other failure.
+        if (error instanceof NotSent && !lostBefore) throw new SendFailed("not-sent", `${name} was not sent: ${error.message}.`);
+        return undefined;
+      });
       if (answer && !isLost(answer.status)) break;
       if (attempts === 1) break;
       lostBefore = true;
@@ -496,7 +503,10 @@ export function createWrites(
         const unknown = !(error instanceof Retry) && (run.landed || error instanceof ActionOutcomeUnknownError
           || (error instanceof SendFailed && error.outcome === "unknown"));
         if (!unknown) storage.kv.delete(key);
-        if (error instanceof NotSent) return { message: `Not undone: ${error.message}.`, canRetry: true };
+        if (error instanceof NotSent) {
+          return unknown ? { message: `This may have been undone in part: ${error.message}. Check what is live.`, canRetry: false }
+            : { message: `Not undone: ${error.message}.`, canRetry: true };
+        }
         if (error instanceof Retry) return { message: error.message, canRetry: true };
         if (!(error instanceof SendFailed)) throw error;
         return { message: error.message, canRetry: !unknown && error.outcome === "not-sent" };

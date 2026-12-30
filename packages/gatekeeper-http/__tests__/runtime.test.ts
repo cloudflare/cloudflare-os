@@ -659,3 +659,69 @@ it("gives a text answer to the rules that say whose it is, and withholds JSON in
   answer = Response.json({ recovery: "private" });
   await expect(session.request({ route: "GET /log" })).rejects.toThrow("answered with JSON");
 });
+
+it("takes an empty page for no proof of what an item belongs to", async () => {
+  const guard = { read: "GET /i/{i}", from: "response:items[].project" } as const;
+  const routes = { "GET /i/{i}": { path: { i: { schema: text } } }, "PUT /i/{i}": { path: { i: { schema: text } } }, "GET /p/{project}": { path: { project: { schema: text } } } };
+  const reads = { "GET /i/{i}": everything, "GET /p/{project}": everything };
+  const page = async () => Response.json({ items: [] });
+  const bound = await over({ reads, writes: { "PUT /i/{i}": { ...change, unbound: {}, bind: { project: guard } } } }, routes, { fetch: page });
+  await expect(bound.session.request({ route: "PUT /i/{i}", path: { i: "1" } })).rejects.toThrow("no such item");
+  const pinned = await over({ reads, pin: { project: { read: "GET /p/{project}", from: guard.from } } }, routes, { fetch: page });
+  await expect(pinned.session.request({ route: "GET /i/{i}", path: { i: "1" } })).rejects.toThrow("no such item");
+});
+
+it("asks no change as a check", async () => {
+  const fetch = vi.fn(async () => Response.json({ project: "one" }));
+  const { session } = await over({ writes: { "GET /run/{i}": change, "PUT /i/{i}": { ...change, unbound: {}, bind: { project: { read: "GET /run/{i}", from: "response:project" } } } } },
+    { "GET /run/{i}": { path: { i: { schema: text } } }, "PUT /i/{i}": { path: { i: { schema: text } } } }, { fetch });
+  await expect(session.request({ route: "PUT /i/{i}", path: { i: "1" } })).rejects.toThrow();
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it("sends what was approved though a hook changes what it is handed", async () => {
+  const sent: string[] = [];
+  let approving = false;
+  const { gate, session } = await over({ writes: { "POST /a": { ...change, check: async (input: any) => { if (approving) input.body.title = "other"; } } as never } },
+    { "POST /a": { body: { schema: { type: "object", properties: { title: text } } } } }, { fetch: async request => { sent.push(await request.text()); return Response.json({}); } });
+  await session.request({ route: "POST /a", body: { title: "approved" } });
+  approving = true;
+  expect(await gate.applyActions(MAIN, [1])).toMatchObject({ applied: [1] });
+  expect(sent).toEqual(['{"title":"approved"}']);
+});
+
+it("does not send a change whose state nothing compares any more", async () => {
+  const fetch = vi.fn(async () => Response.json({}));
+  const storage = memoryStorage();
+  const old = await over({ writes: { "POST /a": { ...change, state: async () => 1 } } }, { "POST /a": {} }, { storage, fetch });
+  await old.session.request({ route: "POST /a" });
+  const { gate } = await over({ writes: { "POST /a": change } }, { "POST /a": {} }, { storage, fetch });
+  expect((await gate.applyActions(MAIN, [1])).failed?.message).toContain("rules for it have changed");
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it("tells a request that never left from one that was lost", async () => {
+  const { gate, session } = await over({ writes: { "POST /a": change } }, { "POST /a": {} }, { fetch: async () => { throw new NotSent("the command stopped waiting"); } });
+  await session.request({ route: "POST /a" });
+  const { failed } = await gate.applyActions(MAIN, [1]);
+  expect(failed?.outcomeUnknown).toBeFalsy();
+  expect(failed?.message).toContain("the command stopped waiting");
+});
+
+it("does not offer to run an undo again that was done in part", async () => {
+  const revert = vi.fn(async (_: unknown, host: any) => { await host.request({ route: "POST /items", query: { p: "one" } }); throw new NotSent("the rest was refused"); });
+  const { gate } = await edited(revert as never);
+  expect(await gate.revertAction(1)).toMatchObject({ canRetry: false, message: expect.stringContaining("in part") });
+  expect(await gate.revertAction(1)).toMatchObject({ canRetry: false });
+  expect(revert).toHaveBeenCalledTimes(1);
+});
+
+it("queues no change while reads are made together, and still says what its check does", async () => {
+  const { session, queue } = await over({ reads: { "GET /a": everything }, writes: { "POST /a": change, "POST /b": { ...change, check: async () => ({ refuse: "Only as an action" }) } } },
+    { "GET /a": {}, "POST /a": {}, "POST /b": {} });
+  const ask = (route: string) => session.readTogether(async gate => { await gate.request({ route }); return { report: { title: "", description: "" }, answer: 1 }; });
+  await expect(ask("POST /a")).rejects.toThrow("cannot be queued while reads are made together");
+  await expect(ask("POST /b")).rejects.toThrow("Only as an action");
+  await expect(ask("GET /a")).resolves.toBe(1);
+  expect(queue.submitted).toEqual([]);
+});

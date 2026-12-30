@@ -344,7 +344,7 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
         : Response.json(shown, { status, headers: passed });
     }
 
-    async function queueWrite(connection: Connection, parsed: Parsed, authorize: Report): Promise<Response> {
+    async function queueWrite(connection: Connection, parsed: Parsed, authorize: Report, together: boolean): Promise<Response> {
       const rule = writes.ruleOf(parsed.compiled.route);
       const read = reader(connection, policy, sending, routes);
       const values = { input: parsed.input, binding };
@@ -354,6 +354,9 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
       const refused = refusalOf(await rule.check?.(parsed.input as never, read, binding));
       if (refused !== undefined) return refuse(refused, read, rule.subresources && ids, authorize);
       const state = await rule.state?.(parsed.input as never, read, binding);
+      // It would stay queued if what was read with it may then not be shown. Last, since asking for a
+      // change that its `check` always refuses is how a caller has one checked without queueing it.
+      if (together) throw new NotSent("a change cannot be queued while reads are made together");
       const queued: QueuedWrite = await writes.queue(session, parsed, state, connection);
       return Response.json(queued, { status: 202 });
     }
@@ -364,9 +367,9 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
         const connection = snapshot ?? await connect();
         const asked = await parsed(request, connection);
         if ("refuse" in asked) return refusal(asked.refuse, asked.status);
-      if (named !== undefined && asked.compiled.route !== named) return refusal(misnamed(named, asked.compiled.route));
+        if (named !== undefined && asked.compiled.route !== named) return refusal(misnamed(named, asked.compiled.route));
         const rule = own(policy.reads, asked.compiled.route);
-        return await (rule ? answerRead(connection, asked, rule, report) : queueWrite(connection, asked, report));
+        return await (rule ? answerRead(connection, asked, rule, report) : queueWrite(connection, asked, report, report !== authorize));
       } catch (error) {
         if (error instanceof OutOfBounds) return refusal(error.message, 404);
         if (error instanceof NotSent) return refusal(error.message);

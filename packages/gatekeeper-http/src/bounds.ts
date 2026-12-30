@@ -54,6 +54,8 @@ export function reader(connection: Connection, policy: AnyPolicy, fetch: Fetch, 
   }) as Reader;
   read.used = false;
   read.ask = async (route, path) => {
+    // Sent as it is, without the approval a change waits for.
+    if (!Object.hasOwn(policy.reads, route)) throw new Error(`"${route}" is not one of the policy's reads, so no check can ask it.`);
     // The values can come from a request. One that makes this the path of another route would have
     // that route's answer taken for proof. It names no item here, and is told no more than that.
     const parsed = await parseRequest(new Request(base + fillPath(route, path)), base, routes,
@@ -102,7 +104,7 @@ export async function checkBounds(
         }));
         asks.push(async () => {
           const asked = await read.ask(source.read, { ...input.path, ...named });
-          expectAll(source.from, { ...values, response: asked }, fixed);
+          expectAll(source.from, { ...values, response: asked }, fixed, true);
         });
       } else if (source.startsWith("response:")) {
         established = true;
@@ -130,13 +132,14 @@ export async function checkPins(policy: AnyPolicy, binding: Values["binding"], r
     if (binding[name] === undefined) continue;
     const input = { path: binding, query: {}, body: undefined, files: [] };
     const asked = await read.ask(route, binding);
-    expectAll(from, { input, binding, response: asked }, binding[name]!);
+    expectAll(from, { input, binding, response: asked }, binding[name]!, true);
   }
 }
 
-function expectAll(source: `response:${string}`, values: Values, fixed: string): void {
+/** `lookup` is an answer that has to prove something, which an empty page does not. */
+function expectAll(source: `response:${string}`, values: Values, fixed: string, lookup = false): void {
   const steps = source.slice("response:".length).split(/\.|(?=\[[*]?\])/).filter(Boolean);
-  if (!holds(values.response, steps, fixed, false)) throw new OutOfBounds();
+  if (!holds(values.response, steps, fixed, lookup)) throw new OutOfBounds();
 }
 
 /**
