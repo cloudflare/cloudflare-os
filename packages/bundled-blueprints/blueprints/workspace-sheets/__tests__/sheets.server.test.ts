@@ -469,6 +469,16 @@ describe("untrusted input", () => {
     expect((await firstSheet(gadget)).charts).toHaveLength(50);
   });
 
+  it("keeps two long chart ids apart when cutting them, even through an emoji", async () => {
+    const gadget = newGadget();
+    const document = await gadget.getDocument();
+    const [sheetId] = document.sheetOrder;
+    const charts = ["a".repeat(79), "a".repeat(79) + "😀"].map((id) => ({ id, type: "line", range: "A1:B3" }) as never);
+    await gadget.applyOperation({ structure: { sheetOrder: [sheetId], sheets: { [sheetId]: { ...document.sheets[sheetId], charts } } } });
+    // (The second keeps the emoji's first half; a focus anchor carries that as %uD83D.)
+    expect((await gadget.getStructure()).sheets[sheetId].charts.map((chart) => chart.id)).toEqual(["a".repeat(79), "a".repeat(79) + "\uD83D"]);
+  });
+
   it("refuses a missing operation and skips malformed parts of one", async () => {
     const gadget = newGadget();
     const sheetId = (await firstSheet(gadget)).id;

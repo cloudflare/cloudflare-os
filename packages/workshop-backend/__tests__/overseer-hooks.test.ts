@@ -12,6 +12,7 @@ function makeOverseer(
     hook: { enabled: boolean; vendorId?: string; callback?: object } | null =
         { enabled: true, vendorId: "email" },
     legacyVendorId?: string,
+    creationSpec?: object,
 ): OverseerDurableObject {
   let overseer = Object.create(OverseerDurableObject.prototype) as OverseerDurableObject;
   Object.assign(overseer, {
@@ -20,11 +21,12 @@ function makeOverseer(
       // The quarantine gate (see the dedicated pending-restart tests); no connection is blocked
       // in these fixtures.
       assertGatekeeperUsable: () => {},
+      settleMoves: async () => {},
       sessionWatchers: new SessionWatchers(),
       storage: {
         boundHooks: { get: () => hook && ({ ...hook, gatekeeperId: 1 }) },
         gatekeepers: {
-          get: () => legacyVendorId && {
+          get: () => creationSpec ? { creationSpec } : legacyVendorId && {
             creationSpec: {
               type: "gatekeeper",
               vendorId: legacyVendorId,
@@ -55,9 +57,12 @@ describe("OverseerDurableObject.startHook", () => {
     // The returned callback is a per-firing wrapper over the stored persistent stub (see
     // makeHookFiringCallback), never the stored stub itself -- so identity doesn't hold; what
     // matters is that calls forward while the hook lives.
-    let { callback } = await overseer.startHook(1);
+    let { callback, approvalQueue, branch } = await overseer.startHook(1);
     await expect((callback as any).deliver("evt")).resolves.toBe("delivered:evt");
     expect(deliver).toHaveBeenCalledWith("evt");
+    // A firing is on no chat's branch: its actions are staged.
+    expect(branch).toEqual({ branch: null });
+    await expect(approvalQueue.getBranch()).resolves.toEqual({ branch: null });
   });
 
   it("allows delivery for a function-valued callback invoked directly", async () => {
@@ -67,11 +72,51 @@ describe("OverseerDurableObject.startHook", () => {
     let deliver = vi.fn(async (payload: string) => `delivered:${payload}`);
     let overseer = makeOverseer(
         async () => serializeAdminConfig(DEFAULT_ADMIN_CONFIG),
-        { enabled: true, vendorId: "email", callback: deliver });
+        { enabled: true, vendorId: "email", callback: (payload: string) => deliver(payload) });
 
     let { callback } = await overseer.startHook(1);
     await expect((callback as any)("evt")).resolves.toBe("delivered:evt");
     expect(deliver).toHaveBeenCalledWith("evt");
+  });
+
+  describe.each([
+    ["a method", (callback: any) => callback.deliver()],
+    ["the callback itself", (callback: any) => callback()],
+  ])("calling %s", (_kind, call) => {
+    async function startFiring(run: () => unknown, disposer: object) {
+      let callback = Object.assign(() => run(), { deliver: run }, disposer);
+      let overseer = makeOverseer(async () => serializeAdminConfig(DEFAULT_ADMIN_CONFIG),
+          { enabled: true, vendorId: "email", callback });
+      return (await overseer.startHook(1)).callback;
+    }
+
+    it("disposes the stored callback only once the call settles", async () => {
+      let dispose = vi.fn();
+      let { promise, resolve } = Promise.withResolvers<string>();
+      let run = vi.fn(() => promise);
+      let result = call(await startFiring(run, { [Symbol.dispose]: dispose }));
+      await vi.waitFor(() => expect(run).toHaveBeenCalledOnce());
+      // Let a disposal that did not wait for the call happen before checking for it.
+      await new Promise(done => setTimeout(done, 0));
+      expect(dispose).not.toHaveBeenCalled();
+
+      resolve("ran");
+      expect(await result).toBe("ran");
+      expect(dispose).toHaveBeenCalledOnce();
+    });
+
+    it("disposes the stored callback when the call fails", async () => {
+      let dispose = vi.fn();
+      let callback = await startFiring(
+          async () => { throw new Error("gadget failed"); }, { [Symbol.dispose]: dispose });
+      await expectRejection(call(callback), /gadget failed/);
+      expect(dispose).toHaveBeenCalledOnce();
+    });
+
+    it("calls a stored callback that has no disposer", async () => {
+      // An agent's `self` is an entrypoint stub, which reads back from storage without one.
+      expect(await call(await startFiring(() => "ran", {}))).toBe("ran");
+    });
   });
 
   it("rejects delivery for an administratively disabled ordinary vendor", async () => {
@@ -98,6 +143,18 @@ describe("OverseerDurableObject.startHook", () => {
         async () => serializeAdminConfig(config), { enabled: true }, "email");
 
     await expect(overseer.startHook(1)).rejects.toThrow("Gatekeeper is disabled.");
+  });
+
+  it("fires the admin connection's hooks under its id, the one the deployment turns it off by",
+      async () => {
+    let deliver = vi.fn(async () => "delivered");
+    let admin = (config: object) => makeOverseer(async () => serializeAdminConfig(config),
+        { enabled: true, callback: { deliver } }, undefined, { type: "admin" });
+    let { callback } = await admin(DEFAULT_ADMIN_CONFIG).startHook(1);
+    await expect((callback as any).deliver()).resolves.toBe("delivered");
+
+    let off = { ...DEFAULT_ADMIN_CONFIG, disabledGatekeepers: ["deployment-admin"] };
+    await expect(admin(off).startHook(1)).rejects.toThrow("Gatekeeper is disabled.");
   });
 
   it("rejects delivery when admin-config KV access fails", async () => {
@@ -249,4 +306,36 @@ describe("hook target", () => {
     expect(controllerEnable.mock.calls[0][1]).toEqual({workspaceId: "workspace-id"});
   });
 
+});
+
+describe("listHooks", () => {
+  it("names each hook's vendor and the chat that bound it", async () => {
+    let hook = (id: number, actionId: number, vendorId?: string) => ({
+      id, actionId, gatekeeperId: 1, gadgetId: 2, ...(vendorId ? {vendorId} : {}),
+      controller: {}, callback: {}, description: {title: `Hook ${id}`, description: ""},
+      enabled: true,
+    });
+    let callers: Record<number, object> = {
+      10: {from: "agent", chatId: 7},
+      11: {from: "gadget", chatId: 8, gadgetId: 2},
+      12: {from: "hook", gadgetId: 2},
+    };
+    let client = await openFakeOverseer({
+      // The third was recorded before hooks kept their vendor, which its connection names.
+      boundHooks: {list: () => [hook(1, 10, "scheduler"), hook(2, 11, "email"), hook(3, 12)]},
+      actions: {get: (id: number) => ({id, caller: callers[id]})},
+      gatekeepers: {get: () => ({
+        resourceTitle: "Inbox",
+        creationSpec: {type: "gatekeeper", vendorId: "Email", resourceUrl: "https://example.com",
+                       typeUrlPattern: "https://*"},
+      })},
+    });
+
+    expect((await client.listHooks()).map(({id, vendorId, chatId}) => ({id, vendorId, chatId})))
+        .toEqual([
+          {id: 1, vendorId: "scheduler", chatId: 7},
+          {id: 2, vendorId: "email", chatId: 8},
+          {id: 3, vendorId: "email", chatId: undefined},
+        ]);
+  });
 });

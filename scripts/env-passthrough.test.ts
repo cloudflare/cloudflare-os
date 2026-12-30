@@ -62,6 +62,11 @@ const EXPECTED: Record<string, ExpectedArea> = {
     forwarded: ["VITE_FRONTEND_ERROR_REPORTING"],
     injected: ["GATEKEEPER_APP_UNMINIFIED"],
   },
+  // The wider run of the Docs tests: `vitest.config.ts` gives its tests a longer allowance, and the
+  // `test` task declares the variable.
+  "packages/gatekeeper-google": {
+    forwarded: ["GOOGLE_DOCS_WIDER_TESTS"],
+  },
   // The live-tenant suite (`vitest.contract.config.ts`) and its sign-in and rendering tooling under
   // `scripts/` run as package.json scripts and by hand, never as vp tasks.
   "packages/gatekeeper-microsoft": {
@@ -85,6 +90,17 @@ const EXPECTED: Record<string, ExpectedArea> = {
     forwarded: [
       "VITE_BACKEND_HOST",
       "VITE_CF_ACCESS_MODE",
+      "VITE_DEV_AUTO_LOGIN",
+      "VITE_DEV_PASSWORD",
+      "VITE_DEV_USERNAME",
+      "VITE_FRONTEND_ERROR_REPORTING",
+    ],
+    injected: ["NODE_ENV"],
+  },
+  // Built as workshop-frontend is, with the same `VITE_*` wildcard and injected NODE_ENV.
+  "packages/workshop-frontend-experimental": {
+    forwarded: [
+      "VITE_BACKEND_HOST",
       "VITE_DEV_AUTO_LOGIN",
       "VITE_DEV_PASSWORD",
       "VITE_DEV_USERNAME",
@@ -118,12 +134,13 @@ const EXPECTED: Record<string, ExpectedArea> = {
       "TESTS_WITH_TIMEOUT_MAX_SECONDS", "VITE_FRONTEND_ERROR_REPORTING",
     ],
     external: [
-      "CF_ACCESS_AUD", "CF_ACCESS_ISS", "CF_AI_GATEWAY", "CF_AI_GATEWAY_ACCOUNT_ID",
+      "ADMINS", "CF_ACCESS_AUD", "CF_ACCESS_ISS", "CF_AI_GATEWAY", "CF_AI_GATEWAY_ACCOUNT_ID",
       "CF_AI_GATEWAY_API_TOKEN", "CF_AI_GATEWAY_PROVIDERS", "CF_AI_GATEWAY_USE_BINDING",
       "CI_COMMIT_SHA", "CI_PIPELINE_IID", "CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN",
       "CLOUDFLARE_OS_DEPLOYMENT", "GITHUB_REPOSITORY", "GITHUB_TOKEN", "PREVIEW_ADMIN_CONFIG_SEED", "PREVIEW_ADMINS",
+      "PREVIEW_FLAGSHIP_APP_ID",
       "PREVIEW_GITHUB_CLIENT_ID", "PREVIEW_GITHUB_CLIENT_SECRET", "PREVIEW_NAME", "PREVIEW_PR_NUMBER",
-      "PREVIEW_WORKERS_DEV_HOST", "PREVIEW_WRANGLER", "VITE_BACKEND_HOST",
+      "PREVIEW_WORKERS_DEV_HOST", "PREVIEW_WRANGLER", "SUPER_ADMINS", "VITE_BACKEND_HOST",
       // Read by `vp/concurrency.ts` in the wrapper before `vp` starts, never inside a task.
       "VP_RUN_CONCURRENCY_LIMIT",
     ],
@@ -196,9 +213,10 @@ function readsUnder(directory: string): Set<string> {
 // Comments in these files quote the very syntax being searched for — workshop-backend's explains why
 // it is `cache: false` "rather than `cache: { env: ['BUNDLED_BLUEPRINTS_DIR'] }`" — so scanning raw
 // source both reads declarations out of prose and lets a deleted one keep passing. Strip comments
-// first.
+// first: only those opening a line or after whitespace, so a glob such as '!dist/**' or a URL in a
+// string is not taken for one.
 const stripComments = (source: string) =>
-  source.replaceAll(/\/\*[\s\S]*?\*\//g, "").replaceAll(/\/\/.*$/gm, "");
+  source.replaceAll(/(^|\s)\/\*[\s\S]*?\*\//g, "$1").replaceAll(/(^|\s)\/\/.*$/gm, "$1");
 
 /** The `env` patterns declared by any task in `directory`'s Vite+ config, and its `cache: false`. */
 function declarationsIn(directory: string): { patterns: Set<string>; hasUncachedTask: boolean } {

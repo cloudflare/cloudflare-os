@@ -8,9 +8,13 @@
 import { DurableObject, RpcStub, RpcTarget, WorkerEntrypoint } from "cloudflare:workers";
 import type { GatekeeperUserVerifier, GitCache, GitObjectType, GitOid }
   from "@gadgets/workshop-shared/gatekeeper";
-import type { CloudflareObservabilityGatekeeper } from "../src/cloudflare.js";
+import type {
+  CloudflareObservabilityGatekeeper, CloudflareVerifier, GatekeeperUserImpl,
+} from "../src/cloudflare.js";
 
 export { default } from "../src/cloudflare.js";
+// The workerd test pool discovers named entrypoints from the test worker's explicit exports.
+export { CloudflareVerifier, GatekeeperUserImpl } from "../src/cloudflare.js";
 export * from "../src/cloudflare.js";
 
 type GatekeeperProps = {
@@ -23,6 +27,8 @@ export type TestExports = {
   CloudflareObservabilityGatekeeper(options: { props: GatekeeperProps }):
     DurableObjectClass<CloudflareObservabilityGatekeeper>;
   TestConnectCallback(options: { props: { label: string } }): Fetcher<TestConnectCallback>;
+  CloudflareVerifier(options: { props: { userObjectId: string } }): Fetcher<CloudflareVerifier>;
+  GatekeeperUserImpl(options: { props: { userObjectId: string } }): Fetcher<GatekeeperUserImpl>;
 };
 
 /**
@@ -106,6 +112,30 @@ export class TestHooks extends DurableObject<Env> {
     } catch (error) {
       return error instanceof Error ? error.message : String(error);
     }
+  }
+
+  async checkConnectedObserver(
+    facetName: string, props: GatekeeperProps, userObjectId: string, subresources: string[],
+  ): Promise<{ allowedObserverIds: string[]; admitted: boolean }> {
+    const exports = this.ctx.exports as unknown as TestExports;
+    const verifier = exports.CloudflareVerifier({ props: { userObjectId } });
+    const binding = this.#gatekeeper(facetName, props);
+    const { allowedObserverIds } =
+      await binding.verifyObserverAccess([{ id: "observer", verifier }], subresources);
+    try {
+      await binding.addObserver("observer", verifier);
+      return { allowedObserverIds, admitted: true };
+    } catch (error) {
+      if (!(error instanceof Error) ||
+          !error.message.includes("does not have access to the bound Workers telemetry")) throw error;
+      return { allowedObserverIds, admitted: false };
+    }
+  }
+
+  async ensureResources(userObjectId: string, patterns: string[]): Promise<{ url?: string }> {
+    const exports = this.ctx.exports as unknown as TestExports;
+    const user = exports.GatekeeperUserImpl({ props: { userObjectId } });
+    return user.ensureResources(patterns);
   }
 
   /**

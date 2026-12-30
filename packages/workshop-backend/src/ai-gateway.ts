@@ -10,9 +10,11 @@ import type { UserAiModelRecord } from "./storage-schema/user-storage.js";
 // The model used for quick tasks like title generation in AI Gateway mode while the user has
 // chosen none, and always on a deployment that applies Cloudflare usage limits.
 //
-// This 70B model is quite fast and cheap and produces pretty good titles. The cost is insignificant
-// compared to the actual coding model so there's not much reason to use a smaller model.
-const QUICK_MODEL_ID = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
+// Gemma 4 26B A4B stays in the 300 req/min Workers AI tier (available on both Workers Free and
+// Paid accounts, unlike paid-only models capped at 20-50 req/min), offers a 256K context window
+// (vs. Llama 3.3's 24K), and costs $0.10/$0.30 per 1M tokens. Thinking is turned off on quick
+// calls via chat_template_kwargs in ai-models.ts.
+const QUICK_MODEL_ID = "@cf/google/gemma-4-26b-a4b-it";
 
 /**
  * Providers AI Gateway serves: the ones gatewayNativeModel() in ai-models.ts has a route for.
@@ -202,6 +204,8 @@ export class GatewayModels {
   readonly #byId = new Map<string, AdminModel>();
   /** The stored added models, including the ones this table leaves out. */
   readonly #added: readonly GatewayModel[];
+  /** Model IDs explicitly set to `disabled` in admin config, even if their provider is turned off. */
+  readonly #disabledIds: ReadonlySet<string>;
   /** The reasoning level of a model whose settings give none. */
   readonly #defaultReasoning: ReasoningLevel | null;
   /** Every provider, enabled or not, in listing order. */
@@ -215,6 +219,10 @@ export class GatewayModels {
       ...gateway.providers,
       ...config.addedProviders.filter(provider => GATEWAY_PROVIDERS.has(provider)),
     ]);
+    this.#disabledIds = new Set(
+        Object.entries(config.modelModes)
+            .filter(([, mode]) => mode === "disabled")
+            .map(([id]) => id));
     this.#added = config.addedModels;
     this.userModels = config.userModelsEnabled;
     this.#defaultReasoning = config.defaultReasoning;
@@ -276,6 +284,11 @@ export class GatewayModels {
   /** The gateway model with this ID, in any mode: even a disabled model's ID stays reserved. */
   get(id: string): AdminModel | undefined {
     return this.#byId.get(id);
+  }
+
+  /** True when admin config stores `disabled` for `id`, even if its provider is currently off. */
+  isDisabled(id: string): boolean {
+    return this.#disabledIds.has(id);
   }
 
   /**

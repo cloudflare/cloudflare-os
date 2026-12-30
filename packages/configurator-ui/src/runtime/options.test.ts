@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
-  checkboxSelection, displayText, MAX_ID_LENGTH, MAX_TEXT_LENGTH, sanitizeOptions, withUnavailableOptions,
+  checkboxSelection, displayText, listableOptions, MAX_ID_LENGTH, MAX_TEXT_LENGTH, sanitizeOptions, splitList,
+  withUnavailableOptions,
 } from "./options.ts";
 
 const options = (count: number) =>
@@ -36,6 +37,12 @@ describe("sanitizeOptions", () => {
     expect(option).toEqual({ value: "id\u202e1", title: "Reportfdp.exe", subtitle: "linebreak", meta: "meta" });
     expect(displayText("\u200f")).toBeUndefined();
   });
+
+  // A grant list states what it covers, so an option it may not name still shows.
+  it("keeps an option whose title is blank", () => {
+    expect(sanitizeOptions([{ value: "search_issues", title: "   " }], "refuse"))
+      .toEqual([{ value: "search_issues", title: "   " }]);
+  });
 });
 
 describe("checkbox selection", () => {
@@ -50,5 +57,20 @@ describe("checkbox selection", () => {
     const loaded = [{ value: "read", title: "Read" }, { value: "write", title: "Write" }];
     expect([...checkboxSelection(loaded, null, true)]).toEqual(["read", "write"]);
     expect([...checkboxSelection(loaded, "write", false)]).toEqual(["write"]);
+  });
+});
+
+describe("listableOptions", () => {
+  it("keeps only values a comma-separated list carries back unchanged, each once", () => {
+    const kept = listableOptions([
+      { value: "a", title: "First A" },
+      { value: "b,c", title: "Comma" },
+      { value: " d", title: "Leading space" },
+      { value: "e\t", title: "Trailing tab" },
+      { value: "a", title: "Second A" },
+      { value: "f g", title: "Inner space" },
+    ]);
+    expect(kept).toEqual([{ value: "a", title: "First A" }, { value: "f g", title: "Inner space" }]);
+    expect(splitList(kept.map(option => option.value).join(","))).toEqual(["a", "f g"]);
   });
 });

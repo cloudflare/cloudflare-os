@@ -64,6 +64,11 @@ updates:
       # 0.0.4 has a known issue; stay on 0.0.3 but still accept any later release.
       - dependency-name: "diff3"
         versions: ["0.0.4"]
+      # 3.0.5 reserves 10x source length up front in `minimal/js` (can OOM Workers isolates on
+      # large gadget UI modules), while the full `/js` build rejects valid JS such as braceless
+      # `for await (...) !/.../`. Stay on 3.0.4 and re-evaluate on any later release.
+      - dependency-name: "es-module-lexer"
+        versions: ["3.0.5"]
     groups:
       # Families whose majors have to land as a single pull request.
       cloudflare-toolchain-major:

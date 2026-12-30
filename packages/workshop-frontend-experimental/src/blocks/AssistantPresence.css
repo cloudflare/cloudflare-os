@@ -1,0 +1,73 @@
+/* Live trace panels open and close smoothly beneath the stationary status/trace header. */
+.live-turn-panel {
+  transition:
+    height 300ms cubic-bezier(0.25, 0.1, 0.25, 1),
+    opacity 200ms 40ms ease-out;
+}
+
+.live-turn-panel[data-ending-style] {
+  transition:
+    height 300ms cubic-bezier(0.25, 0.1, 0.25, 1),
+    opacity 160ms ease-out;
+}
+
+/* Instant panel transition for seamless handover to `MessageTrace` or promotion from `afterSteps`. */
+.live-turn-panel[data-instant],
+.live-turn-panel[data-instant][data-starting-style],
+.live-turn-panel[data-instant][data-ending-style] {
+  transition: none;
+}
+
+.live-turn-panel[data-instant][data-starting-style] {
+  height: auto;
+  opacity: 1;
+}
+
+.live-turn-panel[data-instant][data-ending-style] {
+  height: 0;
+  opacity: 0;
+}
+
+/* The mascot's own status header row: holds room while the mascot shrinks away, then collapses cleanly. */
+.presence-row {
+  display: grid;
+  grid-template-rows: 1fr;
+  transition: grid-template-rows 280ms cubic-bezier(0.25, 0.1, 0.25, 1);
+}
+
+.presence-row[data-collapsed] {
+  grid-template-rows: 0fr;
+}
+
+.presence-row[data-instant] {
+  transition: none;
+}
+
+/* When the entire live turn stage is idle above turn cards, take back `MessageList`'s `gap-2` so
+   there is no dead gap before `LiveRows`. */
+.live-turn-stage {
+  transition: margin-bottom 280ms cubic-bezier(0.25, 0.1, 0.25, 1);
+}
+
+.live-turn-stage[data-empty] {
+  margin-bottom: -0.5rem;
+}
+
+/* Status text fades out smoothly as soon as the mascot begins leaving. */
+.presence-label {
+  opacity: 1;
+  transition: opacity 220ms ease-out;
+}
+
+.presence-label[data-hidden] {
+  opacity: 0;
+  transition: opacity 140ms ease-out;
+}
+
+:root[data-motion='off'] .live-turn-panel,
+:root[data-motion='off'] .live-turn-panel[data-ending-style],
+:root[data-motion='off'] .presence-row,
+:root[data-motion='off'] .live-turn-stage,
+:root[data-motion='off'] .presence-label {
+  transition: none;
+}

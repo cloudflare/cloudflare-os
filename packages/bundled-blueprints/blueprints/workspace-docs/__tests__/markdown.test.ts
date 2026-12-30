@@ -289,6 +289,65 @@ describe("HTML attribute helpers", () => {
   });
 });
 
+describe("tall tables", () => {
+  // v3 chunked storage accepts tables with >125k rows; Markdown conversion must not spread all
+  // rows into Math.max() and overflow V8's argument stack.
+  it("converts a 140,000-row table without overflowing the call stack", () => {
+    const html = `<table><tbody><tr><th>A</th><th>B</th></tr>${"<tr><td>1</td><td>2</td></tr>".repeat(140_000)}</tbody></table>`;
+    const md = htmlToMarkdown(html);
+    expect(md.startsWith("| A   | B   |\n| --- | --- |\n| 1   | 2   |\n")).toBe(true);
+    expect(md.endsWith("| 1   | 2   |\n")).toBe(true);
+  }, 20_000);
+
+  // A ragged table with a wide header and many single-cell body rows would pad to gigabytes;
+  // passing maxChars rejects it before allocating the rows.
+  it("rejects a ragged table whose padded Markdown exceeds maxChars before allocating rows", () => {
+    const html = `<table><tbody><tr>${"<th>a</th>".repeat(1_000)}</tr>${"<tr><td>x</td></tr>".repeat(100_000)}</tbody></table>`;
+    expect(() => htmlToMarkdown(html, { maxChars: 24 * 1024 * 1024 })).toThrow("Markdown exceeds");
+  });
+
+  // Nested tables (even 3 deep) are not double-counted when folded into an ancestor cell, while
+  // sibling nested tables accumulate against maxChars so they cannot bypass the budget.
+  it("tracks nested and sibling nested tables accurately against maxChars", () => {
+    const deep = "<table><tbody><tr><th>Outer</th></tr><tr><td><table><tbody><tr><th>Mid</th></tr><tr><td><table><tbody><tr><th>Leaf</th></tr><tr><td>1</td></tr></tbody></table></td></tr></tbody></table></td></tr></tbody></table>";
+    const md = htmlToMarkdown(deep);
+    expect(htmlToMarkdown(deep, { maxChars: md.length })).toBe(md);
+    // Each sibling pads to ~6M chars (well under 24 MiB alone), but 6 siblings total ~36M chars.
+    const sibling = `<table><tbody><tr>${"<th>a</th>".repeat(1_000)}</tr>${"<tr><td>x</td></tr>".repeat(1_000)}</tbody></table>`;
+    const siblings = `<table><tbody><tr><th>Outer</th></tr><tr><td>${sibling.repeat(6)}</td></tr></tbody></table>`;
+    expect(() => htmlToMarkdown(siblings, { maxChars: 24 * 1024 * 1024 })).toThrow("Markdown exceeds");
+    // A deeply nested single-column table escapes pipes at every level; counting cell text past the
+    // 40-char width cap rejects the chain at a small maxChars without allocating a huge string.
+    const chain = "<table><tr><td>".repeat(25) + "<table><tr><th>A</th></tr><tr><td>1</td></tr></table>" + "</td></tr></table>".repeat(25);
+    expect(() => htmlToMarkdown(chain, { maxChars: 1_000 })).toThrow("Markdown exceeds");
+    // Outer padding plus nested cell text together must stay within maxChars.
+    const wideOuter = `<table><tbody><tr>${"<th>a</th>".repeat(20)}</tr><tr><td>${"<table><tbody><tr><th>X</th></tr><tr><td>" + "z".repeat(400) + "</td></tr></tbody></table>"}</td></tr>${"<tr><td>y</td></tr>".repeat(20)}</tbody></table>`;
+    const wideMd = htmlToMarkdown(wideOuter);
+    expect(() => htmlToMarkdown(wideOuter, { maxChars: wideMd.length - 10 })).toThrow("Markdown exceeds");
+  });
+
+  it("preserves backslashes before pipes in both plain text and code spans across round trips", () => {
+    const md = htmlToMarkdown(String.raw`<table><tbody><tr><td>a\|b</td><td><code>c\|d</code></td></tr></tbody></table>`);
+    expect(md).toContain(String.raw`| a\\\|b | ` + "`c\\\\|d` |");
+    const roundTripped = specsFrom({ markdown: md }).map((s) => specHtml(s as never)).join("");
+    expect(roundTripped).toContain(String.raw`<td>a\|b</td><td><code>c\|d</code></td>`);
+  });
+
+  it("keeps paragraph breaks and blockquotes inside a table cell nested in a list item", () => {
+    expect(htmlToMarkdown("<ul><li><table><tr><td><p>A</p><p>B</p></td></tr></table></li></ul>")).toContain("| A<br>B |");
+    expect(htmlToMarkdown("<ul><li><table><tr><td><blockquote><p>A</p></blockquote></td></tr></table></li></ul>")).toContain("| > A |");
+  });
+
+  it("converts a large checklist block without quadratic string flattening", () => {
+    const items = 50_000;
+    const html = '<ul class="checklist">' + '<li data-checked="false">Check item text</li>'.repeat(items) + "</ul>";
+    const md = htmlToMarkdown(html);
+    expect(md.startsWith("- [ ] Check item text\n- [ ] Check item text\n")).toBe(true);
+    expect(md.endsWith("- [ ] Check item text\n")).toBe(true);
+    expect(md.split("\n")).toHaveLength(items + 1);
+  });
+});
+
 // The editor's markup for `text`, each letter formatted as `formats` says, as tags or as styles.
 function editorHtml(text: string, formats: string[], tags: boolean): string {
   let html = "";

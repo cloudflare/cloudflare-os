@@ -827,6 +827,27 @@ describe("revokeShareLink", () => {
     expect(storage.collaborators.get("a")).toBeUndefined();
   });
 
+  it("keeps everyone, including whoever joined since the preview, when asked to", async () => {
+    let { storage, mgr } = makeManager();
+    let { key, linkId } = await mgr.createShareLink({ caller: owner, grant: { gadgetId: 1 } });
+    let join = (profileId: string) =>
+        mgr.redeemShareKey({ rawKey: key, profileId, fetchProfile: async () => profile(profileId) });
+    await join("a");
+    seedCollaborator(storage, "c", [gadgetEdge(OWNER, 2)]);
+    expect(ids(mgr.previewRevokeShareLink(owner, linkId))).toEqual(["a"]);
+    // Between the preview and the revocation, someone else joins through the link.
+    await join("b");
+
+    expect(mgr.revokeShareLink(owner, linkId, "everyone")).toEqual([]);
+    for (let id of ["a", "b"]) {
+      expect(mgr.getEffectiveAccess(id)).toEqual(only(1));
+      expect(edgesOf(storage, id)).toContainEqual(
+          expect.objectContaining({ type: "user", sharer: OWNER, role: "use", gadgetId: 1 }));
+    }
+    // Nobody gains what they did not have through the link.
+    expect(mgr.getEffectiveAccess("c")).toEqual(only(2));
+  });
+
   it("forbids a non-owner from revoking a link they didn't create", () => {
     let { storage, mgr } = makeManager();
     seedLink(storage, "k1", OWNER);
@@ -919,6 +940,121 @@ describe("default share links", () => {
         await mgr.createShareLink({ caller: owner, grant: { gadgetId: 2 }, default: true });
     expect(fresh.linkId).not.toBe(revoked.linkId);
     expect(mgr.listShareLinkRecords().map(record => record.id)).toEqual([fresh.linkId]);
+  });
+
+  it("refuses a second default to the same target with different access", async () => {
+    let { mgr } = makeManager();
+    let use = await mgr.createShareLink({ caller: owner, grant: { gadgetId: 1 }, default: true });
+    await expect(mgr.createShareLink(
+        { caller: owner, grant: { gadgetId: 1, mode: "view" }, default: true }))
+        .rejects.toThrow(/Change that link instead/);
+
+    let again = await mgr.createShareLink({ caller: owner, grant: { gadgetId: 1 }, default: true });
+    expect(again.linkId).toBe(use.linkId);
+    expect(mgr.listShareLinkRecords().map(record => record.id)).toEqual([use.linkId]);
+  });
+
+  it("changes a default's access in one step, keeping only the users asked for", async () => {
+    let { storage, mgr } = makeManager();
+    let old = await mgr.createShareLink({ caller: owner, grant: { gadgetId: 1 }, default: true });
+    for (let profileId of ["a", "b"]) {
+      await mgr.redeemShareKey(
+          { rawKey: old.key, profileId, fetchProfile: async () => profile(profileId) });
+    }
+
+    let changed = await mgr.changeDefaultShareLink({
+      caller: owner, linkId: old.linkId, grant: { gadgetId: 1, mode: "view" }, keepUsers: ["a"],
+    });
+    expect(ids(changed.affected)).toEqual(["b"]);
+    expect(mgr.getEffectiveAccess("a")).toEqual(only(1));
+    expect(mgr.getEffectiveAccess("b")).toBeUndefined();
+
+    expect(link(storage, old.linkId).revoked).toBe(true);
+    expect(mgr.listShareLinkRecords()).toEqual([expect.objectContaining(
+        { id: changed.linkId, role: "use", gadgetId: 1, mode: "view", default: true })]);
+
+    // The old key is dead; the new one grants the view.
+    await mgr.redeemShareKey({ rawKey: old.key, profileId: "c", fetchProfile: async () => profile("c") });
+    expect(mgr.getEffectiveAccess("c")).toBeUndefined();
+    await mgr.redeemShareKey(
+        { rawKey: changed.key, profileId: "c", fetchProfile: async () => profile("c") });
+    expect(mgr.getEffectiveAccess("c")).toEqual({ role: "use", gadgetIds: [1], viewOnly: [1] });
+  });
+
+  it("changes only the caller's own live default to the same target", async () => {
+    let { storage, mgr } = makeManager();
+    seedCollaborator(storage, "bob", [userEdge(OWNER)]);
+    let named = await mgr.createShareLink({ caller: owner, grant: { gadgetId: 1 } });
+    let bobs = await mgr.createShareLink({ caller: collab("bob"), grant: { gadgetId: 1 }, default: true });
+    let mine = await mgr.createShareLink({ caller: owner, grant: { gadgetId: 1 }, default: true });
+    let revoked = await mgr.createShareLink({ caller: owner, grant: { gadgetId: 2 }, default: true });
+    mgr.revokeShareLink(owner, revoked.linkId, []);
+    let before = mgr.listShareLinkRecords();
+
+    for (let [linkId, grant] of [
+      [named.linkId, { gadgetId: 1, mode: "view" }],
+      [bobs.linkId, { gadgetId: 1, mode: "view" }],
+      [revoked.linkId, { gadgetId: 2, mode: "view" }],
+      [mine.linkId, { gadgetId: 2, mode: "view" }],
+      [mine.linkId, "workspace"],
+    ] as const) {
+      await expect(mgr.changeDefaultShareLink({ caller: owner, linkId, grant, keepUsers: [] }))
+          .rejects.toThrow(/Only your own default link/);
+    }
+    expect(mgr.listShareLinkRecords()).toEqual(before);
+  });
+
+  // The owner's use and view defaults to gadget 1, as a create-then-revoke switch that failed
+  // halfway left them before each creator had one default per target.
+  function seedLegacyDefaultPair(storage: SharingStorage) {
+    for (let [id, mode] of [["legacy-use", undefined], ["legacy-view", "view"]] as const) {
+      storage.shareKeys.put({
+        id, created: new Date(), createdBy: OWNER, role: "use", gadgetId: 1, mode, default: true,
+      });
+    }
+  }
+
+  it("mints a key for whichever of a legacy pair gives the access asked for", async () => {
+    let { storage, mgr } = makeManager();
+    seedLegacyDefaultPair(storage);
+    for (let [grant, linkId] of [
+      [{ gadgetId: 1 }, "legacy-use"],
+      [{ gadgetId: 1, mode: "view" }, "legacy-view"],
+    ] as const) {
+      let result = await mgr.createShareLink({ caller: owner, grant, default: true });
+      expect(result.linkId).toBe(linkId);
+    }
+    expect(mgr.listShareLinkRecords().map(record => record.id).toSorted())
+        .toEqual(["legacy-use", "legacy-view"]);
+  });
+
+  it("leaves one default when changing one of a pair left from before the limit", async () => {
+    let { storage, mgr } = makeManager();
+    seedLegacyDefaultPair(storage);
+
+    let changed = await mgr.changeDefaultShareLink(
+        { caller: owner, linkId: "legacy-view", grant: { gadgetId: 1 }, keepUsers: [] });
+    expect(changed.linkId).toBe("legacy-use");
+    expect(mgr.listShareLinkRecords().map(record => record.id)).toEqual(["legacy-use"]);
+    await mgr.redeemShareKey(
+        { rawKey: changed.key, profileId: "a", fetchProfile: async () => profile("a") });
+    expect(mgr.getEffectiveAccess("a")).toEqual(only(1));
+  });
+
+  it("changes nothing if revoking the old default fails", async () => {
+    let { storage, mgr } = makeManager();
+    let old = await mgr.createShareLink({ caller: owner, grant: { gadgetId: 1 }, default: true });
+    let put = storage.shareKeys.put.bind(storage.shareKeys);
+    vi.spyOn(storage.shareKeys, "put").mockImplementation(record => {
+      if (record.alias === undefined && record.revoked) throw new Error("storage failed");
+      put(record);
+    });
+
+    await expect(mgr.changeDefaultShareLink({
+      caller: owner, linkId: old.linkId, grant: { gadgetId: 1, mode: "view" }, keepUsers: [],
+    })).rejects.toThrow("storage failed");
+    expect(mgr.listShareLinkRecords().map(record => record.id)).toEqual([old.linkId]);
+    expect(link(storage, old.linkId).revoked).toBeFalsy();
   });
 });
 

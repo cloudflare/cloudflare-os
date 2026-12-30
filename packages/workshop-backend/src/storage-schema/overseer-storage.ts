@@ -20,19 +20,21 @@ import type {
 } from "@earendil-works/pi-ai";
 import { createTypedStorage, collection, singleton, keyString } from "@gadgets/typed-storage";
 import {
-  actionChangeTime,
-  type ActionState, type AgentSpawnerConfig, type AiChatAuthorInfo, type AiChatMessage,
+  ADMIN_CONNECTION_ID, actionChangeTime, isAgentRun,
+  type ActionState, type AdminAccessGrant, type AgentSpawnerConfig, type AiChatAuthorInfo,
+  type AiChatMessage,
   type AlwaysAvailableResource,
   type AiChatMetadata, type BlueprintBindingAnnotation, type BlueprintMetadata,
-  type BlueprintOutput, type ChatGadgetPinRecord, type CollaboratorRole, type GadgetUpstream,
-  type GatekeeperCreationSpec, type PermissionEdge, type WorkpieceId,
+  type BlueprintOutput, type ChatGadgetPinRecord, type ChatTimelineHead, type CollaboratorRole, type GadgetLook,
+  type GadgetUpstream, type GatekeeperCreationSpec, type PermissionEdge, type WorkpieceId, type WorkspaceLook,
 } from "@gadgets/workshop-shared/api";
 import type { CodeChange } from "@gadgets/workshop-shared/code-change";
 import type {
-  ActionDescription, ActionKind, Gatekeeper, GitObjectType, GitOid, HookController,
+  ActionDescription, ActionKind, BranchId, Gatekeeper, GitObjectType, GitOid, HookController,
   HookDescription, ObservationDescription,
 } from "@gadgets/workshop-shared/gatekeeper";
 import type { SpawnCallableOptions } from "../agent-spawner-binding";
+import type { ListingPart } from "../workspace-listing";
 
 // =======================================================================================
 // Workpieces
@@ -51,8 +53,22 @@ export type GatekeeperRecord = {
   class: GatekeeperClass,
   hook?: string,  // export name to which the gatekeeper's hook is connected
 
-  /** Records how this gatekeeper was originally created, enabling blueprint metadata derivation. */
-  creationSpec?: GatekeeperCreationSpec;
+  /**
+   * Records how this gatekeeper was originally created, enabling blueprint metadata derivation
+   * and naming what verifies collaborators who observe through it (see "Authorization model" in
+   * docs/sharing.md for since when every connection has one).
+   */
+  creationSpec: GatekeeperCreationSpec;
+
+  /**
+   * Set the first time the gatekeeper is found to implement Gatekeeper.applyActions(): the
+   * highest action ID recorded by then. The connection's pending actions up to it are its
+   * leftovers, recorded on no branch of the gatekeeper's: each is visible in every view and
+   * applied ahead of the rest, by name (see OverseerImpl.adoptsBranches). Absent while the
+   * gatekeeper applies one action at a time, so that every pending action is visible in every
+   * view. TODO: Remove once no leftover is pending.
+   */
+  leftoversThrough?: number;
 
   /**
    * Who created the connection: the member whose session made it, or the initiator of the agent
@@ -61,6 +77,20 @@ export type GatekeeperRecord = {
    * resource created in a turn that has no record.
    */
   createdBy?: AiChatAuthorInfo;
+
+  /**
+   * Hex DO ID of the user whose account created this gatekeeper (for external resources and agent
+   * spawners). Used to guard `GatekeeperClient.getCreatedAccountId()` so a user's private account
+   * ID is never exposed to collaborators, and as the authoritative model-owning user for an agent
+   * spawner after an in-place edit changes its model.
+   */
+  creatorUserId?: string;
+
+  /**
+   * Connected account ID (in `creatorUserId`'s User DO) used to create this external-resource
+   * gatekeeper. Absent on vendorless connections and records created before this was recorded.
+   */
+  createdAccountId?: number;
 
   /**
    * Present on agent spawners only: the bindings given to each agent the spawner starts, keyed
@@ -83,11 +113,34 @@ export type GatekeeperRecord = {
 /**
  * The vendor a connection belongs to, as its creationSpec names it (case preserved, as account
  * selection and the User DO's getVerifier() expect it). Undefined for vendorless records
- * (aiModel/agentSpawner) and legacy ones with no creationSpec.
+ * (aiModel/agentSpawner).
  */
 export function connectionVendorId(record: GatekeeperRecord | undefined): string | undefined {
   let spec = record?.creationSpec;
   return spec && "vendorId" in spec ? spec.vendorId : undefined;
+}
+
+/**
+ * The vendor a connection is known by where it needs one (an observer's need, a hook's firing):
+ * its vendor's id, or ADMIN_CONNECTION_ID for the built-in admin connection, which has no vendor
+ * of its own. Undefined for a connection that has neither (aiModel, agentSpawner).
+ */
+export function connectionOrAdminVendorId(record: GatekeeperRecord | undefined)
+    : string | undefined {
+  return record?.creationSpec.type === "admin" ? ADMIN_CONNECTION_ID : connectionVendorId(record);
+}
+
+/**
+ * What verifies a collaborator who observes through a connection: an account of the connection's
+ * vendor, which the collaborator chooses; "kernel" for a built-in connection that verifies who the
+ * collaborator is, with a verifier the Workshop mints and no account chosen (see
+ * KernelObserverVerifier); undefined for a connection that verifies nobody (aiModel/agentSpawner).
+ */
+export function observerVerifierSource(record: GatekeeperRecord | undefined)
+    : {vendorId: string} | "kernel" | undefined {
+  if (record?.creationSpec.type === "admin") return "kernel";
+  let vendorId = connectionVendorId(record);
+  return vendorId === undefined ? undefined : {vendorId};
 }
 
 /**
@@ -174,6 +227,8 @@ export type BindingRecord = {
 export type GadgetRecord = {
   type: "gadget";
   id: WorkpieceId;
+  /** The gadget's id in links to it: GadgetSummary.urlId, made by newUrlId() (url-ids-kv.ts). */
+  urlId: string;
   title: string;
   created: Date;
 
@@ -183,6 +238,12 @@ export type GadgetRecord = {
    * a generic app. Purely descriptive: it names and draws the gadget, and confers nothing.
    */
   output?: BlueprintOutput;
+
+  /**
+   * How to draw the gadget's icon (GadgetSummary.look): as the agent that created it guessed, or
+   * as someone set it since. Purely descriptive, like `output`.
+   */
+  look?: GadgetLook;
 
   /**
    * Name of the gadget to use in the workspace's default binding list for new chats. That is, when
@@ -468,7 +529,8 @@ export type GatekeeperCaller = {
    * ActionRecords persisted before multi-gadget support have no gadgetId. `defaultGadgetId`
    * should be assumed when `gadgetId` is absent -- except by observer tracking, which refuses
    * such a caller (see observerContextOf): the default gadget can change, and attribution must
-   * not.
+   * not. May name a connection instead, which is drawing itself as a gadget (see
+   * GatekeeperClient.connectToGadget()).
    */
   gadgetId?: WorkpieceId;
 } | {
@@ -494,6 +556,9 @@ export type GatekeeperCaller = {
 export type StoredActionDescription =
     Omit<ActionDescription, "autoApprovable"> & {autoApprovable?: boolean};
 
+/** Why an action failed to apply (see ActionLogEntry.applyError). */
+export type ApplyError = {message: string, retryable: boolean, outcomeUnknown?: true};
+
 export type ActionRecord = {
   id: number,
   gatekeeperId: WorkpieceId;
@@ -503,9 +568,10 @@ export type ActionRecord = {
   createdAt: Date;
 
   /**
-   * When the record last changed state: an action's approval/rejection, a hook's enable/disable
-   * toggle or deletion. Absent while nothing has happened since creation (and on legacy records
-   * from before it was tracked).
+   * When the record last changed state: an action's approval/rejection, a failure to apply it or
+   * its accept on an unsaved resource (see `accepted`), a hook's enable/disable toggle or
+   * deletion. Absent while nothing has happened since creation (and on legacy records from before
+   * it was tracked).
    */
   appliedAt?: Date;
 
@@ -525,7 +591,43 @@ export type ActionRecord = {
   action: number | "create";
   description: StoredActionDescription;
   resolvedBy?: AiChatAuthorInfo;  // set when resolved (approved/rejected); absent while pending (or legacy)
-  autoApproved?: boolean;         // set when applied by an auto-approval rule rather than a human
+  autoApproved?: boolean;         // set when applied automatically rather than by a human
+  applyError?: ApplyError;  // see ActionLogEntry.applyError
+
+  /**
+   * The reconciliation mark: set on each action a Gatekeeper.applyActions() call names, before
+   * the call, and cleared once the call's result is recorded for it. Found already set when a
+   * call begins, it means an earlier call that named the action lost its result, so the action
+   * may have been applied then (see OverseerImpl.applyActionList).
+   */
+  applying?: true;
+
+  /**
+   * Set on a staged action that waits for a user's review instead of applying at once: one a
+   * gadget submitted while a "use" collaborator was using it, or had just been (see
+   * OverseerImpl.submitAction), and, by the version 11 migration, each one pending from before
+   * staging applied actions at once. Staging holds it, and what follows it on its connection,
+   * until a user decides it (see OverseerImpl.#stagedRun), or, with "unlessRule", which marks one
+   * a rule covered when it was submitted, only while no rule covers it. Meaningless once it is
+   * decided or accepted (ActionRecord.accepted).
+   */
+  heldForReview?: true | "unlessRule";
+
+  /**
+   * Set when a user accepted the action on a connection whose resource was unsaved, its creation
+   * pending (see OverseerImpl.acceptBranch): who accepted it, when, and whether automatically.
+   * From then on staging holds it, whatever its caller (see actionBranch), until the resource is
+   * saved, which applies it as approved by `by`.
+   */
+  accepted?: {by: AiChatAuthorInfo, at: Date, autoApproved: boolean};
+
+  /**
+   * The move mark: set with `accepted` on each of a branch's actions that an accept is moving to
+   * staging, before its gatekeeper is told (Gatekeeper.stageActions()), and cleared once that call
+   * has returned. Until then the action stays on its branch, and the gatekeeper is told again
+   * before anything else happens on the connection (see OverseerImpl.settleMoves).
+   */
+  moving?: true;
 } | {
   type: "observation";
 
@@ -587,7 +689,8 @@ export type BoundHookRecord = {
   enabled: boolean;
 };
 
-/** A user opt-in to auto-approve actions carrying a given `actionKind` on a given gatekeeper */
+/** A user opt-in to auto-approve actions carrying a given `actionKind` on a given gatekeeper, in
+ * chats in Review (see ChatMode). */
 export type AutoApproveTagRecord = {
   gatekeeperId: WorkpieceId;
   /**
@@ -595,10 +698,7 @@ export type AutoApproveTagRecord = {
    * the rule was enabled so the rule can be listed without showing the raw machine tag.
    */
   actionKind: ActionKind;
-  /**
-   * Who turned this rule on. Auto-approvals run under this user's authority, so each auto-applied
-   * action is attributed to them in the audit log.
-   */
+  /** Who turned this rule on. */
   enabledBy: AiChatAuthorInfo;
 };
 
@@ -632,6 +732,11 @@ export function chatKeyPrefix(chatId: number, ...leading: number[]): string {
  * it and chatMetaForClient strips it from deliveries.
  */
 export type StoredChatMetadata = AiChatMetadata & {hasProposedChanges?: boolean};
+
+/** The key the chatMeta collection's byListing index lists an agent spawner's runs under. */
+export function chatListingSpawnerKey(spawnerId: WorkpieceId): string {
+  return `spawner:${spawnerId}`;
+}
 
 /**
  * A stored "changes" message. Those written before git-backed code storage carry the retired
@@ -1143,9 +1248,9 @@ export type ShareLinkRecord = {
   mode?: "view";
 
   /**
-   * Set on its creator's default link for what it grants (see Overseer.createShareLink). Each
-   * creator has at most one non-revoked default link per grant; links created before default
-   * links existed have none.
+   * Set on its creator's default link for its target, a gadget or the workspace (see
+   * Overseer.createShareLink). Each creator has at most one non-revoked default link per target;
+   * links created before default links existed have none.
    */
   default?: true;
 
@@ -1199,11 +1304,45 @@ export type ObserverRecord = {
   /**
    * The account the user chose to satisfy each in-scope gatekeeper binding, published once an
    * admission verified it and remembered so they are not asked again; empty on a reservation.
-   * Keyed by gatekeeper id (GatekeeperRecord.id). The accountId refers to a ConnectedAccountRecord
-   * in THIS user's own User DO. An entry records only that choice -- it asserts nothing about
-   * whether the gatekeeper still admits them, which every open re-checks.
+   * Keyed by gatekeeper id (GatekeeperRecord.id). An entry records that choice and what was
+   * checked against it -- it asserts nothing about whether the gatekeeper still admits them,
+   * which every open re-checks. Stored as a bare account id before version 8.
    */
-  accountChoices: { [gatekeeperId: number]: number };
+  accountChoices: { [gatekeeperId: number]: ObserverAccountChoice };
+};
+
+/** One gatekeeper's entry in ObserverRecord.accountChoices. */
+export type ObserverAccountChoice = {
+  /**
+   * A ConnectedAccountRecord in THIS user's own User DO: their provider account, which the
+   * provider checks them with. Null for the admin connection, which has no provider and so no
+   * account: the Workshop checks the user itself (observerVerifierSource() is "kernel").
+   */
+  accountId: number | null;
+  /**
+   * The highest action id whose observer requirements were checked against `accountId`, so
+   * background reads (chat heads and unread previews; see OverseerImpl.mayReadChatState)
+   * check only what was recorded since. Missing means no workspace admission has verified the
+   * choice (one stored before version 8, or published by a narrower admission): background reads
+   * are withheld until one does. A workspace admission stamps it with the latest action; the
+   * background check advances it page by page; another admission keeps it only while `accountId`
+   * is unchanged.
+   */
+  verifiedThroughActionId?: number;
+  /**
+   * Names the workspace admission that last stamped verifiedThroughActionId, having verified
+   * `accountId` against every requirement; the background check's progress keeps it. A refused
+   * admission marks the choice denied only while this is as the admission read it, so a newer
+   * admission's verification stands but incremental progress does not. Missing on choices no
+   * workspace admission has published since it was introduced.
+   */
+  admissionId?: string;
+  /**
+   * Set when a check refused `accountId` for a requirement recorded after
+   * verifiedThroughActionId: nothing that relies on this choice is admitted, and nothing asks
+   * again, until an admission replaces the choice or re-verifies it and clears this.
+   */
+  denied?: true;
 };
 
 /**
@@ -1236,6 +1375,30 @@ export function observerContextOf(caller: GatekeeperCaller): ObserverContext | u
           ? {type: "gadget", gadgetId: caller.gadgetId} : {type: "workspace"};
   }
 }
+
+/**
+ * The branch `caller`'s actions join (see BranchView): its chat's, or null for a caller outside
+ * any chat, whose actions are staged. Chat IDs are never reused, so a branch ID names one chat's
+ * branch for good.
+ */
+export function branchOf(caller: GatekeeperCaller): BranchId | null {
+  return caller.from !== "hook" && caller.chatId !== undefined ? `chat:${caller.chatId}` : null;
+}
+
+/**
+ * The branch pending action `record` is on: its caller's (branchOf), or null, staging, once an
+ * accept on an unsaved resource has moved it there (see ActionRecord.accepted).
+ *
+ * The actions `pendingByBranch` index stores this mapping's result when each record is written,
+ * so changing it requires reindexing the pending records.
+ */
+export function actionBranch(record: ActionRecord): BranchId | null {
+  return record.type === "action" && record.accepted && !record.moving
+      ? null : branchOf(record.caller);
+}
+
+/** The `pendingByBranch` key of the pending records on no branch: staging. */
+export const STAGING_KEY = "staging";
 
 // Leads the part of an observer requirement key naming its context's type.
 const OBSERVER_CONTEXT_TAGS = {workspace: "w", chat: "c", gadget: "g"} as const;
@@ -1320,6 +1483,19 @@ export type BlueprintGadgetRecord = {
   codeVersion?: number;
 
   /**
+   * What the public lookup (Workers KV) serves: the `commitId` and `metadata.bindings` the record
+   * had when its last propagation wrote KV, recorded right after that write. Unpublished-change
+   * flags compare the gadget against these, so they stay true to what is public while a later
+   * propagation has failed and left the record `dirty`. Absent on a record not propagated since
+   * this was recorded, until its next code or bindings update sets it from `commitId` and
+   * `metadata.bindings` first; until then those stand in.
+   */
+  published?: {
+    commitId?: string;
+    bindings: BlueprintMetadata["bindings"];
+  };
+
+  /**
    * Set true before propagating to User DO / KV; cleared on success.
    * If persistently true, the UI should show a retry indicator.
    */
@@ -1377,10 +1553,34 @@ export function makeOverseerStorage(storage: DurableObjectStorage) {
       //   7 = no grant is of every gadget: each "use" edge names one gadget, and each "use" link
       //       names one (`gadgetId`) or several (`gadgetIds`), frozen to the gadgets the workspace
       //       held when it was migrated (see migrateToFrozenGadgetGrants() in overseer-migrations.ts).
+      //   8 = the chatMeta collection's byListing index exists and is backfilled, and each
+      //       ObserverRecord.accountChoices entry is an ObserverAccountChoice (see
+      //       migrateToChatIndexes() in overseer-migrations.ts).
+      //   9 = the actions collection's pendingByBranch index exists and is backfilled.
+      //  10 = no pending action is on a connection the workspace no longer has.
+      //  11 = staged actions pending from before staging applied at once are marked
+      //       ActionRecord.heldForReview.
+      //  12 = every connection has a creationSpec (see migrateToCreationSpecs() in
+      //       overseer-migrations.ts).
+      //  13 = the workspace has a `urlId`, and every gadget a GadgetRecord.urlId (see
+      //       migrateToUrlIds() in overseer-migrations.ts).
       version: 0,
 
       // The workspace title. (Each chat, gatekeeper, and gadget has its own title, elsewhere.)
       title: "Untitled Workspace",
+
+      // How to draw the workspace's icon (WorkspaceMetadata.look), as someone set it. Absent until
+      // someone does.
+      look: <WorkspaceLook | undefined>undefined,
+
+      // The workspace's id in its address: WorkspaceMetadata.urlId, made by newUrlId()
+      // (url-ids-kv.ts) when the workspace is, or by the version-13 migration. Empty before then.
+      urlId: "",
+
+      // The url ids URL_IDS has no entry for yet: `urlId` and gadgets' (GadgetRecord.urlId), each
+      // put here in the write that makes it and taken out once its entry is written (see
+      // OverseerImpl.publishUrlIds()), so that none is lost to a restart in between.
+      unpublishedUrlIds: [] as string[],
 
       // If present, this gadget was migrated from version zero, when a workspace had only one
       // gadget. Many stored records that normally contain a `gadgetId` might be missing it; they
@@ -1425,14 +1625,19 @@ export function makeOverseerStorage(storage: DurableObjectStorage) {
       // set in its `ObservationDescription`. While set, web fetches reach only the hosts in
       // `AdminConfig.restrictedWebFetchHosts` or a URL a user approves (where
       // `AdminConfig.restrictedWebFetchApprovals` allows it), and every action pends for manual
-      // approval (autoApprovalRule never fires); the approver checks the action text for restricted
-      // data. The key on disk predates the flag's rename.
+      // approval (a chat in Auto reads as Review; see OverseerImpl.chatMode); the approver checks
+      // the action text for restricted data. The key on disk predates the flag's rename.
       containsRestrictedData: singleton(false, {storageKey: "prohibitAllSharing"}),
 
       // True if any past observation was authorized that had the `ownerInvitesOnly` flag set in
       // its `ObservationDescription`. Share links stop working and only the owner can add
       // collaborators (enforced by SharingManager).
       ownerInvitesOnly: singleton(false),
+
+      // The one grant this workspace's owner gave deployment admins to read its content: the
+      // live one, or the last one until it is pruned or the next replaces it; null when none
+      // was given. The owner's account-wide grant is kept in their account, never here.
+      ownerAdminGrant: <AdminAccessGrant | null>null,
 
       // A random string, created on the workspace's first agent turn, that leads the
       // project-specific part of the agent's system prompt, so nobody without that prompt can
@@ -1451,21 +1656,47 @@ export function makeOverseerStorage(storage: DurableObjectStorage) {
       // The highest titleRev the directory has acknowledged; -1 until it acknowledges one, and
       // again once the workspace leaves the directory (OverseerImpl.removeFromDirectory).
       directoryRev: -1,
+
+      // The parts of the workspace listing marked as possibly changed since the last delivery pass
+      // (OverseerImpl.markListingDirty()), written in the transaction of the change that marked
+      // them. The pass turns them into what each recipient owes (see pendingUserUpdates).
+      listingDirty: <ListingPart[]>[],
+
+      // The hooks added, changed or removed since the last delivery pass (see
+      // OverseerImpl.#queueDirtyListingParts()), marked like listingDirty: the pass turns them into
+      // what each recipient owes (PendingUserUpdate.hookIds).
+      listingDirtyHooks: <number[]>[],
+
+      // The last-active time last marked in the owner's listing (see
+      // OverseerImpl.bumpLastActive()), which the listing's `activity` sends. Absent until the
+      // workspace is next active.
+      lastActiveListed: <Date | undefined>undefined,
+
+      // The listing revision: bumped once by every delivery pass (OverseerImpl.deliverUserUpdates()),
+      // in the synchronous step that reads what the pass sends, and stamped on every listing it
+      // sends. Time-based, like titleRev. A User DO takes no part from a revision no newer than one
+      // it has taken, so a push that arrives late (one timed out but still in flight) cannot undo a
+      // newer one, and from none read before a collaborator's admission.
+      listingRev: 0,
+
+      // Whether the owner has been queued every part of the listing (see OverseerImpl.open()):
+      // once, since pendingUserUpdates delivers it, for workspaces from before the listing was
+      // sent. New, so no version bump: every workspace starts unseeded.
+      ownerListingSeeded: false,
     },
 
     collections: {
-      // Changes to a user's access to this workspace that still need to be sent to that user's
-      // User DO: a new role (e.g. downgraded to use-only), or removal (`role: null`), which also
-      // clears their unread state and queued notifications for this workspace. When the workspace
-      // is deleted, every user gets a removal. Retried from the alarm until each User DO confirms.
-      // Before each attempt, the user's current access is checked again (via `profileId`), so an
-      // outdated entry is updated or dropped. Deletion entries have no `profileId`.
-      pendingUserUpdates: collection<{
-        /** The recipient's User DO ID. */
-        userId: string;
-        profileId?: string;
-        role: CollaboratorRole | null;
-      }>()({primaryKey: "userId"}),
+      // What still needs to be sent to a user's User DO: a new role (e.g. downgraded to use-only),
+      // removal (`role: null`), which also clears their unread state and queued notifications for
+      // this workspace, and the parts of the workspace listing and the hooks they are owed (see
+      // markListingDirty() and resyncListingTo() in OverseerImpl). When the
+      // workspace is deleted, every user gets a removal, which drops whatever else they were owed.
+      // Retried from the alarm until each User DO confirms. Before each attempt, the user's current
+      // access is checked again (via `profileId`), so an outdated role is updated or dropped, and
+      // each owed part is read as it stands, scoped by that access. The owner's entries and deletion
+      // entries have no `profileId`. `parts`, `hookIds` and `seq` are optional fields
+      // added without a version bump: a row from before has none of them.
+      pendingUserUpdates: collection<PendingUserUpdate>()({primaryKey: "userId"}),
       // Chats whose changes (new visible messages, new notifications, renames, deletion) haven't yet
       // reached enrolled owners/build collaborators, or a one-off approval recipient.
       // Written in the same transaction as the change itself, so the update isn't
@@ -1564,6 +1795,11 @@ export function makeOverseerStorage(storage: DurableObjectStorage) {
           // bindingName, so two chats can each have a worktree named REPO without conflict.
           byBindingName(record: WorkpieceRecord) {
             return record.bindingName ?? null;
+          },
+          // Finds the gadget a link names (see GadgetRecord.urlId). Worktrees have no link, and
+          // gadgets stored before version 13 none until its migration gives them one.
+          byUrlId(record: WorkpieceRecord) {
+            return record.type === "gadget" ? record.urlId ?? null : null;
           }
         }
       }),
@@ -1591,9 +1827,10 @@ export function makeOverseerStorage(storage: DurableObjectStorage) {
       actions: collection<ActionRecord>()({
         primaryKey: "id",
 
-        // The first three indexes are backfilled by the version-3 migration;
-        // byObserverRequirement needs none: no gatekeeper reported subresources before the
-        // Workshop enforced them, so no earlier observation is a requirement.
+        // The first three indexes are backfilled by the version-3 migration and pendingByBranch
+        // by the version-8 one; byObserverRequirement needs none: no gatekeeper reported
+        // subresources before the Workshop enforced them, so no earlier observation is a
+        // requirement.
         uniqueIndexes: {
           // Resume-replay index (see subscribeToActions): keyed by last state-change time so a
           // reconnect replays only the records changed during the gap.
@@ -1630,6 +1867,13 @@ export function makeOverseerStorage(storage: DurableObjectStorage) {
             }
             return [...keys];
           },
+
+          // Sparse index over just the pending records, keyed by the branch they are on (see
+          // actionBranch), or STAGING_KEY for those on none, so that one chat's pending actions,
+          // or staging's, are one read in ID order.
+          pendingByBranch(record: ActionRecord) {
+            return record.state === "pending" ? actionBranch(record) ?? STAGING_KEY : null;
+          },
         }
       }),
 
@@ -1639,9 +1883,19 @@ export function makeOverseerStorage(storage: DurableObjectStorage) {
 
       // User-enabled rules to auto-approve actions carrying a given action kind on a given
       // gatekeeper. Presence of a record -> the rule is enabled. Keyed by
-      // `${gatekeeperId}:${actionKind.tag}`.
+      // `${gatekeeperId}:${actionKind.tag}`. A rule covers actions in chats in Review (see
+      // ChatMode).
       autoApproveTags: collection<AutoApproveTagRecord>()({
         primaryKey: (r) => `${r.gatekeeperId}:${r.actionKind.tag}`,
+      }),
+
+      // The grants a super admin's approval gave deployment admins to read this workspace's
+      // content (see AdminAccessGrant), live and ended, by id. The owner's own grant is
+      // `ownerAdminGrant`. No member-facing path writes, deletes or returns a record here:
+      // nothing a member can call may change because an approval gave a grant. The collection
+      // needs no storage version: a workspace that never held a grant reads it as empty.
+      adminGrants: collection<AdminAccessGrant>()({
+        primaryKey: "id",
       }),
 
       chatMeta: collection<StoredChatMetadata>()({
@@ -1650,7 +1904,18 @@ export function makeOverseerStorage(storage: DurableObjectStorage) {
         // Allow quick lookup of chats with active agents.
         uniqueIndexes: {
           byLastActive(meta: StoredChatMetadata) { return meta.lastActive.valueOf(); }
-        }
+        },
+
+        // Keyed by what Overseer.listChats() filters on (ChatListOptions): every chat by its kind,
+        // "runs" or "chats", and each run that names its spawner also by `spawner:<spawnerId>`,
+        // so each filter is one ranged read in id order. Backfilled by the version-8 migration.
+        nonUniqueIndexes: {
+          byListing(meta: StoredChatMetadata): string[] {
+            if (!isAgentRun(meta)) return ["chats"];
+            return meta.spawnerId === undefined
+                ? ["runs"] : ["runs", chatListingSpawnerKey(meta.spawnerId)];
+          },
+        },
       }),
 
       chatContext: collection<AiChatAgentContext>()({
@@ -1730,6 +1995,24 @@ export function makeOverseerStorage(storage: DurableObjectStorage) {
          * `visibleThroughSequence`; they count as read, and their notifications are never sent.
          */
         trackingStartSequence?: number;
+        /**
+         * When the chat's head last changed other than by a new message or `lastActive`: its
+         * agent starting or stopping, or what it waits on (see
+         * OverseerImpl.#headStateChanged()). Always later than the chat's `lastActive` when
+         * written, so a head sent after it outranks one sent before (see ChatTimelineHead).
+         */
+        headStateAt?: Date;
+        /**
+         * What the chat waits on (ChatTimelineHead.waiting), recorded when its head state changes
+         * so that sending a head reads no history. Absent while it waits on nothing.
+         */
+        waiting?: ChatTimelineHead["waiting"];
+        /**
+         * User DOs ever sent a permissionRequested notification in this chat, who are sent its
+         * working or waiting state changes though not enrolled (backfilled by the version-8
+         * migration). Absent on chats that asked nobody.
+         */
+        askedUsers?: string[];
       }>()({
         primaryKey: "chatId"
       }),
@@ -1805,6 +2088,28 @@ export function makeOverseerStorage(storage: DurableObjectStorage) {
   });
 }
 
+/** What a user's User DO is still owed of a workspace (see `pendingUserUpdates`). */
+export type PendingUserUpdate = {
+  /** The recipient's User DO ID. */
+  userId: string;
+  /** The recipient's profile ID, by which their access is checked again; absent for the owner and
+   * for deletion. */
+  profileId?: string;
+  /** Their new role to send, or `null` for removal. */
+  role?: CollaboratorRole | null;
+  /** The parts of the workspace listing they are owed, each sent as it stands when sent. */
+  parts?: ListingPart[];
+  /** The hooks they are owed (see WorkspaceListing.hooks), each sent as it stands when sent. */
+  hookIds?: number[];
+  /** They are owed every hook, replacing those they hold (see WorkspaceListing.hooksFull). */
+  hooksFull?: true;
+  /**
+   * Bumped by every write that queues something here, so that a delivery deletes the row only if
+   * nothing was queued during its send.
+   */
+  seq?: number;
+};
+
 /**
  * Where a chat's pending unread update starts: the earliest change that recipients haven't received
  * yet (see `dirtyChats`). It decides which notifications go with the update. For a user who has no
@@ -1823,6 +2128,11 @@ export type ChatFanoutStart = {
   participatingUsers?: string[];
   /** First enrollment skips earlier alerts while retaining the chat's numbered unread history. */
   notificationBaseline?: number;
+  /**
+   * The chat's working or waiting state changed (see OverseerImpl.#headStateChanged()), which also
+   * reaches users asked for a decision there who aren't enrolled.
+   */
+  headState?: true;
 };
 
 /** The Overseer's typed storage. See makeOverseerStorage. */

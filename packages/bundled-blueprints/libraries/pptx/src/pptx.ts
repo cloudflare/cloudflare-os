@@ -5,6 +5,7 @@ interface PreparedProps {
   text?: string | null;
   size?: string;
   fontSize?: Scalar;
+  fontFamily?: string;
   weight?: Scalar;
   color?: string;
   letterSpacing?: string;
@@ -143,6 +144,7 @@ interface ShapeOptions {
 
 interface TextStyle {
   fontSize: unknown;
+  fontFamily?: string;
   weight: unknown;
   letterSpacing?: unknown;
   lineHeight: unknown;
@@ -561,8 +563,10 @@ function runProperties(style: TextStyle, colorOverride?: Color | null): string {
   const bold = isBold(style.weight) ? ' b="1"' : ' b="0"';
   const spacing = letterSpacingHundredths(style.letterSpacing, cssNumber(style.fontSize, 12, 1, 1000));
   const spacingXml = spacing ? ` spc="${spacing}"` : "";
+  // An adapter may name the Latin font its format renders in; anything but a plain family name is Arial.
+  const latin = /^[A-Za-z0-9 -]{1,64}$/.test(style.fontFamily ?? "") ? style.fontFamily : "Arial";
   return `lang="en-US" sz="${size}"${bold}${spacingXml} dirty="0"` +
-    `>${solidFill(color)}<a:latin typeface="Arial"/><a:ea typeface="Arial"/><a:cs typeface="Arial"/>`;
+    `>${solidFill(color)}<a:latin typeface="${latin}"/><a:ea typeface="Arial"/><a:cs typeface="Arial"/>`;
 }
 
 // Comma-delimited, trimmed, deduplicated in order. Bounded by delimited entries while scanning, so
@@ -1212,6 +1216,7 @@ function prepareBlock(source: unknown, slideIndex: number, blockIndex: number, l
       props.color = text("color");
       props.letterSpacing = text("letterSpacing");
       props.lineHeight = sourceScalar(propsSource.lineHeight);
+      props.fontFamily = text("fontFamily");
       const terms = parseHighlightTerms(text("highlight"), label);
       if (terms.length) props.highlightMarks = highlightMarks(props.text, terms, label, limits);
       // An adapter may pick the highlight's colour (e.g. one legible on the slide's background).
@@ -1226,6 +1231,7 @@ function prepareBlock(source: unknown, slideIndex: number, blockIndex: number, l
       props.color = text("color");
       props.align = text("align");
       props.lineHeight = sourceScalar(propsSource.lineHeight);
+      props.fontFamily = text("fontFamily");
       if (type === "text") props.letterSpacing = text("letterSpacing");
       break;
     case "bulletList":
@@ -1557,6 +1563,7 @@ function* renderTitle(state: RenderState, block: PreparedBlock, name: string): G
     : sizePixels(block.h, fontSize * lineHeight);
   yield* textShapeXml(state, name, blockBox({...block, w: width, h: height}, width, height), {
     fontSize,
+    fontFamily: props.fontFamily,
     weight: props.weight || 900,
     letterSpacing,
     lineHeight,
@@ -1574,6 +1581,7 @@ function* renderSubtitle(state: RenderState, block: PreparedBlock, name: string)
   const height = block.h == null ? estimateTextHeight(text, width, fontSize, lineHeight, props.weight || 500) : sizePixels(block.h, fontSize * lineHeight);
   yield* textShapeXml(state, name, blockBox({...block, w: width, h: height}, width, height), {
     fontSize,
+    fontFamily: props.fontFamily,
     weight: props.weight || 500,
     lineHeight,
     color: parseColor(props.color, "#7B6254"),
@@ -1593,6 +1601,7 @@ function* renderText(state: RenderState, block: PreparedBlock, name: string): Ge
     : sizePixels(block.h, fontSize * lineHeight);
   yield* textShapeXml(state, name, blockBox({...block, w: width, h: height}, width, height), {
     fontSize,
+    fontFamily: props.fontFamily,
     weight,
     letterSpacing: props.letterSpacing,
     lineHeight,

@@ -35,7 +35,7 @@ export interface BlockDeletion {
   baseVersion: number;
 }
 
-/** The document as stored under `document:v2`: ordered, versioned blocks under a global revision. */
+/** The document as the server stores it (see storage.ts): ordered, versioned blocks under a global revision. */
 export interface StoredDocument {
   revision: number;
   title: string;
@@ -74,13 +74,14 @@ export interface DocSettings {
 export type DocFont = "sans" | "serif" | "mono";
 
 /**
- * An editor's last applied save, as `subscribe` tells that editor: the `seq` it was sent with, and
- * the version each block it wrote took. An editor whose reply was lost learns from it, on
- * reconnect, which of its drafts the server holds.
+ * An editor's last applied save, as `subscribe` tells that editor: the `seq` it was sent with, the
+ * version each block it wrote took, and the blocks it deleted (left out when none). An editor whose
+ * reply was lost learns from it, on reconnect, which of its drafts the server holds.
  */
 export interface LastSave {
   seq: number;
   versions: [id: string, version: number][];
+  deletedIds?: string[];
 }
 
 /** What `subscribe` returns: the document as `getDocument` would, with the shared settings, and the subscriber's own last save. */
@@ -159,11 +160,16 @@ export interface MissingBlock {
  * What `applyOperation` returns: the status, the revision, the document's block order, and the
  * authoritative blocks whose edits were rejected, for the client to rebase onto. When the operation
  * changed the document the other fields of the broadcast {@link OperationEvent} are included too.
+ * "rejected": nothing was stored, as the document or the save would be too large (see lib/storage.ts).
  */
 export type ApplyOperationResult = Partial<OperationEvent> & {
-  status: OperationStatus;
+  status: OperationStatus | "rejected";
   revision: number;
   conflicts: (StoredBlock | MissingBlock)[];
+  /** Why a "rejected" operation was, for the user. */
+  reason?: string;
+  /** Set when the full delta/conflict reply would exceed the RPC message limit; the client resyncs. */
+  resync?: boolean;
 };
 
 /** The callbacks the client's `RpcTarget` implements and the server calls. */
@@ -197,7 +203,8 @@ export interface BlockDescription {
   id: string;
   /** p, h1, h2, h3, quote, code, divider, ul, ol, todo, image, table (or another tag's name). */
   type: string;
-  markdown: string;
+  /** As Markdown: always from `listBlocks`; from `getBlocks` unless asked for `markdown: false`. */
+  markdown?: string;
   version: number;
   /** The stored HTML; `getBlocks` only. */
   html?: string;
@@ -233,8 +240,8 @@ export interface GadgetStub {
   getSettings(): Promise<DocSettings>;
   setSettings(patch: SettingsPatch): Promise<DocSettings>;
 
-  listBlocks(): Promise<{ revision: number; blocks: BlockDescription[] }>;
-  getBlocks(args?: { ids?: unknown }): Promise<BlockDescription[]>;
+  listBlocks(args?: { offset?: unknown; limit?: unknown }): Promise<{ revision: number; blocks: BlockDescription[] }>;
+  getBlocks(args?: { ids?: unknown; offset?: unknown; limit?: unknown; markdown?: unknown }): Promise<BlockDescription[]>;
   insertBlocks(args?: BlockSource & BlockPosition): Promise<BlockEditResult>;
   updateBlock(args?: UpdateBlockArgs): Promise<BlockEditResult>;
   setChecked(args?: { id?: unknown; item?: unknown; checked?: unknown }): Promise<BlockEditResult>;

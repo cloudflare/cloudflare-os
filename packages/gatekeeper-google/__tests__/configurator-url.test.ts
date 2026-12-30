@@ -32,10 +32,13 @@ import googleGroupConfigurator from "../src/configurator/google-group-configurat
 import chatAccountConfigurator from "../src/configurator/chat-account-configurator-ui";
 import chatSpaceConfigurator from "../src/configurator/chat-space-configurator-ui";
 import chatThreadConfigurator from "../src/configurator/chat-thread-configurator-ui";
+import tasksConfigurator from "../src/configurator/tasks-configurator-ui";
+import type { TasksConfiguratorRpc } from "../src/configurator/tasks-configurator-types";
 import {
   BIGQUERY_RESOURCE, GMAIL_RESOURCE, GOOGLE_CALENDAR_RESOURCE, GOOGLE_CHAT_RESOURCE, GOOGLE_CHAT_SPACE_RESOURCE,
   GOOGLE_CHAT_THREAD_RESOURCE,
   GOOGLE_DRIVE_FILE_RESOURCE, GOOGLE_DRIVE_FOLDER_RESOURCE, GOOGLE_DRIVE_RESOURCE, GOOGLE_GROUP_RESOURCE,
+  GOOGLE_TASK_LIST_RESOURCE, GOOGLE_TASKS_RESOURCE,
   groupResourceUrl, parseResourceUrl,
 } from "../src/resources";
 
@@ -178,13 +181,80 @@ describe("Calendar configurator URLs", () => {
       kind: "calendar",
       calendarId: "person@example.com",
       availabilityMode: "allVisible",
+      readOnly: false,
     });
   });
 
-  it("leaves a suggested calendar unselected when the recipient cannot write it", async () => {
+  // A URL asked for before connections could be read-only lets the connection change events.
+  it("keeps a requested connection's access through the form", async () => {
     const ui = {
       getPrimaryCalendarId: vi.fn(),
-      canWriteCalendar: vi.fn(async () => false),
+      getCalendarAccess: vi.fn(async () => "write" as const),
+      listCalendars: vi.fn(),
+    } as unknown as CalendarConfiguratorRpc;
+    const roundTrip = async (resourceUrl: string) => parseResourceUrl(calendarConfigurator.resourceUrl!({
+      values: await calendarConfigurator.initialValuesFromResourceUrl!({
+        resourceUrl, resourceUrlPattern: GOOGLE_CALENDAR_RESOURCE.urlPattern, ui,
+      }),
+      ui,
+    }));
+
+    await expect(roundTrip("https://calendar.google.com/calendar/c1/?availability=thisCalendar"))
+      .resolves.toMatchObject({ readOnly: false });
+    await expect(roundTrip("https://calendar.google.com/calendar/c1/?availability=thisCalendar&access=read"))
+      .resolves.toMatchObject({ readOnly: true });
+  });
+
+  it("leaves the access to the user when a request's can't be read for certain", async () => {
+    const ui = {
+      getCalendarAccess: vi.fn(async () => "write" as const),
+    } as unknown as CalendarConfiguratorRpc;
+    for (const query of ["access=readonly", "access=write&access=read"]) {
+      const values = await calendarConfigurator.initialValuesFromResourceUrl!({
+        resourceUrl: `https://calendar.google.com/calendar/c1/?${query}`,
+        resourceUrlPattern: GOOGLE_CALENDAR_RESOURCE.urlPattern, ui,
+      });
+      expect(values).toEqual({ calendarId: "c1", availabilityMode: "thisCalendar" });
+      expect(calendarConfigurator.isReady!({ values })).toBe(false);
+    }
+  });
+
+  it("preselects the primary calendar but waits for the user to choose access", async () => {
+    const ui = { getPrimaryCalendarId: async () => "person@example.com" } as CalendarConfiguratorRpc;
+    const defaults = await calendarConfigurator.initialValuesWithoutResourceUrl({ ui });
+    const values = { ...calendarConfigurator.initial, ...defaults };
+    expect(calendarConfigurator.isReady!({ values })).toBe(false);
+    for (const [access, readOnly] of [["read", true], ["write", false]] as const) {
+      expect(calendarConfigurator.isReady!({ values: { ...values, access } })).toBe(true);
+      expect(parseResourceUrl(calendarConfigurator.resourceUrl!({ values: { ...values, access }, ui })))
+        .toMatchObject({ calendarId: "person@example.com", readOnly });
+    }
+  });
+
+  it("leaves a suggested calendar unselected when the recipient cannot read it", async () => {
+    const ui = {
+      getPrimaryCalendarId: vi.fn(),
+      getCalendarAccess: vi.fn(async () => "none" as const),
+      listCalendars: vi.fn(),
+    } as unknown as CalendarConfiguratorRpc;
+
+    const values = await calendarConfigurator.initialValuesFromResourceUrl!({
+      resourceUrl:
+        "https://calendar.google.com/calendar/creator%40example.com/?availability=thisCalendar&access=read",
+      resourceUrlPattern: GOOGLE_CALENDAR_RESOURCE.urlPattern,
+      ui,
+    });
+
+    expect(values).toEqual({ availabilityMode: "thisCalendar", access: "read" });
+    expect(calendarConfigurator.isReady!({ values })).toBe(false);
+    expect(ui.getCalendarAccess).toHaveBeenCalledExactlyOnceWith("creator@example.com");
+  });
+
+  // Every change the connection was asked for would fail on it.
+  it("leaves a suggested calendar unselected on a request for changes when the recipient can only read it", async () => {
+    const ui = {
+      getPrimaryCalendarId: vi.fn(),
+      getCalendarAccess: vi.fn(async () => "read" as const),
       listCalendars: vi.fn(),
     } as unknown as CalendarConfiguratorRpc;
 
@@ -195,9 +265,9 @@ describe("Calendar configurator URLs", () => {
       ui,
     });
 
-    expect(values).toEqual({ availabilityMode: "thisCalendar" });
+    expect(values).toEqual({ availabilityMode: "thisCalendar", access: "write" });
     expect(calendarConfigurator.isReady!({ values })).toBe(false);
-    expect(ui.canWriteCalendar).toHaveBeenCalledExactlyOnceWith("creator@example.com");
+    expect(ui.getCalendarAccess).toHaveBeenCalledExactlyOnceWith("creator@example.com");
   });
 
   // The runtime discards every seeded value when the initializer throws, which silently turned a
@@ -205,7 +275,7 @@ describe("Calendar configurator URLs", () => {
   it("keeps the requested availability mode when the calendar lookup fails", async () => {
     const ui = {
       getPrimaryCalendarId: vi.fn(),
-      canWriteCalendar: vi.fn(async () => { throw new Error("[http=503]"); }),
+      getCalendarAccess: vi.fn(async () => { throw new Error("[http=503]"); }),
       listCalendars: vi.fn(),
     } as unknown as CalendarConfiguratorRpc;
 
@@ -216,14 +286,14 @@ describe("Calendar configurator URLs", () => {
       ui,
     });
 
-    expect(values).toEqual({ availabilityMode: "allVisible" });
+    expect(values).toEqual({ availabilityMode: "allVisible", access: "write" });
     expect(calendarConfigurator.isReady!({ values })).toBe(false);
   });
 
-  it("keeps a suggested calendar when the recipient can write it", async () => {
+  it("keeps a suggested calendar when the recipient can change it", async () => {
     const ui = {
       getPrimaryCalendarId: vi.fn(),
-      canWriteCalendar: vi.fn(async () => true),
+      getCalendarAccess: vi.fn(async () => "write" as const),
       listCalendars: vi.fn(),
     } as unknown as CalendarConfiguratorRpc;
 
@@ -237,9 +307,10 @@ describe("Calendar configurator URLs", () => {
     expect(values).toEqual({
       calendarId: "shared@example.com",
       availabilityMode: "allVisible",
+      access: "write",
     });
     expect(calendarConfigurator.isReady!({ values })).toBe(true);
-    expect(ui.canWriteCalendar).toHaveBeenCalledExactlyOnceWith("shared@example.com");
+    expect(ui.getCalendarAccess).toHaveBeenCalledExactlyOnceWith("shared@example.com");
   });
 });
 
@@ -452,5 +523,130 @@ describe("BigQuery configurator URLs", () => {
     // The data project itself is the default, so naming it as the query project leaves no mark.
     expect(values(minted)).toEqual({ target: chosen.target, queryProject: target.queryProjectId ?? null });
     expect(new URLPattern(BIGQUERY_RESOURCE.urlPattern).test(minted)).toBe(true);
+  });
+});
+
+describe("Google Tasks configurator URLs", () => {
+  const both = [GOOGLE_TASKS_RESOURCE.urlPattern, GOOGLE_TASK_LIST_RESOURCE.urlPattern];
+  const listOnly = [GOOGLE_TASK_LIST_RESOURCE.urlPattern];
+  const accountOnly = [GOOGLE_TASKS_RESOURCE.urlPattern];
+
+  const makeUi = (defaultId = "real-default-id", existing = new Set(["real-default-id", "list-1", "list:colon"])): TasksConfiguratorRpc => ({
+    listTaskLists: async () => [],
+    getDefaultTaskListId: async () => defaultId,
+    hasTaskList: async id => existing.has(id),
+  });
+
+  it("round-trips account and concrete task list URLs", async () => {
+    const ui = makeUi();
+    const accountMinted = tasksConfigurator.resourceUrl!({
+      values: { mode: "account", listId: null },
+      acceptedResourceUrlPatterns: both,
+      ui: noUi,
+    });
+    expect(accountMinted).toBe("https://tasks.google.com/#");
+    expect(parseResourceUrl(accountMinted)).toEqual({ kind: "tasksAccount" });
+    expect(new URLPattern(GOOGLE_TASKS_RESOURCE.urlPattern).test(accountMinted)).toBe(true);
+    expect(await tasksConfigurator.initialValuesFromResourceUrl!({
+      resourceUrl: accountMinted,
+      resourceUrlPattern: GOOGLE_TASKS_RESOURCE.urlPattern,
+      acceptedResourceUrlPatterns: both,
+      ui,
+    })).toEqual({ mode: "account", listId: null });
+
+    const listMinted = tasksConfigurator.resourceUrl!({
+      values: { mode: "list", listId: "list:colon" },
+      acceptedResourceUrlPatterns: both,
+      ui: noUi,
+    });
+    expect(listMinted).toBe("https://tasks.google.com/#list/list%3Acolon");
+    expect(parseResourceUrl(listMinted)).toEqual({ kind: "taskList", listId: "list:colon" });
+    expect(new URLPattern(GOOGLE_TASK_LIST_RESOURCE.urlPattern).test(listMinted)).toBe(true);
+    expect(await tasksConfigurator.initialValuesFromResourceUrl!({
+      resourceUrl: listMinted,
+      resourceUrlPattern: GOOGLE_TASK_LIST_RESOURCE.urlPattern,
+      acceptedResourceUrlPatterns: both,
+      ui,
+    })).toEqual({ mode: "list", listId: "list:colon" });
+  });
+
+  it("resolves #list/@default to a concrete ID and keeps list mode when lookup fails", async () => {
+    const ui = makeUi("concrete-default-42");
+    expect(await tasksConfigurator.initialValuesFromResourceUrl!({
+      resourceUrl: "https://tasks.google.com/#list/@default",
+      resourceUrlPattern: GOOGLE_TASK_LIST_RESOURCE.urlPattern,
+      acceptedResourceUrlPatterns: both,
+      ui,
+    })).toEqual({ mode: "list", listId: "concrete-default-42" });
+
+    const failingUi: TasksConfiguratorRpc = {
+      listTaskLists: async () => [],
+      getDefaultTaskListId: async () => { throw new Error("network"); },
+      hasTaskList: async () => false,
+    };
+    // Must stay in list mode with null listId (never silently widen to account mode).
+    expect(await tasksConfigurator.initialValuesFromResourceUrl!({
+      resourceUrl: "https://tasks.google.com/#list/@default",
+      resourceUrlPattern: GOOGLE_TASK_LIST_RESOURCE.urlPattern,
+      acceptedResourceUrlPatterns: both,
+      ui: failingUi,
+    })).toEqual({ mode: "list", listId: null });
+    expect(await tasksConfigurator.initialValuesFromResourceUrl!({
+      resourceUrl: "https://tasks.google.com/#list/missing-id",
+      resourceUrlPattern: GOOGLE_TASK_LIST_RESOURCE.urlPattern,
+      acceptedResourceUrlPatterns: both,
+      ui: failingUi,
+    })).toEqual({ mode: "list", listId: null });
+  });
+
+  it("enforces acceptedResourceUrlPatterns and rejects @default in isReady/resourceUrl", () => {
+    expect(tasksConfigurator.isReady!({
+      values: { mode: "account", listId: null }, acceptedResourceUrlPatterns: listOnly,
+    })).toBe(false);
+    expect(tasksConfigurator.isReady!({
+      values: { mode: "list", listId: "@default" }, acceptedResourceUrlPatterns: listOnly,
+    })).toBe(false);
+    expect(tasksConfigurator.isReady!({
+      values: { mode: "list", listId: "list-1" }, acceptedResourceUrlPatterns: listOnly,
+    })).toBe(true);
+    // A seeded or explicit list mode must stay blocked when only tasks-account is accepted (never widen).
+    expect(tasksConfigurator.isReady!({
+      values: { mode: "list", listId: "list-1" }, acceptedResourceUrlPatterns: accountOnly,
+    })).toBe(false);
+    expect(() => tasksConfigurator.resourceUrl!({
+      values: { mode: "list", listId: "list-1" }, acceptedResourceUrlPatterns: accountOnly, ui: noUi,
+    })).toThrow(/Google Task List/);
+
+    // Unset mode never auto-readies account-wide access: with both scopes it defaults to list
+    // mode (requires a concrete listId), and with accountOnly (e.g. a type-only task-list request
+    // on an account holding only tasks-account) it stays not-ready until the user explicitly
+    // chooses mode: "account".
+    expect(tasksConfigurator.isReady!({
+      values: { mode: null, listId: null }, acceptedResourceUrlPatterns: both,
+    })).toBe(false);
+    expect(tasksConfigurator.isReady!({
+      values: { mode: null, listId: "list-1" }, acceptedResourceUrlPatterns: both,
+    })).toBe(true);
+    expect(tasksConfigurator.resourceUrl!({
+      values: { mode: null, listId: "list-1" }, acceptedResourceUrlPatterns: both, ui: noUi,
+    })).toBe("https://tasks.google.com/#list/list-1");
+    expect(tasksConfigurator.isReady!({
+      values: { mode: null, listId: null }, acceptedResourceUrlPatterns: accountOnly,
+    })).toBe(false);
+    expect(() => tasksConfigurator.resourceUrl!({
+      values: { mode: null, listId: null }, acceptedResourceUrlPatterns: accountOnly, ui: noUi,
+    })).toThrow(/access scope/);
+    expect(tasksConfigurator.isReady!({
+      values: { mode: "account", listId: null }, acceptedResourceUrlPatterns: accountOnly,
+    })).toBe(true);
+    expect(tasksConfigurator.resourceUrl!({
+      values: { mode: "account", listId: null }, acceptedResourceUrlPatterns: accountOnly, ui: noUi,
+    })).toBe("https://tasks.google.com/#");
+    expect(tasksConfigurator.isReady!({
+      values: { mode: null, listId: "list-1" }, acceptedResourceUrlPatterns: listOnly,
+    })).toBe(true);
+    expect(tasksConfigurator.resourceUrl!({
+      values: { mode: null, listId: "list-1" }, acceptedResourceUrlPatterns: listOnly, ui: noUi,
+    })).toBe("https://tasks.google.com/#list/list-1");
   });
 });

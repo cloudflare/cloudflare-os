@@ -46,7 +46,9 @@ export default {
        * does write: `tmp/` (per-boot bundles) and `state/` (local DO/KV storage).
        */
       test: {
-        ...vitestTaskWithExclusions('vitest run', [
+        // Integration suites use `test.concurrent`, where Vitest 5's `--silent=passed-only` can
+        // mis-attribute a failing test's console output to a passing sibling and drop it.
+        ...vitestTaskWithExclusions('vitest run --no-silent', [
           ...VITEST_TOOL_SCRATCH_EXCLUSIONS,
           ...WRANGLER_RUNTIME_SCRATCH_EXCLUSIONS,
         ]),

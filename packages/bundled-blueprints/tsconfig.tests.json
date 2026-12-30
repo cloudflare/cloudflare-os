@@ -14,8 +14,9 @@
 // lib's. `vite/client` is deliberately absent: it is not resolvable from this package, so a fixture
 // is loaded with `readFileSync` rather than a `?raw` import.
 //
-// `files: []` alongside `include`: a blueprint set with no tests at all is a valid state, and
-// without it tsc reports "no inputs found" as an error.
+// `types/capnweb.d.ts` in `files` types the `capnweb` import a client module makes, as the client
+// program does; at run time vitest aliases it to `__tests__/stubs/capnweb.ts`. It also keeps a
+// blueprint set with no tests at all, a valid state, from failing as "no inputs found".
 {
   "extends": "../../tsconfig.json",
   "compilerOptions": {
@@ -32,7 +33,7 @@
     "types": ["node"],
     "noEmit": true
   },
-  "files": [],
+  "files": ["types/capnweb.d.ts"],
   "include": ["blueprints/*/__tests__/**/*.ts", "libraries/*/__tests__/**/*.ts"],
   "exclude": ["**/server.test.ts", "**/*.server.test.ts"]
 }

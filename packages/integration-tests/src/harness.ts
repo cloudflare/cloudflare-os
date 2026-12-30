@@ -59,8 +59,8 @@ const WORKER_CONFIG = z.looseObject({
     service: z.string(),
     entrypoint: z.string().optional(),
   })).optional(),
-  vars: z.record(z.string(), z.unknown()).optional(),
-  worker_loaders: z.unknown().optional(),
+  vars: z.record(z.string(), z.json()).optional(),
+  worker_loaders: z.array(z.looseObject({ binding: z.string() })).optional(),
 });
 
 /** A parsed wrangler.jsonc, typed on the fields the harness (or a `patch` callback) works with. */
@@ -118,10 +118,10 @@ function workshopConfig(
   // PUBLIC_BASE_URL mirrors run-dev-server.ts; only connect handoffs read it, as their target origin.
   // WORKSHOP_ENVIRONMENT "test" makes it a local instance, where `cf-os api` may act as anyone, as
   // on `pnpm dev-server`. A suite deletes it in `patchWorkshop` to run as a deployment, where the
-  // CLI is for admins only.
+  // CLI is for admins only. FEEDBACK_REPORTS is on, as on `pnpm dev-server`, until a suite sets it off.
   config.vars = {
     ...config.vars, ADMINS: [ADMIN_USERNAME], PUBLIC_BASE_URL: "http://workshop.test",
-    WORKSHOP_ENVIRONMENT: "test",
+    WORKSHOP_ENVIRONMENT: "test", FEEDBACK_REPORTS: "on",
   };
 
   // Most integration tests need no Gadget execution. Keep the loader only for tests that exercise

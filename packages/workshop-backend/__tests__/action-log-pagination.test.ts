@@ -156,6 +156,34 @@ describe("subscribeToActions", () => {
 });
 
 describe("listActions", () => {
+  it("says who asked: an agent, a gadget's code, a hook firing into a gadget, or a person",
+      async () => {
+    let storage = makeActionStorage();
+    let callers: GatekeeperCaller[] = [
+      { from: "gadget", gadgetId: 10, chatId: 1 },
+      { from: "hook", gadgetId: 11 },
+      { from: "agent", chatId: 2 },
+      // Written before workspaces held several gadgets: whose is not known.
+      { from: "gadget" },
+      { from: "user" },
+    ];
+    for (let [id, caller] of callers.entries()) {
+      putAction(storage, id);
+      storage.actions.put({ ...storage.actions.get(id)!, caller });
+    }
+    let client = await openFakeOverseer(storage);
+
+    let page = await client.listActions();
+    expect(page.entries.map(({ id, from, chatId, gadgetId }) => ({ id, from, chatId, gadgetId })))
+        .toEqual([
+          { id: 4, from: "user", chatId: undefined, gadgetId: undefined },
+          { id: 3, from: "gadget", chatId: undefined, gadgetId: undefined },
+          { id: 2, from: "agent", chatId: 2, gadgetId: undefined },
+          { id: 1, from: "hook", chatId: undefined, gadgetId: 11 },
+          { id: 0, from: "gadget", chatId: 1, gadgetId: 10 },
+        ]);
+  });
+
   it("returns sparse matches in one full page, however much history buries them", async () => {
     let storage = makeActionStorage();
     // A few observations buried under far more history than the old design's per-call scan cap:
@@ -287,8 +315,8 @@ describe("listActions with the pending filter", () => {
   });
 
   it("sees records written before the indexes existed once a rebuild backfills them", async () => {
-    // Mirrors the version-3 migration: records predate the index declarations, so each index
-    // starts empty until the migration's rebuild() runs.
+    // Mirrors the version-3 and version-8 migrations: records predate the index declarations, so
+    // each index starts empty until a migration's rebuild() runs.
     let mock = makeMockStorage();
     let legacy = makePreIndexActionStorage(mock);
     putAction(legacy, 0);
@@ -300,6 +328,7 @@ describe("listActions with the pending filter", () => {
     storage.actions.pendingByGatekeeper.rebuild();
     storage.actions.byHistoryFilter.rebuild();
     storage.actions.byLastChanged.rebuild();
+    storage.actions.pendingByBranch.rebuild();
     let client = await openFakeOverseer(storage);
 
     // Every filter serves the legacy records.

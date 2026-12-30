@@ -22,6 +22,7 @@ import type { OverseerDurableObject } from "../src/overseer.js";
 import { DEFAULT_ADMIN_CONFIG } from "../src/storage-schema/admin-settings-storage.js";
 import type { GatekeeperRecord } from "../src/storage-schema/overseer-storage.js";
 import { serializeAdminConfig } from "../src/admin-config.js";
+import { OVERSEER_STORAGE_VERSION } from "../src/storage-schema/overseer-migrations.js";
 import { openFakeOverseer } from "./fixtures.js";
 
 declare module "cloudflare:workers" {
@@ -40,7 +41,13 @@ const GADGET_ID = 1;
 const SERVER_JS = `
 import { DurableObject, RpcTarget, restore } from "cloudflare:workers";
 
+let counter = 0;
+
 export class Gadget extends DurableObject {
+  nextCount() {
+    return ++counter;
+  }
+
   async read(key) {
     return (await this.ctx.storage.get(key)) ?? null;
   }
@@ -134,7 +141,7 @@ function openViewer(impl: Impl): Promise<Overseer> {
         authorizeGadget: (...args: Parameters<Impl["authorizeGadget"]>) => impl.authorizeGadget(...args),
         createGadgetSnapshot: (id: number) => impl.createGadgetSnapshot(id),
         requireSnapshotSharing: () => impl.requireSnapshotSharing(),
-        deleteGadgetSnapshot: (facetName: string) => impl.deleteGadgetSnapshot(facetName),
+        deleteGadgetSnapshots: (facetNames: string[]) => impl.deleteGadgetSnapshots(facetNames),
         requireGadgetSnapshot: (...args: Parameters<Impl["requireGadgetSnapshot"]>) =>
             impl.requireGadgetSnapshot(...args),
         getSnapshotFacet: (...args: Parameters<Impl["getSnapshotFacet"]>) =>
@@ -156,6 +163,12 @@ function openOwner(impl: Impl): Promise<Overseer> {
 
 function snapshotNames(impl: Impl): string[] {
   return Array.from(impl.storage.gadgetSnapshots.list(), snapshot => snapshot.facetName);
+}
+
+// Recorded snapshot `facetName` of GADGET_ID, as a session holds it.
+function recorded(impl: Impl, facetName: string) {
+  return { facetName, gadgetId: GADGET_ID, commitId: impl.getGadgetHead(GADGET_ID)!,
+           refreshedAt: new Date() };
 }
 
 // Await a facet call's rejection with a single handler: expect(...).rejects forks the underlying
@@ -249,39 +262,6 @@ describe("gadget snapshots", () => {
     expect(snapshotNames(impl)).toHaveLength(1);
   }));
 
-  it.each(["bound", "historical"] as const)(
-      "open snapshots of gadgets with a %s legacy connection, which refuse live admission", source =>
-      withImpl(workspace(), async impl => {
-    impl.storage.gatekeepers.put({
-      id: 7, resourceTitle: "Legacy connection", class: fakeGatekeeperClass,
-    });
-    await seedGadget(impl, GADGET_ID, { shared: "live", ...source === "bound" ? { target: 7 } : {} });
-    if (source === "historical") {
-      let id = impl.storage.nextActionId.get();
-      impl.storage.nextActionId.put(id + 1);
-      impl.storage.actions.put({
-        id, gatekeeperId: 7, caller: { from: "gadget", gadgetId: GADGET_ID },
-        createdAt: new Date(0), state: "approved", type: "observation",
-        description: { title: "Read", description: "Cached data", subresources: ["document"] },
-      });
-    }
-    using gadget = await impl.getGadgetFacet(GADGET_ID);
-    await gadget.write("note", "cached data");
-    using client = await openViewer(impl);
-
-    // Held live, the gadget is refused, with no snapshot to fall back to.
-    await expect(client.getGadget(GADGET_ID)).rejects.toThrow();
-    await expect(client.getGadgetSnapshot(GADGET_ID)).rejects.toThrow();
-    expect(impl.storage.observers.get(VIEWER)).toBeUndefined();
-    // Held as a view, it opens with what the gadget stored.
-    let record = impl.storage.collaborators.get(VIEWER)!;
-    record.addedBy = record.addedBy.map(edge => ({ ...edge, mode: "view" as const }));
-    impl.storage.collaborators.put(record);
-    using snapshot = await client.getGadgetSnapshot(GADGET_ID);
-    using copy = await snapshot.connectToGadget();
-    expect(await copy.read("note")).toBe("cached data");
-  }));
-
   it("open only as snapshots for a view grant, refusing live admission unverified", () =>
       withImpl(workspace(), async impl => {
     impl.storage.gatekeepers.put({
@@ -329,7 +309,7 @@ describe("gadget snapshots", () => {
     let takenAt = await snapshot.getRefreshedAt();
     let view = { gadgetId: GADGET_ID, mode: "view" } as const;
     let viewLink = await owner.createShareLink(view);
-    let useLink = await owner.createShareLink({ gadgetId: GADGET_ID });
+    let useLink = await owner.createShareLink({ gadgetId: GADGET_ID }, undefined, { default: true });
 
     allowSnapshotSharing(impl, false);
     let refused = "Sharing gadget snapshots is disabled on this deployment by an administrator.";
@@ -349,6 +329,7 @@ describe("gadget snapshots", () => {
     await expect(owner.createShareLink(view)).rejects.toThrow(refused);
     await expect(owner.newShareLinkKey(viewLink.linkId)).rejects.toThrow(refused);
     await expect(owner.removeCollaborator(VIEWER, [], GADGET_ID, true)).rejects.toThrow(refused);
+    await expect(owner.changeDefaultShareLink(useLink.linkId, view, [])).rejects.toThrow(refused);
     expect(impl.storage.collaborators.get(VIEWER)).toEqual(grants);
     expect(Array.from(impl.storage.shareKeys.list())).toEqual(keys);
     await owner.newShareLinkKey(useLink.linkId);
@@ -361,6 +342,23 @@ describe("gadget snapshots", () => {
     using reopened = await viewer.getGadgetSnapshot(GADGET_ID);
     using copy = await reopened.connectToGadget();
     expect(await copy.read("note")).toBe("later");
+  }));
+
+  // The runtime limits how many distinct dynamic workers a Durable Object may have requests in
+  // flight to, so snapshots must not each load their own. Local workerd doesn't enforce that
+  // limit, so module state, shared only within one worker, shows which snapshots share one.
+  it("share a worker with their gadget's other snapshots, not with another gadget's", () =>
+      withImpl(workspace(), async impl => {
+    // seedGadget gives both gadgets the same commit.
+    await seedGadget(impl, GADGET_ID);
+    await seedGadget(impl, 2);
+    using first = impl.getSnapshotFacet(impl.createGadgetSnapshot(GADGET_ID));
+    using second = impl.getSnapshotFacet(impl.createGadgetSnapshot(GADGET_ID));
+    using other = impl.getSnapshotFacet(impl.createGadgetSnapshot(2));
+
+    expect(await first.nextCount()).toBe(1);
+    expect(await second.nextCount()).toBe(2);
+    expect(await other.nextCount()).toBe(1);
   }));
 
   it("are deleted when disposed, and with their gadget", () => withImpl(workspace(), async impl => {
@@ -406,5 +404,126 @@ describe("gadget snapshots", () => {
       });
       expect(await copy.read("note")).toBeNull();
     });
+  });
+
+  // An actor over its storage limit refuses every commit in the Overseer's database, a record's
+  // delete included, while deleting a facet frees its storage without one. Local workerd doesn't
+  // enforce that limit, so a record delete that throws stands in for it.
+  it("free their storage even when their records can't be deleted", async () => {
+    let stub = workspace();
+    let facetNames: string[] = [];
+    await withImpl(stub, async impl => {
+      await seedGadget(impl, GADGET_ID);
+      using gadget = await impl.getGadgetFacet(GADGET_ID);
+      await gadget.write("note", "original");
+      facetNames = [impl.createGadgetSnapshot(GADGET_ID).facetName,
+                    impl.createGadgetSnapshot(GADGET_ID).facetName];
+      for (let facetName of facetNames) {
+        using copy = impl.getSnapshotFacet(recorded(impl, facetName));
+        expect(await copy.read("note")).toBe("original");
+      }
+
+      impl.storage.gadgetSnapshots.delete = () => {
+        throw new Error("Exceeded the maximum database size.");
+      };
+      expect(() => impl.deleteGadgetSnapshots(facetNames))
+          .toThrow("Exceeded the maximum database size.");
+      expect(snapshotNames(impl)).toEqual(facetNames.toSorted());
+      for (let facetName of facetNames) {
+        using copy = impl.getSnapshotFacet(recorded(impl, facetName));
+        expect(await copy.read("note")).toBeNull();
+      }
+    });
+    await expect(runInDurableObject(stub, (_instance, ctx) => { ctx.abort("Injected reset"); }))
+        .rejects.toThrow("Injected reset");
+
+    // The next instance deletes the records left behind.
+    await withImpl(env.TEST_OVERSEER.get(stub.id), async impl => {
+      expect(snapshotNames(impl)).toEqual([]);
+    });
+  });
+
+  // Freeing one copy may not bring the actor under its limit, so the next instance frees them all
+  // before it writes anything, a pending migration's writes included. The space counts as freed
+  // only once the deletes commit, so those writes wait for that too. The storage and facet APIs
+  // are patched on their prototypes, since the instance deletes the snapshots in its constructor.
+  it("are all freed by the next instance before it writes anything", async () => {
+    let stub = workspace();
+    let facetNames: string[] = [];
+    let kv: SyncKvStorage | undefined;
+    let facets: DurableObjectFacets | undefined;
+    let storage: DurableObjectStorage | undefined;
+    await withImpl(stub, async impl => {
+      await seedGadget(impl, GADGET_ID);
+      using gadget = await impl.getGadgetFacet(GADGET_ID);
+      await gadget.write("note", "original");
+      facetNames = [impl.createGadgetSnapshot(GADGET_ID).facetName,
+                    impl.createGadgetSnapshot(GADGET_ID).facetName].toSorted();
+      // Leave the held-staging migration pending, which runs before the snapshots are deleted.
+      impl.storage.version.put(10);
+      await impl.ctx.storage.sync();
+      kv = Object.getPrototypeOf(impl.ctx.storage.kv);
+      facets = Object.getPrototypeOf(impl.ctx.facets);
+      storage = Object.getPrototypeOf(impl.ctx.storage);
+    });
+    await expect(runInDurableObject(stub, (_instance, ctx) => { ctx.abort("Injected reset"); }))
+        .rejects.toThrow("Injected reset");
+
+    let deletes: string[] = [];
+    let freed = () => facetNames.every(name => deletes.includes(`facet ${name}`));
+    let committed = false;
+    let refuseWhileFull = () => {
+      if (!freed()) throw new Error("Exceeded the maximum database size.");
+    };
+    let refuseUntilCommitted = () => {
+      if (!committed) throw new Error("Exceeded the maximum database size.");
+    };
+    let kvPut = kv!.put;
+    let kvDelete = kv!.delete;
+    let facetDelete = facets!.delete;
+    let getCurrentBookmark = storage!.getCurrentBookmark;
+    kv!.put = function(this: SyncKvStorage, key: string, value: unknown) {
+      refuseUntilCommitted();
+      kvPut.call(this, key, value);
+    };
+    kv!.delete = function(this: SyncKvStorage, key: string) {
+      let facetName = facetNames.find(name => key.endsWith(name));
+      if (facetName === undefined) {
+        refuseUntilCommitted();
+      } else {
+        deletes.push(`record ${facetName}`);
+        refuseWhileFull();
+      }
+      return kvDelete.call(this, key);
+    };
+    facets!.delete = function(this: DurableObjectFacets, name: string) {
+      if (facetNames.includes(name)) deletes.push(`facet ${name}`);
+      facetDelete.call(this, name);
+    };
+    // Only a wait that started once both facets were gone covers their deletes.
+    storage!.getCurrentBookmark = async function(this: DurableObjectStorage) {
+      let waitedForDeletes = freed();
+      let bookmark = await getCurrentBookmark.call(this);
+      if (waitedForDeletes) committed = true;
+      return bookmark;
+    };
+    try {
+      await withImpl(env.TEST_OVERSEER.get(stub.id), async impl => {
+        expect(snapshotNames(impl)).toEqual([]);
+        expect(impl.storage.version.get()).toBe(OVERSEER_STORAGE_VERSION);
+        for (let facetName of facetNames) {
+          impl.storage.gadgetSnapshots.put({ facetName, gadgetId: GADGET_ID });
+          using copy = impl.getSnapshotFacet(recorded(impl, facetName));
+          expect(await copy.read("note")).toBeNull();
+        }
+      });
+    } finally {
+      kv!.put = kvPut;
+      kv!.delete = kvDelete;
+      facets!.delete = facetDelete;
+      storage!.getCurrentBookmark = getCurrentBookmark;
+    }
+    expect(deletes).toEqual([...facetNames.map(name => `facet ${name}`),
+                             ...facetNames.map(name => `record ${name}`)]);
   });
 });

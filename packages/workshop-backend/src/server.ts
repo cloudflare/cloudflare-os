@@ -1,9 +1,9 @@
 import { RpcStub, RpcTarget, newHttpBatchRpcResponse, newWebSocketRpcSession, RpcSessionOptions } from "capnweb";
 import { validateRpc } from "capnweb-validate";
 import type { JWTPayload } from "jose";
-import { PublicApi, ROUTER_TAG_PROBE_PATH, VERSION_PATH, AuthenticatedApi, Overseer, WorkspaceMetadataWithTimestamps, AiChatAuthorInfo, RedactedAiModelConfig, AiGatewayInfo, ModelKind, ConnectedAccountsSubscriber, ConnectedAccountsFilter, GatekeeperVendorFilter, ObserverConfigCallback, BlueprintLibrarySummary, BlueprintPublicInfo, BlueprintUserSummary, BlueprintBindingAssignment, AgentSpawnerConfig, WorkpieceId, BLUEPRINT_SCREENSHOT_PATH_PREFIX, BLUEPRINT_SCREENSHOT_R2_PREFIX, blueprintScreenshotUrl, ServerConfig, CloudflareUsageInfo, CloudflareAccountOption, LoginAttempt, GatekeeperAppInfo, AdminApi, GatekeeperVendorInfo, OutputFormatOffer, ListOutputsResult, UserDirectoryRecord, createOpenWorkspaceError, getOpenWorkspaceErrorCode, OPEN_WORKSPACE_ERROR_CODES, AUTH_ERROR_CODES, createAuthError, ConnectFlowStart, NotificationSubscriber, NotificationMute, WebPushSubscription, type UnreadStateSubscriber, AdminVia } from '@gadgets/workshop-shared/api';
+import { PublicApi, ROUTER_TAG_PROBE_PATH, VERSION_PATH, AuthenticatedApi, Overseer, WorkspaceMetadataWithTimestamps, AiChatAuthorInfo, RedactedAiModelConfig, AiGatewayInfo, ModelKind, ConnectedAccountsSubscriber, ConnectedAccountsFilter, GatekeeperVendorFilter, ObserverConfigCallback, BlueprintLibrarySummary, BlueprintPublicInfo, BlueprintUserSummary, BlueprintBindingAssignment, AgentSpawnerConfig, WorkpieceId, BLUEPRINT_SCREENSHOT_PATH_PREFIX, BLUEPRINT_SCREENSHOT_R2_PREFIX, blueprintScreenshotUrl, ServerConfig, CloudflareUsageInfo, CloudflareAccountOption, LoginAttempt, GatekeeperAppInfo, AdminApi, GatekeeperVendorInfo, OutputFormatOffer, ListOutputsResult, UserDirectoryRecord, createOpenWorkspaceError, getOpenWorkspaceErrorCode, OPEN_WORKSPACE_ERROR_CODES, isUrlId, AUTH_ERROR_CODES, createAuthError, ConnectFlowStart, NotificationSubscriber, NotificationMute, WebPushSubscription, type UnreadStateSubscriber, AdminVia, type AdminAccessGrant, type FeedbackReportEntry, type FeedbackReportImage, type FeedbackReportInput, type OwnFeedbackReport, type OwnFeedbackReportPage, FEEDBACK_REPORT_ERROR_CODES, createFeedbackReportError } from '@gadgets/workshop-shared/api';
 import type { UiFeatureFlags } from "@gadgets/workshop-shared/feature-flags";
-import type { UnreadStateScope } from "@gadgets/workshop-shared/api";
+import type { FrequentVisit, OutputsSubscriber, OwnBlueprintsSubscriber, UnreadStateScope, UserPreferencesUpdate, UserPreferencesSubscriber, VisitTarget, WorkspaceHooksSubscriber, WorkspaceSummarySubscriber, WorkspacesSubscriber } from "@gadgets/workshop-shared/api";
 import { backendVersion, getServerConfig } from "./deployment-config.js";
 import { isDeploymentAdmin, isPasswordAuthEnabled, getAuthGatekeeperAllowlist } from "./auth/config.js";
 import { getAuthVendorBinding } from "./auth/auth-vendors.js";
@@ -21,11 +21,14 @@ import { getGatewayModels } from "./ai-gateway.js";
 import { AdminSettings, AdminApiImpl } from "./admin-settings.js";
 import { blueprintContentKey, buildBlueprintArchiveStream, sanitizeBlueprintOutput, parseBlueprintArchive, randomBlueprintId } from "./blueprint-archive.js";
 import { BlueprintKvRecord, listFeaturedBlueprintsFromKv, readBlueprintKvRecord } from "./storage-schema/blueprints-kv.js";
+import { readUrlId } from "./storage-schema/url-ids-kv.js";
 import { GatekeeperConnectCallbackImpl, GatekeeperUserSelectionExchangeImpl, normalizeUsername, UserDurableObject, CLOUDFLARE_VENDOR_ID } from "./user";
 import { OverseerDurableObject, GatekeeperLoopback, CodeModeTailLoopback, AgentSpawnerGatekeeper, GatekeeperHookLoopback, GadgetTailLoopback, AgentSelfLoopback } from "./overseer";
 import { FetchLoopback } from "./fetch-loopback";
 import { UserDirectoryDurableObject } from "./user-directory.js";
 import { AdminAuditDurableObject } from "./admin-audit.js";
+import { FeedbackReportsDurableObject } from "./feedback-reports.js";
+import { feedbackReportsEnabled } from "./admin-access.js";
 import { RpcStub as NativeRpcStub } from "cloudflare:workers";
 import { recordAnalytics } from "./analytics";
 import { handleClientErrorRequest } from "./client-errors.js";
@@ -36,6 +39,7 @@ import { createWorkshopLogger } from "./observability";
 import { deployServiceInstall, routerVersionTag } from "./deployment-updates.js";
 import { retryOnDoReset, wrapDoStubForTelemetry } from "./do-retry";
 import { deviceSessionCallback } from "./auth/device-session-callback.js";
+import { serveWorkshopPage } from "./ui-variant.js";
 
 const logger = createWorkshopLogger("workshop.server");
 
@@ -73,6 +77,9 @@ export { UserDirectoryDurableObject };
 // Re-export the deployment-wide admin audit log Durable Object.
 export { AdminAuditDurableObject };
 
+// Re-export the deployment-wide feedback report store Durable Object.
+export { FeedbackReportsDurableObject };
+
 // Re-export entrypoint types from user.ts.
 export { UserDurableObject, GatekeeperConnectCallbackImpl, GatekeeperUserSelectionExchangeImpl };
 
@@ -84,6 +91,12 @@ export { OverseerDurableObject, GatekeeperLoopback, GatekeeperHookLoopback,
 // Re-export the loopback that applies the workspace's fetch policy.
 export { FetchLoopback };
 
+// Re-export the verifier the Workshop mints for its built-in connections' observers.
+export { KernelObserverVerifier } from "./observer-ledger";
+
+// Re-export the built-in admin connection's facet.
+export { AdminGatekeeper, AdminReportHookController } from "./admin-gatekeeper";
+
 // Declare optional environment variables here since they may be omitted from wrangler.jsonc.
 type Env = Cloudflare.Env & {
   // Set these if using Cloudflare Access for authentication, otherwise username/password is used.
@@ -91,6 +104,8 @@ type Env = Cloudflare.Env & {
   CF_ACCESS_ISS?: string,  // team URL, i.e. https://<team>.cloudflareaccess.com
   DEV?: boolean;
   FLAGS?: Flagship;
+  // Bound only where the backend serves the Workshop's pages itself rather than behind the router.
+  ASSETS?: Fetcher;
 }
 
 // The User-Agent `cf-os api` (packages/api-cli) sends: `cf-os-api/<version>`.
@@ -106,7 +121,7 @@ class AuthenticatedApiImpl extends RpcTarget implements AuthenticatedApi {
   constructor(private ctx: ExecutionContext, private env: Env,
       userId: DurableObjectId,
       private abortSession: (reason: Error) => void,
-      private via: AdminVia,
+      private via: Exclude<AdminVia, "gatekeeper">,
       private accessSession?: { jwt: string; expiresAt: number }) {
     super();
 
@@ -138,6 +153,13 @@ class AuthenticatedApiImpl extends RpcTarget implements AuthenticatedApi {
   // have to worry about detecting when a stub has become broken.
   get #user(): DurableObjectStub<UserDurableObject> {
     return wrapDoStubForTelemetry(this.users.get(this.#userId));
+  }
+
+  // The deployment's feedback reports. A new stub for every request, as for the user DO. Refused
+  // `off` while the deployment takes none: every report method reaches the store through here.
+  get #feedbackReports(): DurableObjectStub<FeedbackReportsDurableObject> {
+    if (!feedbackReportsEnabled(this.env)) throw createFeedbackReportError(FEEDBACK_REPORT_ERROR_CODES.off);
+    return this.ctx.exports.FeedbackReportsDurableObject.getByName("");
   }
 
   #isAdmin(): boolean {
@@ -231,6 +253,22 @@ class AuthenticatedApiImpl extends RpcTarget implements AuthenticatedApi {
     return retryOnDoReset(() => this.#user.getUnreadSummary());
   }
 
+  updatePreferences(update: UserPreferencesUpdate): Promise<void> {
+    return retryOnDoReset(() => this.#user.updatePreferences(update));
+  }
+
+  subscribeToPreferences(subscriber: RpcStub<UserPreferencesSubscriber>): Promise<RpcStub<{}>> {
+    return this.#user.subscribeToPreferences(subscriber);
+  }
+
+  recordVisit(target: VisitTarget): Promise<void> {
+    return retryOnDoReset(() => this.#user.recordVisit(target));
+  }
+
+  listFrequentVisits(limit?: number): Promise<FrequentVisit[]> {
+    return retryOnDoReset(() => this.#user.listFrequentVisits(limit));
+  }
+
   subscribeToUnreadState(scope: UnreadStateScope,
       subscriber: RpcStub<UnreadStateSubscriber>): Promise<RpcStub<{}>> {
     return this.#user.subscribeToUnreadState(scope, subscriber);
@@ -314,11 +352,24 @@ class AuthenticatedApiImpl extends RpcTarget implements AuthenticatedApi {
     return resolveUiFeatureFlags(this.env, this.#userId.name!);
   }
 
+  // `id` names a workspace by its id or its url id, or, with `gadget`, one gadget by its url id
+  // (see openGadget()). URL_IDS says which workspace a url id leads to, and that workspace
+  // whether it names anything there.
   async #openWorkspaceInternal(id: string, shareKey?: string,
-                            configureObservers?: RpcStub<ObserverConfigCallback>)
+                            configureObservers?: RpcStub<ObserverConfigCallback>,
+                            gadget = false)
       : Promise<NativeRpcStub<Overseer>> {
     let userId = this.#userId.toString();
     let profileId = this.#userId.name!;
+    let named: {workspace: string} | {gadget: string} | undefined;
+    if (gadget || isUrlId(id)) {
+      named = gadget ? {gadget: id} : {workspace: id};
+      let workspaceId = isUrlId(id) ? await readUrlId(this.env, id) : null;
+      if (!workspaceId) {
+        throw createOpenWorkspaceError(OPEN_WORKSPACE_ERROR_CODES.workspaceNotFound);
+      }
+      id = workspaceId;
+    }
     let overseerId;
     try {
       overseerId = this.overseers.idFromString(id);
@@ -353,7 +404,8 @@ class AuthenticatedApiImpl extends RpcTarget implements AuthenticatedApi {
 
     let result;
     try {
-      result = await overseer.open(userId, profileId, notifyClosed, shareKey, configureObservers);
+      result = await overseer.open(
+          userId, profileId, notifyClosed, shareKey, configureObservers, named);
     } catch (err) {
       // A denial proves this user's listing for the workspace is stale: revocation tries to drop it
       // (refreshAffectedCollaboratorListings), but that push is best-effort. Only catches entries
@@ -373,6 +425,11 @@ class AuthenticatedApiImpl extends RpcTarget implements AuthenticatedApi {
     // @ts-expect-error Cap'n Web RPC stubs and native RPC stubs are compatible but the type
     //     system doesn't know this.
     return this.#openWorkspaceInternal(id, shareKey, configureObservers);
+  }
+
+  async openGadget(gadgetUrlId: string, shareKey?: string): Promise<RpcStub<Overseer>> {
+    // @ts-expect-error As for openWorkspace().
+    return this.#openWorkspaceInternal(gadgetUrlId, shareKey, undefined, true);
   }
 
   async newWorkspace(): Promise<RpcStub<Overseer>> {
@@ -399,8 +456,24 @@ class AuthenticatedApiImpl extends RpcTarget implements AuthenticatedApi {
     return retryOnDoReset(() => this.#user.updatePinned(workspaceId, pinned));
   }
 
+  subscribeToWorkspaces(subscriber: RpcStub<WorkspacesSubscriber>): Promise<RpcStub<{}>> {
+    return this.#user.subscribeToWorkspaces(subscriber);
+  }
+
   listOutputs(): Promise<ListOutputsResult> {
     return this.#user.listOutputs();
+  }
+
+  subscribeToOutputs(subscriber: RpcStub<OutputsSubscriber>): Promise<RpcStub<{}>> {
+    return this.#user.subscribeToOutputs(subscriber);
+  }
+
+  subscribeToWorkspaceSummaries(subscriber: RpcStub<WorkspaceSummarySubscriber>): Promise<RpcStub<{}>> {
+    return this.#user.subscribeToWorkspaceSummaries(subscriber);
+  }
+
+  subscribeToWorkspaceHooks(subscriber: RpcStub<WorkspaceHooksSubscriber>): Promise<RpcStub<{}>> {
+    return this.#user.subscribeToWorkspaceHooks(subscriber);
   }
 
   async listOutputFormats(): Promise<OutputFormatOffer[]> {
@@ -473,6 +546,10 @@ class AuthenticatedApiImpl extends RpcTarget implements AuthenticatedApi {
 
   async getOwnBlueprint(blueprintId: string): Promise<BlueprintUserSummary | null> {
     return retryOnDoReset(() => this.#user.getBlueprint(blueprintId));
+  }
+
+  subscribeToOwnBlueprints(subscriber: RpcStub<OwnBlueprintsSubscriber>): Promise<RpcStub<{}>> {
+    return this.#user.subscribeToOwnBlueprints(subscriber);
   }
 
   async listLibraryBlueprints(): Promise<BlueprintLibrarySummary[]> {
@@ -672,7 +749,7 @@ class AuthenticatedApiImpl extends RpcTarget implements AuthenticatedApi {
   async listGatekeeperApps(): Promise<GatekeeperAppInfo[]> {
     // listProvidedAccounts provisions auto-provisioned accounts first (idempotent), so their apps
     // appear in the nav even before the user opens a gadget — in a single round trip.
-    let accounts = await this.#user.listProvidedAccounts();
+    let accounts = await this.#user.listProvidedAccounts(true);
     return accounts
         .filter((account: (typeof accounts)[number]) => account.description.providesUi)
         .map((account: (typeof accounts)[number]) => ({
@@ -686,7 +763,7 @@ class AuthenticatedApiImpl extends RpcTarget implements AuthenticatedApi {
     // Self-sufficient: listProvidedAccounts provisions auto-provisioned accounts first (idempotent),
     // so a direct URL load of /gatekeepers/$id works without racing the Header's listGatekeeperApps.
     let user = this.#user;  // one stub for both calls
-    let accounts = await user.listProvidedAccounts();
+    let accounts = await user.listProvidedAccounts(true, vendorId);
     let app = accounts.find(account => account.vendorId === vendorId && account.description.providesUi);
     if (!app) return null;
     // isAdmin is supplied fresh per open so admin-gated features reflect the user's current status.
@@ -703,6 +780,88 @@ class AuthenticatedApiImpl extends RpcTarget implements AuthenticatedApi {
     return selector.createGatekeeperUserSelection(app.accountId, selectedUserId);
   }
 
+  // --- Feedback reports ---
+  //
+  // The reporter is always the session's user, by the profile their account gives (whoami()),
+  // never an argument: its id is what the store keeps a report under. The store decides who
+  // reads what, and holds the images: this Worker reads no byte of an image either way.
+
+  async submitFeedbackReport(report: FeedbackReportInput): Promise<OwnFeedbackReport> {
+    // Before the workspace is asked about the report, which #feedbackReports would refuse after.
+    if (!feedbackReportsEnabled(this.env)) throw createFeedbackReportError(FEEDBACK_REPORT_ERROR_CODES.off);
+    let owner = false;
+    let { workspaceId, chatId, gadgetId } = report.context ?? {};
+    if (workspaceId !== undefined) {
+      let id: DurableObjectId;
+      try {
+        id = this.overseers.idFromString(workspaceId);
+      } catch {
+        throw createFeedbackReportError(FEEDBACK_REPORT_ERROR_CODES.contextNotFound);
+      }
+      // The workspace says whether the reporter can open what the report names, and whether
+      // they own it: neither is taken on the client's word.
+      ({ owner } = await this.overseers.get(id).feedbackReportContext(
+          this.#userId.toString(), { chatId, gadgetId }));
+      // Kept as the workspace names itself, which is what a grant given with the report names.
+      report = { ...report, context: { ...report.context, workspaceId: id.toString() } };
+    }
+    return await this.#feedbackReports.submit(await this.whoami(), report, owner);
+  }
+
+  async addFeedbackReportImage(reportId: string, image: ReadableStream<Uint8Array>,
+      byteLength: number): Promise<FeedbackReportImage> {
+    let { id } = await this.whoami();
+    return await this.#feedbackReports.addImage(id, reportId, image, byteLength);
+  }
+
+  async listFeedbackReports(cursor?: string): Promise<OwnFeedbackReportPage> {
+    let { id } = await this.whoami();
+    return await this.#feedbackReports.listOwn(id, cursor);
+  }
+
+  async getFeedbackReport(reportId: string)
+      : Promise<OwnFeedbackReport & { entries: FeedbackReportEntry[] }> {
+    let { id } = await this.whoami();
+    return await this.#feedbackReports.getOwn(id, reportId);
+  }
+
+  async readFeedbackReportImage(reportId: string, imageId: string)
+      : Promise<ReadableStream<Uint8Array>> {
+    let { id } = await this.whoami();
+    return await this.#feedbackReports.readOwnImage(id, reportId, imageId);
+  }
+
+  async replyToFeedbackReport(reportId: string, text: string): Promise<FeedbackReportEntry> {
+    return await this.#feedbackReports.reply(await this.whoami(), reportId, text);
+  }
+
+  async getUnseenFeedbackReportCount(): Promise<number> {
+    let { id } = await this.whoami();
+    return await this.#feedbackReports.unseenCount(id);
+  }
+
+  async markFeedbackReportSeen(reportId: string): Promise<void> {
+    let { id } = await this.whoami();
+    await this.#feedbackReports.markSeen(id, reportId);
+  }
+
+  // --- Admin access grants ---
+  //
+  // The caller's own account-wide grant, kept by their user object. Any user may give one: these
+  // check no admin status.
+
+  getAccountAdminGrant(): Promise<AdminAccessGrant | null> {
+    return retryOnDoReset(() => this.#user.getAccountAdminGrant());
+  }
+
+  grantAccountAdminAccess(options?: { reportId?: string }): Promise<AdminAccessGrant> {
+    return this.#user.grantAccountAdminAccess(options?.reportId);
+  }
+
+  revokeAccountAdminAccess(): Promise<void> {
+    return this.#user.revokeAccountAdminAccess();
+  }
+
   // --- Deployment admin ---
 
   async amIAdmin(): Promise<boolean> {
@@ -716,7 +875,7 @@ class AuthenticatedApiImpl extends RpcTarget implements AuthenticatedApi {
     let adminUserId = this.#userId.name!;
     // @ts-expect-error Cap'n Web RPC stubs and native RPC targets are compatible but the type
     //     system doesn't know this.
-    return new AdminApiImpl(this.ctx, this.env, adminUserId, this.via);
+    return new AdminApiImpl(this.ctx, this.env, adminUserId, {via: this.via});
   }
 }
 
@@ -760,7 +919,7 @@ class PublicApiImpl extends RpcTarget implements PublicApi {
       private abortSession: (reason: Error) => void,
       private accessSession: { payload: JWTPayload; jwt: string } | undefined,
       private cliAdminsOnly: boolean,
-      private via: AdminVia) {
+      private via: Exclude<AdminVia, "gatekeeper">) {
     super();
     this.users = this.ctx.exports.UserDurableObject;
   }
@@ -1092,6 +1251,7 @@ export default {
           { abortSignal: abortController.signal });
     }
 
+    if (env.ASSETS) return serveWorkshopPage(req, env.ASSETS);
     return new Response("Not Found", {status: 404});
   }
 } satisfies ExportedHandler<Env>;

@@ -1,9 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { env, RpcStub as NativeRpcStub } from "cloudflare:workers";
 import { abortAllDurableObjects, runInDurableObject } from "cloudflare:test";
 import type { RpcStub } from "capnweb";
 import type {
-  AiChatAuthorInfo, AiChatMessage, AiChatMetadata, AiChatStreamEvent, AiChatSubscriber,
+  AiChatAuthorInfo, AiChatHistoryPage, AiChatMessage, AiChatMetadata, AiChatStreamEvent, AiChatSubscriber,
   ChatCodeBase, ChatGadgetPin, Overseer, WorkpieceSummary,
 } from "@gadgets/workshop-shared/api";
 import { diffFiles, type CodeChange, type CodeContent, type FileChange }
@@ -14,6 +14,7 @@ import { buildCompactionState, chatChangeStatuses } from "../src/agent-compactio
 import { OVERSEER_STORAGE_VERSION } from "../src/storage-schema/overseer-migrations";
 import { CodePreviewManager } from "../src/code-preview";
 import { COMMIT_1, FIXTURE_OBJECTS, PACKED_OIDS, b64Bytes } from "./git-cache-fixtures";
+import { WorkspaceGitCache } from "../src/git-cache";
 
 declare module "cloudflare:workers" {
   interface ProvidedEnv {
@@ -57,7 +58,7 @@ async function withClient(fn: (impl: any, client: Overseer) => Promise<void>): P
     let ownerId = impl.users.newUniqueId().toString();
     impl.ownerId = ownerId;
     impl.ensureAmbientCapsules = async () => {};
-    impl.markOutputsDirty = () => {};
+    impl.markListingDirty = () => {};
     let client = await instance.open(
         ownerId, "owner-profile", new NativeRpcStub<() => void>(() => {}));
     await fn(impl, client);
@@ -91,7 +92,7 @@ function chatSubscriber() {
 function addChat(impl: any, id: number): void {
   // lastActive varies by id: chatMeta.byLastActive is a unique index.
   impl.storage.chatMeta.put(
-      { id, title: "Chat", started: new Date(0), lastActive: new Date(id) });
+      { id, title: "Chat", mode: "auto", started: new Date(0), lastActive: new Date(id) });
 }
 
 async function commitFiles(
@@ -440,6 +441,136 @@ describe("worktrees in the chat change stream", () => {
         .toEqual({ generation: 0, revision: 1 });
   }));
 
+  // The fixture repo, fully local (COMMIT_1 holds a gitlink `vendored`), as a worktree the chat
+  // pinned and then deleted `vendored` from in an agent step.
+  async function deletedGitlink(impl: any): Promise<number> {
+    addChat(impl, 1);
+    for (let object of FIXTURE_OBJECTS) {
+      if (PACKED_OIDS.includes(object.oid)) {
+        await impl.gitCache.putFromGatekeeper(999, object.type, b64Bytes(object.payload));
+      }
+    }
+    let { id } = await createThroughBarrier(impl, 1, COMMIT_1);
+    await submit(impl, 1, "cli-1", { [id]: [["notes.txt", { set: "n\n" }]] },
+        [{ gadgetId: id, baseCommit: COMMIT_1 }]);
+    await barrier(impl, 1, { changes: [{ change: { [id]: [["vendored", { remove: true }]] } }] });
+    return id;
+  }
+
+  it("lets a client write a file where an agent step deleted a base gitlink",
+      () => withImpl(async impl => {
+    let id = await deletedGitlink(impl);
+    await submit(impl, 1, "cli-2", { [id]: [["vendored", { set: "now a file\n" }]] });
+    expect((await workpieceContent(impl, 1, id))["vendored"]).toBe("now a file\n");
+  }));
+
+  it("carries a file at a deleted gitlink across a Keep that lands while it is checked",
+      () => withImpl(async impl => {
+    let id = await deletedGitlink(impl);
+    let check = vi.spyOn(impl.gitCache, "assertWorktreePathWritable").mockImplementationOnce(
+        async function (this: WorkspaceGitCache, ...args) {
+          expect(await impl.mergeChanges(1, USER_META, "client-user")).toEqual({ outcome: "merged" });
+          return WorkspaceGitCache.prototype.assertWorktreePathWritable.apply(this, args);
+        });
+    try {
+      await submit(impl, 1, "cli-2", { [id]: [["vendored", { set: "now a file\n" }]] });
+    } finally {
+      check.mockRestore();
+    }
+    expect((await workpieceContent(impl, 1, id))["vendored"]).toBe("now a file\n");
+  }));
+
+  it("carries an edit of a file at a deleted gitlink across a Keep that lands in its fold",
+      () => withImpl(async impl => {
+    let id = await deletedGitlink(impl);
+    await submit(impl, 1, "cli-2", { [id]: [["vendored", { set: "t\n" }]] });
+    let before = codeBaseOf(impl, 1);
+    let fold = impl.getCurrentChatContent.bind(impl);
+    let spy = vi.spyOn(impl, "getCurrentChatContent").mockImplementationOnce(async (...args) => {
+      expect(await impl.mergeChanges(1, USER_META, "client-user")).toEqual({ outcome: "merged" });
+      return fold(...args);
+    });
+    try {
+      await impl.submitCodeChange(1, {
+        generation: before.generation, revision: before.revision, clientId: "cli-3", seq: 1,
+        change: editChange(id, "vendored", "t\n", "t!\n"),
+      }, USER, "user-do");
+    } finally {
+      spy.mockRestore();
+    }
+    expect((await workpieceContent(impl, 1, id))["vendored"]).toBe("t!\n");
+  }));
+
+  it("refuses a client change over or beneath a gitlink an agent step set while it prefetched",
+      () => withImpl(async impl => {
+    addChat(impl, 1);
+    let base = await commitFiles(impl, { "x.txt": "x\n" });
+    let { id } = await createThroughBarrier(impl, 1, base);
+    await submit(impl, 1, "cli-1", { [id]: [["notes.txt", { set: "n\n" }]] },
+        [{ gadgetId: id, baseCommit: base }]);
+    let link = { commitId: "2".repeat(40) };
+    let racing = async (clientId: string, gitlinkPath: string, change: [string, FileChange]) => {
+      let check = vi.spyOn(impl.gitCache, "assertWorktreePathWritable").mockImplementationOnce(
+          async function (this: WorkspaceGitCache, ...args) {
+            await barrier(impl, 1, { changes: [{ change: { [id]: [[gitlinkPath, { setGitlink: link }]] } }] });
+            // A reader refreshes the content cache, so the submission's tail finds it current.
+            await impl.getCurrentChatContent(1, impl.storage.chatMeta.get(1)!);
+            return WorkspaceGitCache.prototype.assertWorktreePathWritable.apply(this, args);
+          });
+      try {
+        return await submit(impl, 1, clientId, { [id]: [change] });
+      } finally {
+        check.mockRestore();
+      }
+    };
+    await expect(racing("cli-2", "x.txt", ["x.txt", { remove: true }]))
+        .rejects.toThrow(/x\.txt is a submodule \(gitlink\)/);
+    await expect(racing("cli-3", "dep", ["dep/readme.txt", { set: "r\n" }]))
+        .rejects.toThrow("dep/readme.txt: dep is not a directory");
+    let content = (await impl.getCurrentChatContent(1, impl.storage.chatMeta.get(1)!)).get(id)!;
+    expect([content.get("x.txt"), content.get("dep"), content.has("dep/readme.txt")])
+        .toEqual([link, link, false]);
+  }));
+
+  it("checks a client batch's room against its own result", () => withImpl(async impl => {
+    addChat(impl, 1);
+    let base = await commitFiles(impl, { "x.txt": "x\n" });
+    let { id } = await createThroughBarrier(impl, 1, base);
+    await submit(impl, 1, "cli-1", { [id]: [["notes/draft.txt", { set: "d\n" }]] },
+        [{ gadgetId: id, baseCommit: base }]);
+    // A rename into the path the batch empties, and back beneath it.
+    await submit(impl, 1, "cli-2",
+        { [id]: [["notes/draft.txt", { remove: true }], ["notes", { set: "d\n" }]] });
+    expect(await workpieceContent(impl, 1, id)).toEqual({ "notes": "d\n" });
+    await submit(impl, 1, "cli-3",
+        { [id]: [["notes", { remove: true }], ["notes/a.md", { set: "d\n" }]] });
+    expect(await workpieceContent(impl, 1, id)).toEqual({ "notes/a.md": "d\n" });
+    // Two writes that overlap within one batch, which no tree can hold.
+    await expect(submit(impl, 1, "cli-4",
+        { [id]: [["a", { set: "a\n" }], ["a/b", { set: "b\n" }]] })).rejects.toThrow("a is a directory");
+    expect(await workpieceContent(impl, 1, id)).toEqual({ "notes/a.md": "d\n" });
+  }));
+
+  it("drops a queued client edit to a file an agent step made a gitlink, keeping its other edits",
+      () => withImpl(async impl => {
+    addChat(impl, 1);
+    let base = await commitFiles(impl, { "notes.txt": "n\n", "vendor": "v\n" });
+    let { id } = await createThroughBarrier(impl, 1, base);
+    await submit(impl, 1, "cli-1", { [id]: [["other.txt", { set: "o\n" }]] },
+        [{ gadgetId: id, baseCommit: base }]);
+    let queuedAt = codeBaseOf(impl, 1);
+    let link = { commitId: "2".repeat(40) };
+    await barrier(impl, 1, { changes: [{ change: { [id]: [["vendor", { setGitlink: link }]] } }] });
+    // The client's batch, made before the agent step landed.
+    await impl.submitCodeChange(1, {
+      generation: queuedAt.generation, revision: queuedAt.revision, clientId: "cli-2", seq: 1,
+      change: { [id]: [...editChange(id, "notes.txt", "n\n", "n!\n")[id],
+                       ...editChange(id, "vendor", "v\n", "v!\n")[id]] },
+    }, USER, "user-do");
+    let content = (await impl.getCurrentChatContent(1, impl.storage.chatMeta.get(1)!)).get(id)!;
+    expect([content.get("notes.txt"), content.get("vendor")]).toEqual(["n!\n", link]);
+  }));
+
   it("rejects another chat's touches and hides the worktree from other chats",
       () => withImpl(async impl => {
     addChat(impl, 1);
@@ -532,7 +663,8 @@ describe("the reader a fold takes for worktree edit bases", () => {
       () => withImpl(async impl => {
     let { id, c1 } = await editedWorktree(impl);
     // A connection that every missing object below is recorded as pullable from.
-    impl.storage.gatekeepers.put({ id: 99, resourceTitle: "Conn", class: {} as any });
+    impl.storage.gatekeepers.put({ id: 99, resourceTitle: "Conn", class: {} as any,
+      creationSpec: { type: "gatekeeper", vendorId: "testvendor", typeUrlPattern: "https://*" } });
     let reached = 0;
     impl.getGatekeeperFacet = () => {
       reached++;
@@ -873,7 +1005,7 @@ describe("client delivery of worktree content", () => {
       bytes.set([0x89, 0x50, 0x4E, 0x47, i]);
       return { oid: impl.gitCache.writeBlob(bytes).oid, mimeType: "image/png", name: `${i}.png` };
     };
-    let chatId = await impl.newChat(user, USER_META, "First five",
+    let chatId = await impl.newChat(user, USER_META, "First five", "auto",
         { attachments: [0, 1, 2, 3, 4].map(png) });
     await impl.sendChatMessage(user, USER_META, chatId, "Five more",
         { attachments: [5, 6, 7, 8, 9].map(png) });
@@ -886,6 +1018,89 @@ describe("client delivery of worktree content", () => {
     let last = page.messages.findLast(msg => msg.type === "message")!;
     let alone = await client.getChatMessage(chatId, last.sequence);
     expect(alone?.type === "message" && alone.attachments?.every(a => a.content)).toBe(true);
+  }));
+
+  it("bounded history crosses checkpoints, stays within its chat, and pages sparse sequences without gaps",
+      () => withClient(async (impl, client) => {
+    addChat(impl, 1);
+    addChat(impl, 2);
+    for (let chatId of [1, 2]) {
+      for (let sequence of [0, 2, 5, 9, 10]) {
+        impl.storage.chats.put({chatId, sequence, type: "message", message: `message ${sequence}`,
+          author: USER, timestamp: new Date(chatId * 100 + sequence)});
+      }
+    }
+    let messages = chatMessages(impl, 1);
+    impl.storage.chatCompactions.put({
+      chatId: 1, compactedTo: 5, summary: "summary",
+      ...buildCompactionState(messages, 5, [], undefined),
+    });
+    impl.storage.chatMeta.put({...impl.storage.chatMeta.get(1)!, compactedTo: 5});
+
+    let latest = await client.getChatHistory(1, undefined, 2);
+    expect(latest.messages.map(m => [m.chatId, m.sequence])).toEqual([[1, 9], [1, 10]]);
+    expect(latest.nextBeforeSequence).toBe(9);
+    expect(latest.compacted).toBeUndefined();
+    let earlier = await client.getChatHistory(1, latest.nextBeforeSequence, 2);
+    expect(earlier.messages.map(m => m.sequence)).toEqual([2, 5]);
+    expect(earlier.nextBeforeSequence).toBe(2);
+    let first = await client.getChatHistory(1, earlier.nextBeforeSequence, 2);
+    expect(first.messages.map(m => m.sequence)).toEqual([0]);
+    expect(first.nextBeforeSequence).toBeUndefined();
+
+    // Existing consumers still get the checkpoint and its complete tail.
+    let legacy = await client.getChatHistory(1);
+    expect(legacy.messages.map(m => m.sequence)).toEqual([5, 9, 10]);
+    expect(legacy.compacted?.to).toBe(5);
+    expect((await client.getChatHistory(1, 5)).messages.map(m => m.sequence)).toEqual([0, 2]);
+    expect((await client.getChatHistory(1, 5, 2)).nextBeforeSequence).toBeUndefined();
+    expect((await client.getChatHistory(1, 0, 2)).messages).toEqual([]);
+    expect((await client.getChatHistory(999, undefined, 2)).messages).toEqual([]);
+  }));
+
+  it("bounded history stops a page once its code changes pass the inline budget, keeping one",
+      () => withClient(async (impl, client) => {
+    addChat(impl, 1);
+    // Seven changes of 1.5M characters each (3 MB as serialized): three pass the 8 MB budget.
+    let text = "x".repeat(1.5 * 1024 * 1024);
+    for (let sequence = 0; sequence < 7; sequence++) {
+      impl.storage.chats.put({chatId: 1, sequence, type: "changes", author: USER,
+        timestamp: new Date(sequence), change: {1: [["big.txt", {set: text}]]}} as never);
+    }
+    let latest = await client.getChatHistory(1, undefined, 200);
+    expect(latest.messages.map(m => m.sequence)).toEqual([4, 5, 6]);
+    expect(latest.nextBeforeSequence).toBe(4);
+    let middle = await client.getChatHistory(1, latest.nextBeforeSequence, 200);
+    expect(middle.messages.map(m => m.sequence)).toEqual([1, 2, 3]);
+    let rest = await client.getChatHistory(1, middle.nextBeforeSequence, 200);
+    expect(rest.messages.map(m => m.sequence)).toEqual([0]);
+    expect(rest.nextBeforeSequence).toBeUndefined();
+  }));
+
+  it("bounded history never inlines image bytes, which stay fetchable on demand",
+      () => withClient(async (impl, client) => {
+    addChat(impl, 1);
+    let id = crypto.randomUUID(), bytes = Uint8Array.of(0x89, 0x50, 0x4e, 0x47);
+    impl.storage.chatAttachmentContent.put({fileId: id, data: bytes, state: {type: "committed", chatId: 1}});
+    impl.storage.chats.put({chatId: 1, sequence: 0, type: "message", message: "look",
+      author: USER, timestamp: new Date(0),
+      attachments: [{id, mimeType: "image/png", size: bytes.byteLength}]});
+
+    let attachmentsOf = (page: AiChatHistoryPage) => {
+      let message = page.messages[0];
+      return message.type === "message" ? message.attachments : undefined;
+    };
+    expect(attachmentsOf(await client.getChatHistory(1, undefined, 10))).toEqual(
+        [{id, mimeType: "image/png", size: bytes.byteLength}]);
+    expect(new Uint8Array(await client.getChatAttachmentContent(1, id))).toEqual(bytes);
+    // Unbounded (checkpoint) pages still inline images.
+    expect(attachmentsOf(await client.getChatHistory(1))?.[0].content).toEqual(bytes);
+  }));
+
+  it("rejects invalid bounded history sizes", () => withClient(async (_impl, client) => {
+    for (let limit of [0, -1, 1.5, 201]) {
+      await expect(client.getChatHistory(1, undefined, limit)).rejects.toThrow("limit");
+    }
   }));
 
   it("a worktree is a proposed change once edited or committed, not merely created; not after accept",
@@ -1038,7 +1253,7 @@ describe("worktrees in the workpiece subscription", () => {
     addChat(impl, 1);
     let c1 = await commitFiles(impl, { "a.txt": "one\n" });
     let { id } = await createThroughBarrier(impl, 1, c1);
-    let permanent = impl.createGadget("Gadget", "GADGET_X", undefined, undefined, c1);
+    let permanent = impl.createGadget("Gadget", "GADGET_X", undefined, undefined, undefined, c1);
     let sub = workpiecesSubscriber();
     impl.subscribeToWorkpieces(sub.stub, false);
     expect(sub.entries.map(e => e.id)).toEqual([permanent.id]);
@@ -1251,6 +1466,28 @@ describe("epoch reset advances the accepted commit", () => {
     expect(await impl.readFileAtCommit(accepted, "a.txt")).toBe("one!\n");
   }));
 
+  it("bridges a queued edit across the Keep of a file the agent made a gitlink, dropping only that edit",
+      () => withImpl(async impl => {
+    addChat(impl, 1);
+    let c1 = await commitFiles(impl, { "notes.txt": "n\n", "vendor": "v\n" });
+    let { id } = await createThroughBarrier(impl, 1, c1);
+    await barrier(impl, 1, { changes: [{ change: { [id]: [["other.txt", { set: "o\n" }]] } }] });
+    let before = codeBaseOf(impl, 1);
+    let link = { commitId: "2".repeat(40) };
+    await barrier(impl, 1, { changes: [{ change: { [id]: [["vendor", { setGitlink: link }]] } }] });
+    await impl.mergeChanges(1, USER_META, "client-user");
+
+    // The client's batch, made before the agent step and arriving after the Keep: the gitlink
+    // now lives in the accepted commit, not the content.
+    let ack = await impl.submitCodeChange(1, {
+      generation: before.generation, revision: before.revision, clientId: "cli-straggler", seq: 1,
+      change: { [id]: [...editChange(id, "notes.txt", "n\n", "n!\n")[id],
+                       ...editChange(id, "vendor", "v\n", "v!\n")[id]] },
+    }, USER, "user-do");
+    expect(ack).toEqual({ generation: before.generation + 1, revision: 1 });
+    expect(await workpieceContent(impl, 1, id)).toEqual({ "notes.txt": "n!\n" });
+  }));
+
   it("accepts a clean worktree as a no-op, and one matching its head at the head",
       () => withImpl(async impl => {
     addChat(impl, 1);
@@ -1432,7 +1669,7 @@ describe("a spawned agent's chat", () => {
     addSpawnedChat(impl, 1);
     let c1 = await commitFiles(impl, { "a.txt": "one\n" });
     let { id, baseCommit } = await createThroughBarrier(impl, 1, c1);
-    let gadget = impl.createGadget("Gadget", "GADGET_X", undefined, undefined, c1);
+    let gadget = impl.createGadget("Gadget", "GADGET_X", undefined, undefined, undefined, c1);
 
     expect(await submit(impl, 1, "cli-worktree", { [id]: [["notes.txt", { set: "live\n" }]] },
                         [{ gadgetId: id, baseCommit }]))
@@ -1450,7 +1687,7 @@ describe("a spawned agent's chat", () => {
       () => withClient(async (impl, client) => {
     addSpawnedChat(impl, 1);
     let c1 = await commitFiles(impl, { "a.txt": "one\n" });
-    let gadget = impl.createGadget("Gadget", "GADGET_X", undefined, undefined, c1);
+    let gadget = impl.createGadget("Gadget", "GADGET_X", undefined, undefined, undefined, c1);
 
     await expect(client.createGadget("Draft", 1, "DRAFT"))
         .rejects.toThrow(/spawned agent's chat can't hold changes to a gadget/);

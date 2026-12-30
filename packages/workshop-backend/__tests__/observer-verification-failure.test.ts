@@ -5,11 +5,19 @@
 // Runs against a real OverseerDurableObject (the TEST_OVERSEER binding, like
 // git-migration-do.test.ts); the gatekeeper facet and the client's User DO are the only fakes.
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
+import type { SharingMetricInput } from "@gadgets/observability/metrics";
 import type { OverseerDurableObject } from "../src/overseer.js";
-import type { GatekeeperRecord } from "../src/storage-schema/overseer-storage.js";
+import { SharingOpen } from "../src/sharing-metrics.js";
+import type { GatekeeperRecord, ObserverRecord } from "../src/storage-schema/overseer-storage.js";
+
+const recorded: SharingMetricInput[] = [];
+vi.mock("@gadgets/observability/metrics", async (original) => ({
+  ...await original<object>(),
+  recordSharing: (input: SharingMetricInput) => recorded.push(input),
+}));
 
 declare module "cloudflare:workers" {
   interface ProvidedEnv {
@@ -23,6 +31,12 @@ type ObserverConfigureCallback = NonNullable<Parameters<ObserverImpl["ensureObse
 
 // Tests replace the facet factory, so the stored class is never instantiated.
 const fakeGatekeeperClass = {} as unknown as GatekeeperRecord["class"];
+
+// The account each choice of `record` names.
+function accountIds(record: ObserverRecord | undefined): { [gatekeeperId: number]: number } {
+  return Object.fromEntries(
+      Object.entries(record?.accountChoices ?? {}).map(([id, choice]) => [id, choice.accountId]));
+}
 
 // Seed the owner profile id, so the sharing manager needs no User DO round trip.
 function seedOwner(impl: ObserverImpl): void {
@@ -47,13 +61,20 @@ function seedGatekeepers(impl: ObserverImpl, ids: number[] = [1, 2]): void {
 
 // Facets for every seeded connection, each registering observers through `hooks`.
 function setObserverFacets(impl: ObserverImpl, hooks: {
-  addObserver?(id: number, observerId: string): Promise<void>;
+  addObserver?(id: number, observerId: string, facet: object): Promise<void>;
   removeObserver?(id: number, observerId: string): Promise<void>;
 } = {}): void {
-  const getFacet = async (id: number) => ({
-    addObserver: async (observerId: string) => { await hooks.addObserver?.(id, observerId); },
-    removeObserver: async (observerId: string) => { await hooks.removeObserver?.(id, observerId); },
-  });
+  const getFacet = async (id: number) => {
+    const facet = {
+      addObserver: async (observerId: string) => {
+        await hooks.addObserver?.(id, observerId, facet);
+      },
+      removeObserver: async (observerId: string) => {
+        await hooks.removeObserver?.(id, observerId);
+      },
+    };
+    return facet;
+  };
   // These direct-DO tests exercise only the observer methods admission calls, not the full RPC
   // facet.
   impl.getGatekeeperFacet = getFacet as unknown as ObserverImpl["getGatekeeperFacet"];
@@ -72,6 +93,41 @@ const fakeClientUser = {
 } as unknown as ObserverClientUser;
 
 describe("a binding that fails verification", () => {
+  it("refuses at once when the admin connection denies, with no prompt to repair an account",
+      async () => {
+    let stub = env.TEST_OVERSEER.getByName("observer-verify-kernel-refusal");
+    await runInDurableObject(stub, async (instance: OverseerDurableObject) => {
+      let impl = instance["impl"];
+      seedOwner(impl);
+      seedGatekeepers(impl, [1]);
+      impl.storage.gatekeepers.put({
+        id: 2, resourceTitle: "Deployment admin", class: fakeGatekeeperClass,
+        creationSpec: { type: "admin" },
+      });
+      impl.storage.observers.put(
+          { profileId: "alice", observerId: "obs-1", accountChoices: { 1: 10 } });
+      // Both connections refuse her: the vendor's account, and the admin connection itself.
+      setObserverFacets(impl, {
+        addObserver: async () => { throw new Error("Not permitted."); },
+      });
+      let prompts = 0;
+      let configure = {
+        configure: async (needs: {gatekeeperId: number}[]) => {
+          prompts++;
+          return configureAll.configure(needs);
+        },
+      } as unknown as ObserverConfigureCallback;
+
+      await expect(impl.ensureObserver("alice", fakeClientUser, "workspace", configure))
+          .rejects.toThrow(
+              "This workspace could not confirm that you are permitted to observe all of the " +
+              "data it has accessed:\nDeployment admin — Not permitted.\n" +
+              "Connection 1 (an account you have since disconnected) — Not permitted.");
+      // An account could repair the vendor's refusal, but not the admin connection's.
+      expect(prompts).toBe(0);
+    });
+  });
+
   it("reports a verifier rejection as a denial, not as the raw RPC error", async () => {
     let stub = env.TEST_OVERSEER.getByName("observer-verify-getverifier");
     await runInDurableObject(stub, async (instance: OverseerDurableObject) => {
@@ -80,7 +136,7 @@ describe("a binding that fails verification", () => {
       seedGatekeepers(impl);
       // Already-configured coverage for both gatekeepers, as a previous successful open left it.
       impl.storage.observers.put(
-          { profileId: "alice", observerId: "obs-1", accountChoices: { 1: 10, 2: 20 } });
+          { profileId: "alice", observerId: "obs-1", accountChoices: { 1: { accountId: 10 }, 2: { accountId: 20 } } });
 
       let removed: number[] = [];
       setObserverFacets(impl, { removeObserver: async id => { removed.push(id); } });
@@ -126,7 +182,7 @@ describe("a binding that fails verification", () => {
       // Alice's previous open covered gatekeeper 1 only; gatekeeper 2 is a binding added since,
       // which she has never been verified against.
       impl.storage.observers.put(
-          { profileId: "alice", observerId: "obs-1", accountChoices: { 1: 10 } });
+          { profileId: "alice", observerId: "obs-1", accountChoices: { 1: { accountId: 10 } } });
 
       let removed: number[] = [];
       setObserverFacets(impl, {
@@ -159,7 +215,7 @@ describe("a binding that fails verification", () => {
       // opens must register her with both under one observerId they share.
       if (kind === "returning") {
         impl.storage.observers.put(
-            { profileId: "alice", observerId: "obs-1", accountChoices: { 1: 10 } });
+            { profileId: "alice", observerId: "obs-1", accountChoices: { 1: { accountId: 10 } } });
       }
 
       let removed: number[] = [];
@@ -199,7 +255,7 @@ describe("a binding that fails verification", () => {
       // Call B -- the same observer opening concurrently -- verifies everything and publishes the
       // choices asserting all three registrations.
       await impl.ensureObserver("alice", fakeClientUser, "workspace", configureAll);
-      expect(impl.storage.observers.get("alice")?.accountChoices).toEqual({ 1: 10, 2: 20, 3: 30 });
+      expect(accountIds(impl.storage.observers.get("alice"))).toEqual({ 1: 10, 2: 20, 3: 30 });
 
       // Now connection 3 refuses call A terminally.
       releaseVerifier();
@@ -211,7 +267,7 @@ describe("a binding that fails verification", () => {
       // future exclusion that names her.
       expect(removed).toEqual([]);
       let record = impl.storage.observers.get("alice");
-      expect(record?.accountChoices).toEqual({ 1: 10, 2: 20, 3: 30 });
+      expect(accountIds(record)).toEqual({ 1: 10, 2: 20, 3: 30 });
       expect(registered).toEqual(new Set([record?.observerId]));
     });
   });
@@ -254,7 +310,7 @@ describe("a binding that fails verification", () => {
       } as unknown as ObserverConfigureCallback);
       await promptOpen;
       impl.storage.observers.delete("alice");
-      let replacement = { profileId: "alice", observerId: "obs-new", accountChoices: { 1: 99 } };
+      let replacement = { profileId: "alice", observerId: "obs-new", accountChoices: { 1: { accountId: 99 } } };
       if (mode === "replaced") impl.storage.observers.put(replacement);
       release();
 
@@ -264,5 +320,88 @@ describe("a binding that fails verification", () => {
           .toEqual(mode === "replaced" ? replacement : undefined);
       expect(registrations).toEqual(new Set());
     });
+  });
+});
+
+// Admit "alice" to the workspace as an open would, returning the `sharing/v1` points it recorded
+// for what `addObserver` made of it, called with the connection and the facet it went through.
+async function recordedOpen(name: string, seed: (impl: ObserverImpl) => void,
+                            addObserver?: (id: number, facet: object) => Promise<void>)
+    : Promise<SharingMetricInput[]> {
+  let stub = env.TEST_OVERSEER.getByName(name);
+  return await runInDurableObject(stub, async (instance: OverseerDurableObject) => {
+    let impl = instance["impl"];
+    seedOwner(impl);
+    // A workspace that exists: SharingOpen records nothing for one with no owner.
+    impl.ownerId = "owner-user";
+    seed(impl);
+    impl.storage.observers.put(
+        { profileId: "alice", observerId: "obs-1", accountChoices: { 1: 10, 2: 20 } });
+    setObserverFacets(impl, {
+      addObserver: addObserver && ((id, _observerId, facet) => addObserver(id, facet)),
+    });
+    recorded.length = 0;
+    let open = new SharingOpen(impl, "alice-user", "workspace");
+    await open.track(() =>
+        impl.ensureObserver("alice", fakeClientUser, "workspace", configureAll, open))
+        .catch(() => {});
+    return [...recorded];
+  });
+}
+
+// The `sharing/v1` points an open writes for what admission did with each failed binding (see
+// SharingOpen).
+describe("an open's recorded verification failures", () => {
+  it("records a binding that still fails as what refused the open", async () => {
+    let points = await recordedOpen("observer-metrics-refused", impl => seedGatekeepers(impl),
+        async id => { if (id === 1) throw new Error("Not permitted."); });
+    expect(points).toMatchObject([
+      { eventType: "open", outcome: "refused", stage: "verify", reason: "verify_failed",
+        connectionsInScope: 2 },
+      { eventType: "connection.failed", vendorId: "testvendor", cause: "add_observer_threw",
+        disposition: "refused" },
+    ]);
+  });
+
+  it("records a binding that passes once asked again as repaired, in an admitted open",
+      async () => {
+    let attempts = 0;
+    let points = await recordedOpen("observer-metrics-repaired", impl => seedGatekeepers(impl),
+        async id => { if (id === 1 && attempts++ === 0) throw new Error("Expired."); });
+    expect(points).toMatchObject([
+      { eventType: "open", outcome: "admitted", stage: "verify" },
+      { eventType: "connection.failed", vendorId: "testvendor", cause: "add_observer_threw",
+        disposition: "repaired" },
+    ]);
+  });
+
+  it("retries a lost connection on a fresh facet, writing no failure for it", async () => {
+    let info = vi.spyOn(console, "info").mockImplementation(() => {});
+    let calls = 0;
+    let broken: object | undefined;
+    let points: SharingMetricInput[];
+    let events: Record<string, unknown>[];
+    try {
+      points = await recordedOpen("observer-metrics-connection-lost",
+          impl => seedGatekeepers(impl), async (id, facet) => {
+            if (id !== 1) return;
+            calls++;
+            // The first facet is broken for good, as a reset leaves it; facets minted after it work.
+            broken ??= facet;
+            if (broken === facet) {
+              throw Object.assign(new Error("Network connection lost."), { retryable: true });
+            }
+          });
+      events = info.mock.calls.map(([entry]) => entry as Record<string, unknown>);
+    } finally {
+      info.mockRestore();
+    }
+    expect(calls).toBe(2);
+    expect(points).toMatchObject([{ eventType: "open", outcome: "admitted", stage: "verify" }]);
+    expect(points).toHaveLength(1);
+    // Logged as the observer registration it recovered, not as a User DO reset.
+    expect(events.filter(entry => entry.event === "gatekeeper.observer.add.recovered"))
+        .toEqual([expect.objectContaining({ gatekeeperId: 1, observerId: "obs-1" })]);
+    expect(events.some(entry => entry.event === "user_do.reset.recovered")).toBe(false);
   });
 });

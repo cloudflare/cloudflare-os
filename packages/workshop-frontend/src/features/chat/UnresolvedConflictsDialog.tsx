@@ -28,7 +28,7 @@ export const UnresolvedConflictsDialog = ({
 }: UnresolvedConflictsDialogProps) => (
   <Dialog.Root open onOpenChange={nextOpen => { if (!nextOpen) onCancel() }}>
     <Dialog
-      className="!z-[1000] !top-[20%] !w-[min(440px,calc(100vw-32px))] !-translate-y-0 overflow-hidden bg-kumo-base p-0"
+      className="!z-[1000] flex flex-col p-0 sm:w-[440px]"
       size="sm"
     >
       <div className="flex items-start justify-between gap-4 border-b border-kumo-line px-5 py-4">
@@ -51,7 +51,9 @@ export const UnresolvedConflictsDialog = ({
         />
       </div>
 
-      <ul className="m-0 max-h-[40vh] list-none space-y-1 overflow-y-auto px-5 py-3">
+      {/* The one part of the dialog that shrinks, being a scroll container, when Kumo's cap on the
+          dialog's height is reached: the list scrolls and the buttons stay in view. */}
+      <ul className="m-0 list-none space-y-1 overflow-y-auto px-5 py-3">
         {conflicts.map(conflict => (
           <li
             key={`${conflict.workpieceId}:${conflict.path}`}
@@ -63,7 +65,7 @@ export const UnresolvedConflictsDialog = ({
         ))}
       </ul>
 
-      <div className="flex items-center justify-end gap-2 border-t border-kumo-line bg-kumo-base px-5 py-3">
+      <div className="flex items-center justify-end gap-2 border-t border-kumo-line px-5 py-3">
         <WorkshopButton className="!h-9" onClick={onAcceptAnyway}>
           Accept anyway
         </WorkshopButton>

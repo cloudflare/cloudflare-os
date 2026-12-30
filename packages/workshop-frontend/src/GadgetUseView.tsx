@@ -14,6 +14,7 @@ import { WorkshopButton } from './components/WorkshopControls'
 import UserMenu from './components/UserMenu'
 import { GadgetPresence } from './components/GadgetPresence'
 import TopBarNotice from './TopBarNotice'
+import { ExpiredGatekeepersButton } from './components/ExpiredAccountsProvider'
 import GadgetExportMenu from './GadgetExportMenu'
 import { GadgetSnapshotStatus } from './GadgetSnapshotStatus'
 import { GadgetSnapshotCard } from './GadgetSnapshotCard'
@@ -52,6 +53,9 @@ type Props = {
   // Use-role subscriptions receive gadgets only (worktrees, like pending gadgets, are withheld).
   gadgets: GadgetSummary[]
   onSelectGadget: (id: WorkpieceId) => void
+  // What to show when no gadget is selected because none is listed, and how to look again, where
+  // access given since could list one, while that is under way (`retrying`).
+  empty: { message: string; onRetry?: () => void; retrying?: boolean }
   metadata: WorkspaceMetadata
   authenticatedApi: RpcStub<AuthenticatedApi>
   currentUserId: string | null
@@ -68,6 +72,7 @@ export default function GadgetUseView({
   gadgetFocus,
   gadgets,
   gadgetOpenFailure,
+  empty,
   onRetryGadget,
   onSelectGadget,
   metadata,
@@ -126,7 +131,15 @@ export default function GadgetUseView({
               currentUserId={currentUserId}
             />
           </span>
-          <UserMenu />
+          <ExpiredGatekeepersButton />
+          {/* A "use" collaborator can let admins read nothing of the workspace, and has no chat
+              open: the gadget in front of them is what a report from here is about. */}
+          <UserMenu
+            report={{
+              workspace: { id: metadata.id, access: 'view', title: metadata.title },
+              ...(selectedGadgetId !== null && { gadgetId: selectedGadgetId }),
+            }}
+          />
         </div>
       </div>
 
@@ -181,10 +194,15 @@ export default function GadgetUseView({
             )}
           </>
         ) : (
-          <div className="flex h-full items-center justify-center px-6 text-center">
+          <div className="flex h-full flex-col items-center justify-center gap-4 px-6 text-center">
             <p className="text-sm text-kumo-subtle">
-              {selectedGadgetId === null ? 'This workspace has no gadgets yet.' : 'Loading gadget…'}
+              {selectedGadgetId === null ? empty.message : 'Loading gadget…'}
             </p>
+            {selectedGadgetId === null && empty.onRetry && (
+              <WorkshopButton tone="primary" loading={empty.retrying} onClick={empty.onRetry}>
+                Try again
+              </WorkshopButton>
+            )}
           </div>
         )}
       </div>

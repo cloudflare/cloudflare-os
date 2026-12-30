@@ -64,7 +64,7 @@ class FakeGitHub {
   /** The repositories that are public; every other one is private. */
   readonly publicRepos = new Set<number>();
   /** What a token's `GET /repositories/<id>` is answered with instead, as for a rate limit. */
-  readonly refusals = new Map<string, () => Response>();
+  readonly refusals = new Map<string, () => Response | Promise<Response>>();
   /** The status `GET /repos/<owner>/<name>` fails with, while set. */
   probeStatus: number | undefined;
   /** The bound repository's open issues. */
@@ -84,9 +84,9 @@ class FakeGitHub {
   onAnswered: ((token: string) => void) | undefined;
 
   constructor() {
-    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
       const request = new Request(input, init);
-      const response = this.#handle(request);
+      const response = await this.#handle(request);
       this.onAnswered?.(request.headers.get("authorization")?.replace(/^Bearer /, "") ?? "");
       return response;
     });
@@ -97,7 +97,7 @@ class FakeGitHub {
     return this.requests.filter(request => request.token === token).map(request => request.path);
   }
 
-  #handle(request: Request): Response {
+  async #handle(request: Request): Promise<Response> {
     const url = new URL(request.url);
     const token = request.headers.get("authorization")?.replace(/^Bearer /, "") ?? "";
     this.requests.push({ token, path: url.pathname, query: url.searchParams });
@@ -524,6 +524,31 @@ describe("verifyObserverAccess", () => {
     });
     expect(await gk.verify({ observer: alice })).toEqual({ ok: { allowedObserverIds: [] } });
     expect(github.requestsWith("mallory-token")).toContain(`/repositories/${REPO_ID}`);
+  });
+
+  it("rejects an observer check when the account reconnects while a probe is in flight", async () => {
+    const github = new FakeGitHub();
+    const alice = await account("alice-token");
+    github.readable.set("alice-token", new Set([REPO_ID]));
+    const gk = await binding();
+
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    github.refusals.set("alice-token", async () => {
+      entered.resolve();
+      await release.promise;
+      return Response.json({ id: REPO_ID, full_name: `${OWNER}/${REPO}`, private: true });
+    });
+
+    const checking = gk.verify({ alice });
+    await entered.promise;
+    await runInDurableObject(env.USER_ACCOUNT.get(env.USER_ACCOUNT.idFromString(alice)), async (instance, state) => {
+      await instance.commitReconnect(
+        stageCredentials(state.storage.kv, { accessToken: "mallory-token", scopes: ["repo"] }, Date.now()));
+    });
+    release.resolve();
+
+    expect(await checking).toEqual({ error: expect.stringMatching(/authority changed/i) });
   });
 
   it.each([

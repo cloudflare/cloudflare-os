@@ -18,7 +18,8 @@ sequencing that span more than one symbol.
 These sequences compose Layer-1 leaves; the kit ships no connect assembly. The conformance account
 in [`__tests__/workerd/conformance/gatekeeper.ts`](__tests__/workerd/conformance/gatekeeper.ts) is
 the executable reference. Production gatekeepers stage and commit reconnects; GitLab also fences
-each connect on its connection generation, as the variants below do, and GitHub does not yet.
+each connect and reconnect commit on its connection generation, as the variants below do, while
+GitHub fences its first connect and not yet its reconnect commit.
 `disposeMintIfSafe`, `revokeLiveGrantBestEffort`, and `toGrant`
 are gatekeeper-owned placeholders, not kit exports; `client` is an `OAuthClient` (see
 [OAuth token endpoint](#oauth-token-endpoint)).
@@ -32,11 +33,12 @@ so a disconnect or newer connect cannot be overwritten during the exchange:
 type ConnectAttempt = { codeVerifier: string; redirectUri: string; startedUnder: string };
 
 const pkce = await createPkce();
-const state = advanceToOAuth<ConnectAttempt>(kv, linkNonce, Date.now(), {
+// A factory, so a link that is no longer valid mints no generation in a wiped account.
+const state = advanceToOAuth<ConnectAttempt>(kv, linkNonce, Date.now(), () => ({
   codeVerifier: pkce.codeVerifier,
   redirectUri,
   startedUnder: this.#creds.connectionGeneration(),
-});
+}));
 if (state === null) throw new Error("This connect link has expired. Start again.");
 const authorize = client.authorizationUrl({
   redirectUri, state, scopes, codeChallenge: pkce.codeChallenge,
@@ -85,21 +87,27 @@ token or form submission with no round trip to fence.
 
 Call `complete()` at most once per account. Each call stages another Workshop ticket, and an
 unredeemed ticket revokes the account, so a second call can destroy the connection the first made,
-even one that threw or lost its reply. A flow that claimed a single-use nonce reaches `complete()`
-once already. A flow whose link or form has no single-use nonce records the attempt: refuse when
+even one that threw or lost its reply. A single-use nonce does not ensure this: it is spent once per
+link, and a link armed again after the grant went live starts under the new connection generation, so
+it passes every fence. Unless every connect link gets a new account, record the attempt: refuse when
 `isConnectAttempted(kv)` (early, to skip provider work, and again where the live credential is
-written), then mark it in that same synchronous section:
+written), then mark it in that same synchronous section. `completeOAuthAttempt()` does this itself
+with only the early check, because a newer link replaces the nonce it rechecks after the exchange.
+Do not give an account a second completion path beside it.
 
 ```ts
 if (isConnectAttempted(kv)) return refuse();
-this.#creds.connect(grant);
+this.#creds.connect(grant); // with `ifGeneration`, as above, after a provider round trip
 markConnectAttempted(kv);
 const handoff = await callback.complete(user, credentialsRefreshabilityExpiry);
 ```
 
 RPC rejection does not prove that `complete()` failed. Workshop may already hold a pending handoff,
 or a sign-in may already have linked the account, so a blind rollback can delete credentials the
-Workshop is about to activate. The kit has no mechanism for this. An account that keeps its grant
+Workshop is about to activate. `completeOAuthAttempt()` does roll back, clearing the grant it
+installed if that is still the live connection. That suits a callback that only stages a pending
+connect, whose lost reply leaves a ticket nobody can redeem; it is not proof that the Workshop did
+not take the account. The kit has no mechanism for keeping the grant instead. An account that does
 must decide locally when the flow is dead, clear it only if the credential identity it wrote is
 still current, and apply provider cleanup only when that cannot invalidate an alias or successor.
 Workshop revokes a staged connect whose ticket is never redeemed.
@@ -111,9 +119,8 @@ the form is shown and give the form a second one:
 
 ```ts
 // GET /<account>/<linkNonce>
-const formNonce = advanceToOAuth(kv, linkNonce, Date.now(), {
-  startedUnder: this.#creds.connectionGeneration(),
-});
+const formNonce = advanceToOAuth(kv, linkNonce, Date.now(),
+  () => ({ startedUnder: this.#creds.connectionGeneration() }));
 if (formNonce === null) throw new Error("This connect link has expired. Start again.");
 return formPageResponse(connectFormHtml({
   title: "Connect Vendor",
@@ -150,14 +157,34 @@ if (attempt === null) return null;
 
 ### Reconnect and `ensureResources`
 
-A reconnect or resource expansion must not write the new grant live. Stage the complete canonical
-grant together with the generation under which the flow started, report that exact stage, and wait
-for Workshop to call `commitReconnect(stageId)`:
+For standard OAuth `UserAccount` flows, `completeOAuthAttempt()` and `commitOAuthReconnect()` in
+`@gadgets/gatekeeper-kit/connect-completion` run the core of the sequence below (nonce claim,
+rechecks of the callback and the claimed attempt, fencing on the connection generation each attempt
+must record as `startedUnder`, reconnect staging, first-connect rollback on `complete()` failure,
+the once-only `complete()`, and exact-stage commit) while letting each provider supply its own
+exchange, pinning, extra stage fields, and disposal policy. `dispose` receives only authorized grants
+that cannot be kept, each with the reason; whether to revoke is still the provider's call. `exchange`
+cleans up any grant it refuses. The account settles its own alarm from the result, whose
+`firstConnect` tells the two paths apart: clear the incomplete-connect timeout, or replace it for a
+transient sign-in.
+`handleOAuthCallback()` in `@gadgets/gatekeeper-kit/preview-oauth` pairs with it on the
+`/oauth` HTTP route, and answers a spent or expired link with the kit's `INVALID_LINK_HTML` unless
+given an `invalidLinkHtml`. They do not run all of it: they pass no refreshability expiry to `complete()` or
+`reconnectComplete()`, a new stage overwrites a displaced one without handing its grant to
+`dispose`, and a commit does not hand over the live grant it retires. A provider that needs any of
+those drives the primitives below.
+
+When driving the lower-level primitives directly, a reconnect or resource expansion must not write
+the new grant live. Stage the complete canonical grant together with the generation under which the
+flow started, report that exact stage, and wait for Workshop to call `commitReconnect(stageId)`:
 
 ```ts
 type ReconnectStage = { grant: Grant; startedUnder: string };
 
-if (this.#creds.connectionGeneration() !== claim.startedUnder) {
+if (
+  !isCurrentConnectAttempt(this.ctx.storage.kv, oauthNonce)
+  || !this.#creds.isCurrentConnection(claim.startedUnder)
+) {
   await disposeMintIfSafe(grant);
   throw new Error("This account's connection changed while reconnecting. Start again.");
 }
@@ -200,9 +227,10 @@ its recorded stage id to `commitReconnect`. The stage TTL controls how long the 
 The optional `expiresAt` passed to `complete()` or `reconnectComplete()` is a separate absolute
 estimate of when the credentials stop being refreshable, not the access-token or stage expiry.
 
-An RPC rejection from `reconnectComplete()` is ambiguous: Workshop may already hold the `stageId`, so
-the stage must stay committable. Nothing expires it locally — `commitStagedCredentials` refuses it
-once the TTL passes, but the record survives until the next stage replaces it.
+After an RPC rejection from `reconnectComplete()` the stage is left unused: Workshop may have recorded
+the `stageId`, but the browser never received the ticket that would commit it. It needs no cleanup.
+`commitStagedCredentials` refuses it once the TTL passes, and the record survives until the next stage
+replaces it.
 
 `disposeMintIfSafe` belongs to the gatekeeper and must not throw. It revokes only when the provider
 guarantees cleanup cannot invalidate live or successor credentials. For grant-wide revocation, it
@@ -571,6 +599,35 @@ Persisted RPC stubs, `RpcTarget` behavior, and `crypto.subtle.timingSafeEqual` n
 Those suites live under [`__tests__/workerd/`](__tests__/workerd/) and load
 `@gadgets/scripts/assert-workerd`, so a failed Workers pool cannot pass silently in Node.
 
+### Test a gatekeeper through `./testing`
+
+A gatekeeper's own workerd suite starts from a connected account and reaches its gatekeeper as the
+overseer does. `./testing` holds what is the same in each (alongside `branchHarnessCases` and
+`runBranchHarness` for checking branch isolation):
+
+- `seedCredentials(kv, grant)` stores a grant as a finished connect flow does. The coordinator's
+  records are its own layout: a test that writes them by key breaks when the layout moves.
+- `GatekeeperTestHost` is the Durable Object a test worker subclasses, naming its gatekeeper's class.
+  It instantiates the gatekeeper as a facet and runs a scenario there, since neither a facet's stub
+  nor a session's can be handed to a test: `run()` for calls on a session (optionally on a
+  `BranchView`), `queueLog()` for what the session's `RecordingQueue` was asked,
+  `refuseObservations()` to have it refuse a read, as a user may, and `applyActions()`,
+  `stageActions()`, and `rejectAction()` to decide what it staged. Its facet stubs are minted
+  through the host's `ctx.restore()`, as the overseer's are, so the gatekeeper's own `ctx.restore()`
+  works under test, e.g. for a hook's delivery stub, and what it mints restores the facet after an
+  abort. The test worker needs the `allow_irrevocable_stub_storage` compatibility flag, without
+  which `ctx.restore` is undefined (see the kit's [`vitest.worker.config.ts`](vitest.worker.config.ts)).
+  A stored stub cannot be the first call into a new test Worker isolate: the host installs what
+  lets the pool reach `[restore]` when it is constructed, so make an ordinary host call first.
+  The host keeps each facet's first `props` in its storage, so they must be storable. A binding
+  such as a fake vendor's `Fetcher` fails there with `DataCloneError`; resolve it from `this.env`
+  in `gatekeeperClass()` instead.
+- `run()`, `applyActions()`, `stageActions()`, and `rejectAction()` return an `Outcome`, read with
+  `unwrap()` or `failure()`: a rejection that crosses RPC is reported as unhandled even where the
+  test expects it. `queueLog()` returns the log itself, and `refuseObservations()` nothing.
+
+No deployed Worker imports this module.
+
 ## Caching
 
 Give each `KvTtlCache` a `name`, which gives it its own keys and generation.
@@ -668,19 +725,308 @@ Store action file bytes with `ActionFileStore`. Put only the bounded `ActionFile
 action payload. Journal records must stay small, and approval text must describe the same bytes that
 will be applied.
 
+`capture()` and `read()` each hold about twice the file's size at once, so a file too large for
+that goes through `captureStream()` and back out through `readStream()`, whatever `maxFileBytes`
+allows; both need workerd's `crypto.DigestStream`. They store and give 1 MiB chunks, but a capture
+also holds each piece its stream gives, as large as the stream makes it, and a copy of the rest of
+one that spills into the next chunk, so the source's pieces bound its memory, not the store. A
+streamed capture counts each chunk against `maxTotalBytes` as it is stored and writes the manifest
+last. One that fails deletes what it stored; one cut off before it could, by an evicted isolate, a
+source that stalls, or a cleanup that itself failed, is refused by reads and left for the sweep
+below. `readStream()` gives the final chunk only once the whole file's digest has matched, so a
+resumable upload fed from it never completes with corrupted bytes.
+
 Release those bytes yourself — the kit never collects them, and every capture counts against
 `maxTotalBytes` until it is deleted. Call `delete(reference)` when the action's record goes away:
 on resolution normally, but only when `journal.retire(id)` removes an expired retained record under
 `retainApplied: true`, since that record is what a revert reads back. Sweep orphans with
 `pruneUnreferenced(referenced, createdBefore)`
 before a new capture, passing every handle your pending **and retained** records name, plus a cutoff
-old enough to spare a capture whose submission is still in flight. An orphan outlives a rejected
-action, a terminal failure, and a capture whose `submit` never landed; without a sweep they
+old enough to spare a capture whose submission is still in flight; a streamed capture's allocation
+is dated when it began, so the cutoff must also spare one still being streamed. A gatekeeper that
+instead holds its own captures from the sweep until their records are stored takes a streamed
+capture's hold in `captureStream(content, { onStored })`, called as its manifest is stored: by the
+time the capture resolves, a sweep already queued may have run. An orphan outlives a
+rejected action, a terminal failure, and a capture whose `submit` never landed; without a sweep they
 accumulate until the cap refuses every new file-backed action.
 
 A declaration using `delivery: "continue-with-simulation"` must project pending actions onto later
 reads. Use `createSimulationView`, `replaySimulation`, and `ProvisionalIds` for that projection and
-for mapping provisional IDs to provider IDs.
+for mapping provisional IDs to provider IDs. A gatekeeper folds the entity it reads with
+`createSimulationStore`, over `createSimulationView(...).forTarget(id)`: see
+[Replaying pending actions](#replaying-pending-actions).
+
+## Replaying pending actions
+
+`createSimulationStore` (`@gadgets/gatekeeper-kit/simulation-store`) folds the pending records that
+target one entity (a document's tab; the whole deck, for an editor whose state is one thing) over
+what the provider holds of it, with the gatekeeper's own reducer, and holds nothing between two
+calls: each read fetches its base, or takes it from wherever the gatekeeper keeps it, and folds.
+What a gatekeeper wants kept between reads (a copy of the provider's state, a fold's result) it
+keeps itself. A listing whose rows are the entities takes its cursor's hooks from the same module:
+see [A listing over a simulation store](#a-listing-over-a-simulation-store).
+
+What a read or a listing shows of pending records is a best-effort preview. A durable mark on a
+record needs three things: the pending records read before the fetch; the read, the fetch, the fold
+and the marks run together inside `runExclusive`; and proof from the provider of which writes it
+already holds (a write marker), or no marking at all while an earlier write's outcome is unknown.
+
+The store runs no callback but `initial`, on the base it is given, and the reducer. A reducer that
+cannot replay a record on the entity returns `refused` with its reason and the fold goes on; the
+result lists what that call refused, and
+the gatekeeper marks those records after the fold and leaves marked records out of the lists it
+folds. A mark outlives the read, so the fetch, the fold and the marks run against apply and reject
+(`runExclusive`): a read then waits for an apply in flight. Inside a resource Durable Object that
+reads a document one tab at a time, where `#journal` is the gatekeeper's own pending store:
+
+```ts
+// `invalidatedReason` is the mark, stored with the record under the same id.
+type Change = { tabId: string; edit: Edit; invalidatedReason?: string };
+type Queued = { id: number; action: Change };
+
+// The entity is a tab, by the provider's tab id; a refusal is the reason shown for the record.
+// The reducer never writes the tab it is given, so the fold's draft is the provider's tab itself.
+#replay = createSimulationStore<string, Tab, Tab, Queued, string>({
+  initial: tab => tab,
+  // An edit is positional, so once one edit of the tab is refused, those after it are too.
+  reduce: (tab, { action }, { refusals }) => {
+    if (tab === undefined) return { kind: "refused", refusal: "The tab is not in the document." };
+    if (refusals.length > 0) {
+      return { kind: "refused", refusal: "An earlier edit of the tab was refused." };
+    }
+    const edited = applyEdit(tab, action.edit); // pure: a changed Tab, or why not
+    return edited.ok
+      ? { kind: "applied", value: edited.tab }
+      : { kind: "refused", refusal: edited.reason };
+  },
+});
+
+// The fetch, the fold and the marks run on the queue apply and reject run on (`#actions`, the
+// bound action set): a record that applied, or was staged and applied, while the document was
+// fetched would leave the fold a copy that holds it beside a journal that still lists it, or
+// one that lacks it beside a record built on it, and a mark outlives the read.
+// The pending records are read before the fetch: submission runs on its own lane, which the fence
+// does not hold, so a record submitted while the document is fetched may be one the provider's
+// answer does not reflect yet, and it is left to the next read rather than folded and marked.
+read(tabId: string): Promise<string> {
+  return this.#actions.runExclusive(async () => {
+    const pending = this.#journal.listPending();
+    const doc = await this.#api.get();
+    const tab = doc.tabs.find(tab => tab.id === tabId);
+    // Once the observation is authorized, as for any read.
+    return render(this.#fold(tabId, tab, pending));
+  });
+}
+
+// Folds the records of one tab over the provider's copy of it, or over nothing where the document
+// has no such tab, then marks what the fold refused, with no `await` in between.
+#fold(tabId: string, tab: Tab | undefined, pending: readonly Queued[]): Tab | undefined {
+  const view = createSimulationView(pending, action => [action.tabId]);
+  const { entity, refused } = this.#replay.fold(
+    tabId, tab, view.forTarget(tabId).filter(record => !record.action.invalidatedReason));
+  for (const { record, refusal } of refused) this.#journal.markInvalid(record.id, refusal);
+  return entity;
+}
+```
+
+What a mark asks of `apply` and `reject`, and what one queued record asks of those before it, is
+the gatekeeper's, and the recipe leaves both out. Its `apply` reads the record on the queue the
+reads mark it on and refuses a marked one before the provider is reached, since the provider may
+take a positional edit whose text no longer matches; it refuses with a plain error, which leaves
+the record pending, because the action set runs no `reject` for a terminal failure and the
+gatekeeper's own store would keep it. Leaving marked records out has a limit: an edit staged while
+a read marked the one before it folds alone on the next read, at an offset that counted the marked
+one's text. Where a record was built on the records before it, as an
+offset is counted past an earlier insert, the gatekeeper decides when it may apply: the Google
+Docs gatekeeper applies a document's edits in the order they were queued, pins each write to the
+revision it was built on, and marks a write so that a retry after a lost reply is not sent again.
+A write that landed with no reply leaves its record pending over a document that already holds
+it, and a read that folds it again shows it twice and marks the records built on it, so the Docs
+read skips a record whose write marker the fetched document holds. A gatekeeper whose writes carry
+no such proof marks nothing after a write whose outcome is unknown until that write is settled.
+
+`targets`, the second argument of `createSimulationView`, names every entity a record changes.
+Where a pending create will make the entity, resolve the id through `ProvisionalIds` there
+(`action => [ids.resolve(action.tabId)]`), so that the records queued under the provisional id and
+those queued under the provider's id fold as one entity.
+
+An editor whose state is one thing folds it as its one entity. One that stops at the first record
+it cannot replay returns `unsupported` from its reducer instead of `refused`: the result's
+`stopped` then names that record and the reason, which become the conflict shown with the read,
+over `entity` as it stood before the record.
+
+```ts
+#replay = createSimulationStore<"deck", Deck, Deck, Queued>({
+  initial: deck => deck,
+  reduce: (deck, { action }) => step(deck!, action), // `unsupported` for a change that conflicts
+});
+
+const { entity, stopped } = this.#replay.fold("deck", deck, this.#journal.listPending());
+return stopped ? { deck: entity, conflict: stopped.reason } : { deck: entity };
+```
+
+An editor whose entity is large and whose queue is long works on the fold's draft instead of
+copying the entity for each record. `initial` copies what `reduce` writes, and `reduce` checks
+first, returns `refused` or `unsupported` without having written, then writes the draft and returns
+it as `applied`:
+
+```ts
+type Grid = { readonly sheetId: number; readonly cells: Map<string, Cell> };
+type Queued = { id: number; action: { cell: string; value: Cell } };
+
+#replay = createSimulationStore<"grid", Grid, Grid, Queued, string>({
+  // The fold's own draft: `cells` is copied because `reduce` writes it, and nothing deeper is.
+  initial: grid => ({ ...grid, cells: new Map(grid.cells) }),
+  reduce: (grid, { action }) => {
+    if (grid === undefined) return { kind: "unsupported", reason: "The sheet is not there." };
+    if (isProtected(grid, action.cell)) {
+      return { kind: "refused", refusal: "The cell is protected." };
+    }
+    grid.cells.set(action.cell, action.value); // every check is made: the draft is written
+    return { kind: "applied", value: grid };
+  },
+});
+```
+
+What a fold does:
+
+- **Every call folds from the first record.** `fold` calls `initial(base)` where a base is given,
+  then reduces its records in order, from the first up to and including the first `unsupported`
+  one, and keeps nothing: the next call does the same again, on a draft of its own.
+- **The store reads no mark.** It reduces a marked record as any other, so a marked record is one
+  the caller leaves out of the list. A refused record presented again is reduced, and refused,
+  again.
+- **`context.refusals` holds the refusals of the call alone**, in order, so a reducer may read them
+  only to refuse (a gate an earlier refusal closes): a step that applies, deletes or has no effect
+  is the same whatever they hold.
+- **The fold keeps no reference to the entity it returns**, and that entity shares with the base
+  whatever `initial` and `reduce` left shared. It is the base itself, or a part of it, where
+  `initial` returned that and no record replaced it (the first example's store); where `initial`
+  copies, it is the draft (the last example's). So a caller changes only what its reducer copied.
+
+A record that targets several entities is folded once for each, by the call that folds that
+entity, and each of those folds stands alone: refused on one entity, the record still applies to
+the others until the caller leaves it out or removes it. A gatekeeper whose record must take effect
+on all of its entities or none, where only one of them can refuse it, folds that one first and leaves
+what that fold refused out of the lists it folds next. That fold decides only the records it
+reaches: where it stopped at an `unsupported` record before a shared one, the shared one is in
+neither `refused` nor the entity, and the caller reports the conflict rather than serve the other
+folds. Where more than one can, no order of folds decides it: fold an entity that holds them all,
+or check every target before the record is folded.
+
+A reducer on a draft:
+
+- **What `initial` returns is the fold's.** `reduce` is given it and may change it in place. Where
+  `reduce` writes its entity, `initial` returns a value of its own, copied as deep as `reduce`
+  writes, and never `base` or a part of it: the caller keeps `base` and may fold it again. Where
+  `reduce` never writes its entity, `initial` may return `base` itself or a part of it.
+- **A value given as `applied` is the fold's too**: the draft itself, changed in place, or another
+  value, which is the draft from then on. Where a later step may change it in place, a record that
+  creates the entity builds it, and does not hand over an object the record or the caller keeps.
+- **`refused`, `known-no-effect` and `unsupported` leave the draft exactly as it was given.** A
+  reducer that works in place decides before it writes, or puts back what it wrote before it
+  answers.
+- **`deleted` ends the draft.** The next record is given `undefined`, and one that creates the
+  entity again starts another draft, which holds nothing of the one deleted.
+- **The fold checks none of it and copies nothing.** Whoever writes the reducer keeps these rules.
+- **The same step every time.** `reduce` gives the same step for the same record, context and
+  entity, however often it is called (every read folds again, and a cursor folds a row each time it
+  serves it), and leaves `record`, `context.base` and `context.refusals` as they were.
+- **Beyond the draft, only what is safe to repeat.** A reducer may count its work, and may keep a
+  result under the content it was computed from, where a repeated call finds it or writes it again
+  the same. No step may rest on anything else it left behind.
+
+Sharp edges:
+
+- **The store runs no callback but `initial` and the reducer, and writes nothing.** `unsupported`
+  stops the fold and the result names the record; `refused` goes on past it, and the gatekeeper
+  acts on the result's `refused` after the fold.
+- **Transactions.** `fold` is synchronous, so it belongs inside `transactionSync` with the journal
+  change it goes with. Nothing outside storage keeps a fold, so a rollback leaves nothing to undo.
+- **A store whose reducer reads what only one call knows** (who is asking) is made for that call.
+  Any other is made once, for a module or a Durable Object.
+- **A base the gatekeeper keeps between reads is provider data.** A read served from it authorizes
+  as any cached read does ([Observations](#observations)).
+
+### Branches: one view per session
+
+Each chat has its own branch of pending actions, and a session sees only its own view's
+(`BranchView` in `workshop-shared/src/gatekeeper.ts`; the design is
+[`plans/forking-reality.md`](../../plans/forking-reality.md)). The kit carries all of it: an author
+never reads a `BranchView`, filters by branch, or handles a submission still waiting for its reply.
+A gatekeeper adopts branches as a whole, by doing these things together:
+
+```ts
+// The facet: delegations. Pass `branch` straight through, without looking inside it.
+async startSession(queue: RpcStub<ApprovalQueue>, branch?: BranchView) {
+  const kept = queue.dup();
+  return new TaskSession(kept, await this.#actions.session(kept, branch), /* … */);
+}
+applyActions(branch: BranchView, actions: number[], cache: RpcStub<GitCache>) {
+  return this.#actions.applyList(branch, actions, { gitCache: cache, generation });
+}
+stageActions(branch: BranchView, actions: number[]) {
+  return this.#actions.stageList(branch, actions);
+}
+rejectAction(id: number) {
+  return this.#actions.rejectAction(id);
+}
+
+// The session: submit, and overlay what is pending, through the handle.
+await this.actions.submit("createTask", task, { fence: read });
+const tasks = replaySimulation(await api.listTasks(), this.actions.pending(), applyPending);
+```
+
+- **Implementing `applyActions()` is the declaration.** The Workshop then treats every action the
+  gatekeeper submits as being on its queue's branch, so every submission goes through a session
+  handle, hook firings included (`startHook()` returns the view beside the queue). Drop
+  `applyAction()` in the same release.
+- **Reads overlay `handle.pending()` on every read path**, afresh each time: staging changes under
+  every chat. It returns, in replay order, the actions submitted before the gatekeeper adopted
+  branches (which every session still sees), then staged actions, then the branch's own. That is
+  not ID order, so pass `keepOrder: true` to `createSimulationView`.
+- **Never cache simulated state across branches.** Cache what the provider said and overlay on every
+  read; a cache with pending actions folded in is wrong for every other branch unless keyed by
+  branch.
+- **`session()` may wait.** After a restart, the first session asks the Workshop about each
+  submission the previous activation never saw answered (`holdsAction()`), keeping those it holds
+  and deleting the rest through the `reject` hook, and no session reads or submits until the answer
+  is in. With none, it resolves at once.
+- **`applyList()` applies the Workshop's list in order** through each record's own handler, stops at
+  the first failure, and reports it retryable unless the record failed terminally, with
+  `outcomeUnknown` for an unknown outcome, which the Workshop then leaves for a user. Once it has
+  applied something it returns after about 30 seconds, and the Workshop calls again with the rest.
+  An optional `batch` hook on the set takes runs of consecutive actions of the kinds it names in one
+  provider call, all or nothing; a batch that throws anything but `ActionOutcomeUnknownError` is
+  applied again one action at a time.
+- **`stageList()` moves a branch's actions to staging** when the Workshop says they are staged
+  (`Gatekeeper.stageActions()`): a user accepted them on a resource not created yet, which nothing
+  can apply to until it is saved. It rewrites the records' stored view, so every session sees them
+  as staged actions and a later `applyList()` takes them as such; a repeated call changes nothing.
+  A gatekeeper that offers creation must delegate it, or accepted changes stay private to the chat.
+- **`rejectAction()` reports what a denial did**: the pending and failed actions that needed a
+  reference only the denied one provided are rejected with it, and `restart` asks for a restart when
+  a session was shown the action and something was built on it. `reject()` keeps its old behavior
+  for gatekeepers that have not adopted branches.
+- **Dependencies follow visibility.** `dependsOn` may name a reference only a visible pending action
+  provides: a staged action cannot build on a chat's, and a reference minted on one branch resolves
+  on another only once it is bound.
+- **Capacity is per branch** for submissions through a handle; one with no view still counts against
+  every unresolved action.
+- **Outside a session**, use `journal.pendingBefore(id)` for an apply-time guard over "the changes
+  queued before it" and `journal.pendingAfter(id)` for what was built on an action.
+  `listPendingAcrossBranches()` and `listUndecidedAcrossBranches()` read every branch and are for
+  housekeeping such as pruning stored files; `listPending()` and `listUndecided()` are their
+  deprecated names.
+
+Records submitted before the switch carry no view and stay valid: every view simulates them first,
+and they apply when a list names them.
+
+Test the switch with the branch harness from `./testing` (Workers only): `branchHarnessCases()`
+drives the facet through branch isolation, a refused submission, one awaiting its reply, and an
+apply that outruns the reply, given a callback that submits a marker and one that reads it back.
+Given `stageActions`, or `offersCreation: true` for a gatekeeper that offers creation, which then
+fails without it, it also checks that staged actions are seen by every view.
 
 ## Observations
 
@@ -762,7 +1108,9 @@ the reader already received what it replays. Re-reporting adds no admission work
 reads distinct requirement keys, though each read still checks its own audience.
 
 Content one chat writes into a pending action reaches every other chat and gadget on the connection
-before anyone approves it, with no requirement, and stays disclosed if the action is rejected. A
+before anyone approves it, with no requirement, and stays disclosed if the action is rejected,
+unless the gatekeeper has adopted branches ([Branches](#branches-one-view-per-session)): then only
+a staged action, or one submitted before the switch, reaches every session. A
 chat's audience is its "build" collaborators while a gadget's includes "use" collaborators, so text
 a chat quotes from a resource checked only against "build" collaborators can reach "use"
 collaborators this way. The kernel accepts this as indirect disclosure (`docs/observers.md` §10):
@@ -954,7 +1302,7 @@ provider IDs, not string interpolation.
 
 | Resource / disclosure | Strategy and requirements | Observer oracle / important boundary |
 | --- | --- | --- |
-| **Calendar metadata and events** ([#980](https://github.com/cloudflare/cloudflare-os/pull/980), `GoogleCalendarSessionImpl`) | B: `calendar/calendar/<calendarId>`, including empty event windows. Event IDs are unnecessary because the calendar determines visibility. | The observer's calendar-list role must include private-detail visibility (`owner` or `writer`); `writerWithoutPrivateAccess` or `reader` is not equivalent to the owner's full disclosure. |
+| **Calendar metadata and events** ([#980](https://github.com/cloudflare/cloudflare-os/pull/980), `GoogleCalendarSessionImpl`) | B: metadata reports `calendar/events/<calendarId>`, as every events listing shows readers the same name, description and time zone. Event reads report `calendar/events/<calendarId>` (a private event's time, as shown to a role without private access; such a busy block isn't checked again) plus `calendar/events/<calendarId>/event/<eventId>` for each event Google shows every reader (not private/confidential, guest list not hidden, not added by Gmail), untitled ones included; any other detail shown reports `calendar/calendar/<calendarId>`, and a Gmail-added event's details `calendar/owner/<calendarId>` (Google's "Only me" default hides them even from editors, and the API doesn't expose it). Pending actions' drafts and patches are caller input and add nothing; Google's events keep their requirements, moved out of the window or not. A listing whose IDs exceed the observation's 500,000 code units is refused, not coarsened, which would keep readers out. A calendar role alone is no oracle for an event's details, which Google hides again once the event is made private. | Per observer: `owner`/`writer` for `calendar`, `reader` or better for `events`, from their calendar list or, for a calendar not on it, its events listing; `owner` admits nobody, as a primary calendar's ID is an address Google can reassign once its account is deleted, so it can't stand for the original account. **Known limitation:** `calendar` and `events` still follow that address, since nothing more stable names a colleague's calendar (CalendarList repeats the ID, `dataOwner` is an address, ACL IDs name rules), so a reassigned address admits the new calendar's readers or writers to the old one's history. Per event, once for everyone, and skipped when every observer passes with each event counted as `calendar` or fails with each counted as `events`, when the same check already requires `calendar` or `owner` for its calendar, or once another event on that calendar isn't shared: the connected account must still see it shared with readers (not private/confidential, guest list not hidden; a cancelled one, and a cancelled occurrence's series, judged the same; a 404 passes as purged only while the account holds `writer`/`owner`, since it also means a calendar it lost or a private free event hidden from its role), else the observer needs `calendar`. `describe()` names the calendar unreported, so `addObserver()` asks live for a reader's role on the bound calendar (on bindings without `reportsSubresources`, a writer's from their calendar list alone, the legacy check unchanged). Google's Birthdays calendar (`…#contacts@group.v.calendar.google.com`) admits nobody: every account has that ID, filled with its own contacts. |
 | **Calendar availability** (same PR) | A separate information class: `calendar/freeBusy/<calendarId>` for each successful result, even one with no busy blocks. `allVisible` can span foreign calendars (C) without granting their event details. | Query free/busy with the observer's credentials, not the event-detail role. Failed per-calendar lookups contribute no successful availability requirement; assess their error information separately. Account-relative `primary` is refused. |
 | **BigQuery project/dataset/table grants** ([#983](https://github.com/cloudflare/cloudflare-os/pull/983), `BigQuerySessionImpl`) | C: `bigquery/project/<projectId>/dataset/<datasetId>` for every dataset in provider dry-run `referencedTables`, deduplicated across joins. The same dataset unit is used under narrower table grants; table listings keep it even when empty. | Scope validation and read-only SQL checks are separate from observer access. **Existing limitation:** `datasets.get` proves metadata access, not table-row or row/column-policy equivalence. Copy dependency derivation, not this probe as proof of query-result access. |
 | **Gmail mailbox, label, or search grants** ([#984](https://github.com/cloudflare/cloudflare-os/pull/984), `gmail.ts`) | A: every read, cursor page, nested message/attachment capability, and hook reports `gmail/user/<Google-sub>`. A label or search narrows authority, not the mailbox's sharing ACL. | Compare the observer's stable provider subject to the mailbox owner. This is a private-identity policy, not delegated-mailbox ACL verification or a probe of current Gmail content scopes. |
@@ -1155,6 +1503,161 @@ A refused page's retry re-reads its rows, so `overlay` may make more or fewer of
 no provider row the refusal did not cover; one a dropped injected row had hidden, one `overlay`
 had dropped, or one the page no longer has room for leads the next page instead, with the rows
 after it.
+
+#### A listing over a simulation store
+
+A listing marks nothing, and its rows are the preview described under
+[Replaying pending actions](#replaying-pending-actions); the races below are examples of how far
+that preview can be from the provider and the journal.
+
+Where the rows of a listing are entities pending actions create, change or delete, `simulatedList`
+(`./simulation-store`) makes the three values from a simulation store: `overlay` folds a provider
+row's pending records into it and serves none for a row a record deleted; `inject` carries the
+stand-in of each pending create, folded from nothing, with a `revalidate` that drops one whose
+create is no longer pending; `refresh` reads the pending creates again and folds their stand-ins
+again. A listing of incidents, where `me` is who is asking, `ids` a `ProvisionalIds` and `journal`
+the gatekeeper's pending store:
+
+```ts
+// Built with the listing: the reducer assigns an acknowledged incident to whoever is asking.
+const store = createSimulationStore<string, Incident, Incident, Queued>({
+  initial: row => row,
+  reduce: (incident, { action }) => step(incident, action, me),
+});
+// A pending create targets its temporary id until the provider's id takes its place.
+const targets = (action: IncidentAction): string[] => action.kind === "createIncident"
+  ? ids.isResolved(action.ref) ? [] : [action.ref]
+  : [ids.resolve(action.incident.id)];
+let pending = journal.listPending();
+const list = simulatedList({
+  store,
+  // Built on the call, so a record on a temporary id follows the id once it is bound.
+  view: () => createSimulationView(pending, targets),
+  id: row => row.id,
+  compare: newestFirst,
+  keeps: row => matchesFilter(row, filter),
+  // The journal as it is now, not as at the last refresh: a create rejected or applied before
+  // its stand-in is admitted to a page drops it.
+  created: () => journal.listPending().flatMap(({ action }) =>
+    action.kind === "createIncident" && !ids.isResolved(action.ref) ? [action.ref] : []),
+});
+return new OffsetCursor<Incident>({
+  pageSize,
+  fetchPage: (offset, limit) => api.listIncidents(filter, offset, limit),
+  authorizePage,
+  overlay: list.overlay,
+  inject: { ...list.inject, authorize: true, identity: row => ids.resolve(row.id) },
+  refresh: async () => {
+    pending = journal.listPending();
+    list.refresh();
+  },
+});
+```
+
+The reducer creates the stand-in: given no entity and the create's record, it returns the row the
+listing shows until the provider has one, as `applied`. A record that deletes a row returns
+`deleted`. A refused record leaves the row as it was, and the hooks mark nothing. A fold that stops
+at `unsupported` would show the row with only the records before the stop, so that row is not shown;
+nothing is thrown, since the hooks run before the page is authorized. `overlay` folds a row when it
+is served and the stand-ins are folded at each `refresh()`, which `revalidate` then looks up,
+dropping one whose create `created` no longer lists, so a create bound before its stand-in is served
+leaves the provider's row to be served, where a later fetch of the walk returns it; one bound after
+(between two fetches of one `next()` included) leaves the stand-in, and the cursor's `identity` keeps
+the provider's row out of the walk. A create rejected after its stand-in is admitted to a page,
+during a later fetch of the same `next()` included, leaves the stand-in on that page: nothing
+checks it again. A walk that resumes where it stopped can miss that row: a
+create that lands ahead of that point, an offset or the sort key a provider's cursor resumes
+after, is in neither the pages served nor those to come, so the walk serves neither the stand-in,
+now dropped, nor the row. A listing that must serve every row starts the walk again when an apply
+lands among the rows it has passed.
+So above, where `refresh` reads the pending records before each page, a record staged between two
+pages shows on every row served after it, a buffered one included, and an id bound while a page is
+being fetched shows on the provider's rows of that page, since the view is built on the call. No
+fold is remembered from one call to the next: a row read again (a refused page's retry) is folded
+again, and so is every stand-in at each `refresh()`, each fold reducing its records again from the
+first. What is kept is the stand-in rows the last `refresh()` made, which `revalidate` looks up.
+A page's rows and the pending records folded over them are not read together, and nothing in the
+hooks reads either against apply: `refresh` reads the journal, the cursor fetches the provider's
+rows, and a record may apply between the two. So a page can show what neither the provider nor the
+pending records say: a row buffered before a record applied, shown without it; a row fetched after
+a record applied that `refresh` still read, shown with it folded again (an increment twice, or an
+earlier rename put back over a later one that applied); and, while a create has landed but its
+apply has not yet bound its id (`isResolved`), both its stand-in and the provider's row, which
+`identity` cannot match. For the rows a page fetches, a listing that must not show these runs the
+fetch, its journal read and the stand-ins it serves together against apply (`runExclusive`), or
+tells from a row what it already holds (a version or a marker the provider keeps on it) and matches
+a created row to its create before the id binds. The fence orders applies; it does not settle a
+write whose outcome is unknown: one an earlier activation dispatched and never settled (left
+`claimed`), or one this activation sent whose reply was lost and whose handler failed it
+retryably, which stays pending to be retried. Either is still listed, and whether the provider took
+it is known only from the provider, so an exact listing needs that evidence for it, as the document
+recipe's write marker gives, or shows its row as not yet known. One failed with
+`ActionOutcomeUnknownError` is no longer pending and is not folded, so a row it reached shows as
+the provider answers it. Neither makes a row the cursor buffered before a
+record applied current: a listing that must show settled changes reads the rows such a change
+touches again, or starts the walk again.
+
+What stays the gatekeeper's, because two listings rarely agree on it:
+
+- **The filter and the order.** `keeps` is asked of every folded row as it is served, stand-ins
+  included (a `refresh()` folds a stand-in whatever the filter then answers), and `compare` sorts
+  the stand-ins and is handed back as `inject.compare`. The kit calls both and implements neither;
+  state `keeps` reads that needs a provider call is re-read in the cursor's `refresh`, before
+  `list.refresh()`. The cursor places a row before it is folded, so a fold must not change where
+  `compare` puts it: a listing whose pending changes reorder its rows (a rename in a listing sorted
+  by title) sorts by a key they do not change.
+- **Which provider rows to read again, and where they go.** A provider that filters before pending
+  changes apply leaves out a row they move into the listing. The gatekeeper reads those rows
+  itself and passes each through `list.overlay`, merges them into `inject.items` at their sort
+  position and answers for them in `revalidate`, falling back to the list's own for the
+  stand-ins:
+
+  ```ts
+  inject: {
+    ...list.inject,
+    items: [...list.inject.items, ...reread.flatMap(list.overlay)].toSorted(newestFirst),
+    revalidate: row => {
+      const read = rereadById.get(row.id);
+      return read ? list.overlay(read)[0] ?? null : list.inject.revalidate(row);
+    },
+    authorize: true,
+    identity: row => ids.resolve(row.id),
+  },
+  ```
+
+  A listing that lists them first on purpose may instead return them ahead of its first provider
+  page under `TokenCursor`, as the provider has them, since the cursor folds every row `fetchPage`
+  returns. It knows that page by its initial token, not by a flag it clears, since a first fetch
+  that fails is made again with that token, and it makes that lead part of `compare`: the cursor merges the stand-ins against those
+  rows before it sees the provider's own, by `compare`. Under `OffsetCursor` it may not, since
+  each row returned there skips a provider row.
+- **`authorize` and `identity`.** `authorize: true` for every page a session is served, one of
+  stand-ins alone included: a stand-in may hold only the caller's own fields and still sit in a
+  container whose access the page's authorizer reports (see
+  [Simulation and subresources](#simulation-and-subresources)). `identity` is what makes a
+  stand-in and the provider's row of a create that landed mid-walk the same thing.
+- **When pending records are read again, and when ids resolve.** `view` is called at every fold
+  and never kept. A gatekeeper whose targets resolve temporary ids builds the view on the call, as
+  above, so an action on a temporary id reaches the provider's row on the page that serves it,
+  even when the create applied while that page was being fetched. One whose targets cannot change
+  between two refreshes keeps a view and rebuilds it in its `refresh`.
+- **Where the store is built.** With the listing, when the reducer reads what only that call
+  knows: who is asking, the folder listed, names read ahead of the walk (the reducer is
+  synchronous, so anything it needs from the provider is read before the walk and in `refresh`).
+- **A reducer that works in place.** A provider row is folded each time the cursor reads it for a
+  page (the page it is served on, a refused page's retry, and a page that reads it and leaves it for
+  the next, as a retry does with a row the refusal did not cover), and a row the gatekeeper reads
+  itself each time it is passed to `overlay`. The store's `initial` returns a copy of the row where
+  its reducer writes its entity, so the row is folded the same every time.
+- **What the hooks hold.** The stand-in rows of the last `refresh()`, which `inject.revalidate`
+  answers from, for as long as the hooks are kept. That is the listing's own, and the one thing
+  this module holds between calls: the store under the hooks holds nothing, so a walk reduces a
+  stand-in's records again at every `next()` (the cursor refreshes at each) and a provider row's
+  each time the cursor reads the row for a page.
+
+`inject.items` is fixed when `simulatedList` is called, since a cursor reads it once: a create
+staged after that is not in the walk. `revalidate` answers a stand-in as the last `refresh()`
+left it, and `null` for any row that is not a stand-in.
 
 ### Existing-code migration only: refusal and failure
 

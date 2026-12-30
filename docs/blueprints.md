@@ -49,7 +49,7 @@ Blueprints support three types of bindings, matching the three types of gatekeep
 
 2. **AI Model** (`type: "aiModel"`) -- a language model binding, or a decision model binding when `modelKind: "decision"` (see `ModelKind`). The blueprint may suggest a specific provider/model. When instantiating, the user picks from their own configured models of the same kind.
 
-3. **Agent Spawner** (`type: "agentSpawner"`) -- an agent spawner binding. The blueprint carries over the spawner configuration (prompt types, env restrictions) from the source gadget. The user only needs to choose which model the spawner should use (or no model).
+3. **Agent Spawner** (`type: "agentSpawner"`) -- an agent spawner binding. The blueprint carries over the spawner configuration (prompt types, env restrictions) from the source gadget. The user only needs to choose which model the spawner should use (or no model). Of the spawner's own bindings, the blueprint carries the gadget itself and each connection or model, as one of the gadget's bindings or as a `spawnerOnly` binding of its own. It leaves out the rest rather than refusing to publish. It leaves out what it leaves out of the gadget's own bindings: another gadget, a removed connection, the admin connection and ambient resources. It also leaves out a binding to another agent spawner, which installation creates only after the bindings a spawner's agents can be given. The gadget's own binding to that other spawner is kept. An installed spawner's agents get none of what was left out until whoever installed it gives it to them.
 
 ## Releases
 
@@ -146,13 +146,13 @@ A blueprint stored before releases were commits has no `commitId` in its metadat
 
 ## Storage Architecture
 
-Blueprint data is stored in three places, with one-way propagation: Gadget DO -> User DO -> Workers KV.
+Blueprint data is stored in three places, with one-way propagation from the Gadget DO: Workers KV first, then the User DO. When a publish fails partway, KV can be ahead of the User DO, never behind it; the record stays `dirty` until a later publish repairs the mirror.
 
 1. **Gadget DO** (`blueprints` collection) -- the authoritative source. Stores `BlueprintGadgetRecord` including full metadata, the gadget commit that was last exported, the list of `releases` (each one's version, release commit and the gadget commit it was taken from), and a `dirty` flag for tracking propagation failures. The release commits and their trees live in the workspace's git object store.
 
-2. **User DO** (`blueprints` collection) -- a denormalized copy for efficient listing. Stores `BlueprintUserRecord` with metadata and a reference to the source gadget. This allows a user to audit and manage their blueprints even if the source gadget has been deleted.
+2. **User DO** (`blueprints` collection) -- a denormalized copy for efficient listing. Stores `BlueprintUserRecord` with metadata and a reference to the source gadget. This allows a user to audit and manage their blueprints even if the source gadget has been deleted. The workspace also pushes each record's `unpublishedChanges` there, with the rest of its listing (`syncWorkspaceListing`), as its gadget's head or bindings change and as it is released, and on the owner's every open. The User DO serves the whole records to their owner (`listOwnBlueprints()` and the live `subscribeToOwnBlueprints()` feed), not to gadgets following the blueprint.
 
-3. **Workers KV** (`BLUEPRINTS` namespace) -- the public-facing lookup store. Stores `BlueprintKvRecord` keyed by blueprint hex ID. This is what `PublicApi.getBlueprint()` reads from.
+3. **Workers KV** (`BLUEPRINTS` namespace) -- the public-facing lookup store. Stores `BlueprintKvRecord` keyed by blueprint hex ID. Both `PublicApi.getBlueprint()` and `applyBlueprint()` read the published record here, not from the publisher's User DO, whose copy is written after it. The Gadget DO records what KV now serves (`published`) right after this write, so unpublished-change flags follow the public release even if the User DO write then fails.
 
 Blueprint **code content** is stored separately in an **R2 bucket** (`BLUEPRINT_CONTENT`), in one of two forms (`blueprintContentKey`):
 
@@ -210,7 +210,7 @@ Importing a version 2 archive stores the same release commit under a new bluepri
 
 ## Admin Features and Featured Blueprints
 
-Deployments can optionally configure a set of admins through the backend worker's `ADMINS` binding, an array of usernames or sign-in emails. Entries match regardless of the case of ASCII letters, since an identity provider may capitalize an email differently than it was typed. `ADMIN_WORKSPACE_ACCESS_MAX` and `ADMIN_AUDIT_RETENTION_MIN_DAYS` bound what those admins may choose for inspecting workspaces and users' accounts and for audit retention, and `ADMIN_WORKSPACE_WRITES` decides whether they may change a workspace at all; see [admin-access.md](admin-access.md).
+Deployments can optionally configure a set of admins through the backend worker's `ADMINS` binding, an array of usernames or sign-in emails. Entries match regardless of the case of ASCII letters, since an identity provider may capitalize an email differently than it was typed. `ADMIN_WORKSPACE_ACCESS_MAX`, `ADMIN_AUDIT_RETENTION_MIN_DAYS` and `FEEDBACK_REPORT_RETENTION_MIN_DAYS` bound what those admins may choose for inspecting workspaces and users' accounts, for audit retention and for how long feedback reports are kept, and `ADMIN_WORKSPACE_WRITES` decides whether they may change a workspace at all; see [admin-access.md](admin-access.md).
 
 Admins get access to two extra RPCs:
 
@@ -249,9 +249,9 @@ Blueprints are managed through the Blueprints menu in the gadget editor header, 
 
 - **Creating** a new blueprint from the gadget's current committed code, with a title, optional description, and optional screenshot.
 - **Describing** the required connections with optional per-binding helper text and suggested values.
-- **Listing** existing blueprints with their title, description, version, and code version date. A blueprint is marked **Unpublished changes** when the gadget's committed files differ from the ones it last published (`BlueprintGadgetSummary.unpublishedChanges`).
+- **Listing** existing blueprints with their title, description, version, and code version date. `BlueprintGadgetSummary.unpublishedChanges` says what the gadget has that the blueprint has not released: `code` when its committed files differ from the ones it last published, and `bindings` when `collectBindingMetadata` would now describe its bindings differently from the published `metadata.bindings` (compared as canonical JSON, so key order does not count): a binding renamed, rebound, added or removed, or given a new title, note or suggestion. The Blueprint modal marks the first **Unpublished changes** and the second alone **Unpublished binding changes**.
 - **Editing** a blueprint's title, description, screenshot, and connection guidance through the same form used to create a blueprint.
-- **Updating** a blueprint to the gadget's current code. This publishes a new release and increments the version, unless there is nothing new to release.
+- **Updating** a blueprint to the gadget's current code. This publishes a new release and increments the version, unless there is nothing new to release. It also republishes the bindings, which `updateBlueprint` with `updateBindings` (what saving an edit sends) does alone, without a new release.
 - **Copying** the blueprint's share link to the clipboard.
 - **Deleting** a blueprint (with confirmation).
 - **Retrying** a failed publish when the dirty flag is set.
@@ -289,7 +289,7 @@ The AI agent can also instantiate a blueprint as an *additional* gadget within a
 
 - The `listBlueprints` tool lists the blueprints available to the workspace owner (the deployment's standard formats, listed first and marked as preferred, then their own published blueprints, their library, and the deployment's featured set) as formatted text; there is no search index, so the model scans the list itself.
 - Passing a `blueprintId` to the `createGadget` tool creates the new gadget from the blueprint's code instead of empty. The gadget is provisional to the chat like any agent-created gadget, and the blueprint's files are copied into the chat's proposed changes (recorded in the same `changes` message as the creation), so accepting or reverting the chat's changes covers the files and the creation together.
-- Bindings are not auto-assigned on this path: the tool result describes the bindings the blueprint expects, and the agent wires them up itself under the same names (via `setGadgetBinding`, requesting connections as needed). For an agent-spawner binding, the agent requests a spawner with `requestConnection` (vendor id `agent-spawner`) and then gives it the listed bindings with `setGadgetBinding` on the spawner. It asks the user to add AI-model bindings from the Connections panel.
+- Bindings are not auto-assigned on this path: the tool result describes the bindings the blueprint expects, and the agent wires them up itself under the same names (via `setGadgetBinding`, requesting connections as needed). For an agent-spawner binding, the agent requests a spawner with `requestConnection` (vendor id `agent-spawner`) and then gives it the listed bindings with `setGadgetBinding` on the spawner. For an AI-model binding, it requests one of the user's models with `requestConnection` (vendor id `ai-model`, and the binding's model kind, `language` or `decision`, as the `resourceTypeId`): the user picks a model of that kind when accepting, and the agent binds it into the gadget.
 - The creation's `changes` message also records which release the files came from (a `blueprintMerges` entry of kind `fastForward`, see [The proposal record](#the-proposal-record)). Accepting the chat's changes reads it: the gadget's first commit is written as `[e, R]`, over an empty root of its own and marked as merging R, and the gadget follows the blueprint from then on. This is the one case in which accept adds a release to a gadget's history; every other merge of a release is already a commit by then. A gadget made this way has the same lineage as one made from the landing page, though its first commit may already include the agent's edits.
 
 When a `.gadget` file is uploaded, the target instance creates a new local blueprint ID, stores the uploaded content in its own R2 bucket, writes the imported metadata to its own KV namespace, and records the blueprint under the importing user's account. The original blueprint author metadata is preserved, but ownership of the imported copy belongs to the importing user on the new instance.

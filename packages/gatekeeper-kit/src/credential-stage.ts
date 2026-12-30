@@ -45,7 +45,7 @@ export type StagedCredentialsView<T> = { creds: T; stageId: string };
  * ```
  */
 export function stageCredentials<T>(
-  kv: KvMutable,
+  kv: Pick<KvMutable, "put">,
   creds: T,
   now: number,
   ttlMs: number = OAUTH_NONCE_LIFETIME_MS,
@@ -61,7 +61,7 @@ export function stageCredentials<T>(
  * @param kv Durable Object storage.
  * @returns The stored stage, or `undefined` when there is none.
  */
-function storedStage<T>(kv: KvMutable): StagedCredentials<T> | undefined {
+function storedStage<T>(kv: Pick<KvMutable, "get" | "delete">): StagedCredentials<T> | undefined {
   const staged = kv.get<StagedCredentials<T>>(STAGED_CREDENTIALS_KEY);
   if (staged === undefined) return undefined;
   if (typeof staged?.stageId === "string" && Number.isFinite(staged.expiresAt)
@@ -77,7 +77,7 @@ function storedStage<T>(kv: KvMutable): StagedCredentials<T> | undefined {
  * @param now Current Unix time in milliseconds.
  * @returns The live stage, or `undefined` when none is committable.
  */
-function liveStage<T>(kv: KvMutable, now: number): StagedCredentials<T> | undefined {
+function liveStage<T>(kv: Pick<KvMutable, "get" | "delete">, now: number): StagedCredentials<T> | undefined {
   const staged = storedStage<T>(kv);
   return staged !== undefined && Number.isFinite(now) && now < staged.expiresAt
     ? staged
@@ -92,7 +92,9 @@ function liveStage<T>(kv: KvMutable, now: number): StagedCredentials<T> | undefi
  * @param now Current Unix time in milliseconds.
  * @returns The staged credentials and their stage id, or `null` when nothing live is staged.
  */
-export function peekStagedCredentials<T>(kv: KvMutable, now: number): StagedCredentialsView<T> | null {
+export function peekStagedCredentials<T>(
+  kv: Pick<KvMutable, "get" | "delete">, now: number,
+): StagedCredentialsView<T> | null {
   const staged = liveStage<T>(kv, now);
   return staged ? { creds: staged.creds, stageId: staged.stageId } : null;
 }
@@ -115,7 +117,9 @@ export function peekStagedCredentials<T>(kv: KvMutable, now: number): StagedCred
  * this.ctx.storage.kv.put("accessToken", staged.accessToken);
  * ```
  */
-export function commitStagedCredentials<T>(kv: KvMutable, now: number, stageId: string): T | null {
+export function commitStagedCredentials<T>(
+  kv: Pick<KvMutable, "get" | "delete">, now: number, stageId: string,
+): T | null {
   const staged = liveStage<T>(kv, now);
   if (staged === undefined) {
     kv.delete(STAGED_CREDENTIALS_KEY);
@@ -141,7 +145,9 @@ export function commitStagedCredentials<T>(kv: KvMutable, now: number, stageId: 
  * @param stageId The exact stage to drop, for a caller that retained the id `stageCredentials` gave it.
  * @returns The dropped credentials, or `null` when nothing matched.
  */
-export function discardStagedCredentials<T>(kv: KvMutable, stageId?: string): T | null {
+export function discardStagedCredentials<T>(
+  kv: Pick<KvMutable, "get" | "delete">, stageId?: string,
+): T | null {
   const staged = storedStage<T>(kv);
   if (staged === undefined || (stageId !== undefined && staged.stageId !== stageId)) return null;
   kv.delete(STAGED_CREDENTIALS_KEY);

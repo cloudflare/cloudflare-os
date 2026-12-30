@@ -1,9 +1,14 @@
 // Fixture for the suites that need real Durable Object storage rather than the cloning Node fake.
 
-import { DurableObject, RpcTarget, WorkerEntrypoint, type RpcStub } from "cloudflare:workers";
+import { DurableObject, RpcTarget, WorkerEntrypoint, restore, type RpcStub } from "cloudflare:workers";
+import type {
+  ApplyActionsResult, ApprovalQueue, BranchView, Gatekeeper, GitCache,
+} from "@gadgets/workshop-shared/gatekeeper";
 import { HookRegistry } from "../../src/hook-registry";
 import { ObserverTracker } from "../../src/observers";
+import { GatekeeperTestHost } from "../../src/testing";
 export { ConformanceAccount, ConformanceResource, ConformanceVerifier } from "./conformance/gatekeeper";
+export { BranchGatekeeper } from "./branch-gatekeeper";
 
 type VerifierProps = { allowed: readonly string[]; dropVerdicts?: number };
 
@@ -128,6 +133,168 @@ export class HookHost extends DurableObject {
     this.#received.push(message);
   }
 }
+
+type ScriptedApply = { kind: "result"; result: ApplyActionsResult } | { kind: "throw"; message: string };
+type ScriptedReject =
+  | { kind: "result"; result: void | { restart?: boolean; rejected?: number[] } }
+  | { kind: "throw"; message: string };
+
+type FacetCall = [op: "stage" | "apply", branch: BranchView, actions: number[]];
+
+class ScriptedCursor extends RpcTarget {
+  readonly #onDispose: () => void;
+
+  constructor(onDispose: () => void) {
+    super();
+    this.#onDispose = onDispose;
+  }
+
+  nextPage(): { items: string[] } {
+    return { items: ["a", "b"] };
+  }
+
+  [Symbol.dispose](): void {
+    this.#onDispose();
+  }
+}
+
+class ScriptedSession extends RpcTarget {
+  readonly #queue: RpcStub<ApprovalQueue>;
+  readonly #facet: ScriptedGatekeeperFacet;
+
+  constructor(queue: RpcStub<ApprovalQueue>, facet: ScriptedGatekeeperFacet) {
+    super();
+    this.#queue = queue.dup();
+    this.#facet = facet;
+  }
+
+  [Symbol.dispose](): void {
+    this.#queue[Symbol.dispose]();
+  }
+
+  async submit(actionId: number, title = `Action ${actionId}`): Promise<void> {
+    await this.#queue.submitAction(actionId, {
+      title, description: `${title}.`, autoApprovable: true, implementsRevert: false,
+    });
+  }
+
+  async holds(actionId: number): Promise<boolean> {
+    return await this.#queue.holdsAction(actionId);
+  }
+
+  async scriptApply(script: ScriptedApply): Promise<void> {
+    this.#facet.nextApply = script;
+  }
+
+  async scriptReject(script: ScriptedReject): Promise<void> {
+    this.#facet.nextReject = script;
+  }
+
+  list(): ScriptedCursor {
+    this.#facet.openCursors += 1;
+    return new ScriptedCursor(() => { this.#facet.openCursors -= 1; });
+  }
+
+  listWrapped(): { cursor: ScriptedCursor } {
+    return { cursor: this.list() };
+  }
+
+  openCursors(): number {
+    return this.#facet.openCursors;
+  }
+
+  /** The stage and apply calls the facet received since the last take. */
+  takeCalls(): FacetCall[] {
+    return this.#facet.calls.splice(0);
+  }
+}
+
+/** What a stub the facet mints with `ctx.restore()` reaches. */
+class Echo extends RpcTarget {
+  constructor(private readonly tag: string) {
+    super();
+  }
+
+  echo(): string {
+    return `echo:${this.tag}`;
+  }
+}
+
+/** Minimal gatekeeper facet for exercising GatekeeperTestHost and RecordingQueue transitions. */
+export class ScriptedGatekeeperFacet extends DurableObject<unknown, FixtureProps> {
+  nextApply: ScriptedApply = { kind: "result", result: { applied: [] } };
+  nextReject: ScriptedReject = { kind: "result", result: undefined };
+  openCursors = 0;
+  calls: FacetCall[] = [];
+
+  async startSession(queue: RpcStub<ApprovalQueue>, _branch?: BranchView): Promise<ScriptedSession> {
+    return new ScriptedSession(queue, this);
+  }
+
+  async applyActions(
+    branch: BranchView, actions: number[], _cache: RpcStub<GitCache>,
+  ): Promise<ApplyActionsResult> {
+    this.calls.push(["apply", branch, actions]);
+    if (this.nextApply.kind === "throw") throw new Error(this.nextApply.message);
+    return this.nextApply.result;
+  }
+
+  async stageActions(branch: BranchView, actions: number[]): Promise<void> {
+    this.calls.push(["stage", branch, actions]);
+  }
+
+  async rejectAction(_action: number): Promise<void | { restart?: boolean; rejected?: number[] }> {
+    if (this.nextReject.kind === "throw") throw new Error(this.nextReject.message);
+    return this.nextReject.result;
+  }
+
+  #minted = false;
+
+  /** Mints a stub to this facet through its own `ctx.restore()`, as a hook's delivery stub is. */
+  async mintEcho(tag: string): Promise<RpcStub<Echo>> {
+    this.#minted = true;
+    return await this.ctx.restore({ tag });
+  }
+
+  [restore]({ tag }: { tag: string }): Echo {
+    // An instance that did not mint the stub is a fresh one: the facet was restored cold.
+    return new Echo(`${tag}:${this.#minted ? "warm" : "cold"}:${this.ctx.props.label ?? ""}`);
+  }
+}
+
+/** The props a test names a scripted facet's binding with. */
+type FixtureProps = { label?: string };
+
+/** GatekeeperTestHost subclass backed by ScriptedGatekeeperFacet. */
+export class TestHostFixture extends GatekeeperTestHost<FixtureProps> {
+  protected gatekeeperClass(props: FixtureProps): DurableObjectClass<Gatekeeper<any>> {
+    return this.ctx.exports.ScriptedGatekeeperFacet({ props }) as unknown as DurableObjectClass<Gatekeeper<any>>;
+  }
+
+  /**
+   * Has the facet named `facetName` mint a stub to itself, keeps it in storage, aborts the facet,
+   * and calls the stub read back, which restores the facet cold.
+   */
+  async echoAfterAbort(facetName: string, tag: string, props: FixtureProps): Promise<string> {
+    const facet = await this.gatekeeper(facetName, props) as unknown as Fetcher<ScriptedGatekeeperFacet>;
+    using minted = await facet.mintEcho(tag);
+    this.ctx.storage.kv.put("echo", minted);
+    // Read back the committed token, not the pending write's live stub.
+    await this.ctx.storage.sync();
+    this.ctx.facets.abort(facetName, new Error("aborted by the test"));
+    using restored = this.ctx.storage.kv.get<RpcStub<Echo>>("echo")!;
+    return await restored.echo();
+  }
+
+  /** Looks up a fresh facet twice at once with different props, then replays it as above. */
+  async echoAfterRacingFirstUse(facetName: string): Promise<string> {
+    await Promise.all([this.gatekeeper(facetName, { label: "a" }), this.gatekeeper(facetName, { label: "b" })]);
+    return await this.echoAfterAbort(facetName, "r", {});
+  }
+}
+
+/** Nothing but real Durable Object storage, for suites that run inside it with `runInDurableObject`. */
+export class StorageHost extends DurableObject {}
 
 export default {
   fetch: () => new Response("fixture", { status: 404 }),

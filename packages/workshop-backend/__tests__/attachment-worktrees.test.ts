@@ -59,7 +59,7 @@ const fileToolResults = (messages: Message[]) => messages.flatMap(message =>
 describe("attachment worktree ingress", () => {
   it("publishes EOF reference pins before tools run, persisting them with the completed step", () => inKernel(crypto.randomUUID(), async impl => {
     const oid = impl.gitCache.writeBlob(new TextEncoder().encode("column\nvalue\n")).oid;
-    const chatId = await impl.newChat(env.TEST_USER.getByName(crypto.randomUUID()), {profile: USER}, "Read this",
+    const chatId = await impl.newChat(env.TEST_USER.getByName(crypto.randomUUID()), {profile: USER}, "Read this", "auto",
         {attachments: [{oid, name: "report.csv", mimeType: "text/csv"}]});
     const source = 'worktree://ATTACHMENTS/report.csv';
     const events: AiChatStreamEvent[] = [];
@@ -96,7 +96,7 @@ describe("attachment worktree ingress", () => {
     const name = crypto.randomUUID(), source = `worktree://OUTPUTS/${path}`;
     let chatId: number, original: string, updated: string;
     await inKernel(name, async impl => {
-      chatId = await impl.newChat(env.TEST_USER.getByName(crypto.randomUUID()), {profile: USER}, "Draw an image");
+      chatId = await impl.newChat(env.TEST_USER.getByName(crypto.randomUUID()), {profile: USER}, "Draw an image", "auto");
       await scriptedTurn(impl, chatId, [fauxToolCall("createWorktree", {
         title: "Generated images", bindingName: "OUTPUTS",
       })]);
@@ -139,7 +139,7 @@ describe("attachment worktree ingress", () => {
   });
 
   it("does not create a worktree for a chat without uploads", () => inKernel(crypto.randomUUID(), async impl => {
-    const chatId = await impl.newChat(env.TEST_USER.getByName(crypto.randomUUID()), {profile: USER}, "Hello");
+    const chatId = await impl.newChat(env.TEST_USER.getByName(crypto.randomUUID()), {profile: USER}, "Hello", "auto");
     await scriptedTurn(impl, chatId, []);
     await impl.prepareChatBindings(chatId, []);
     expect(impl.getChatAgentContext(chatId).scratch).toBeUndefined();
@@ -153,7 +153,7 @@ describe("attachment worktree ingress", () => {
     const user = env.TEST_USER.getByName(crypto.randomUUID());
     const oid = impl.gitCache.writeBlob(new TextEncoder().encode("uploaded")).oid;
     const upload = {oid, name: "input.txt", mimeType: "text/plain"};
-    const chatId = await impl.newChat(user, {profile: USER}, "Inspect",
+    const chatId = await impl.newChat(user, {profile: USER}, "Inspect", "auto",
       {attachments: initial ? [upload] : undefined});
     const first = await scriptedTurn(impl, chatId, []);
     const system = getCurrentSystemPrompt(first[0]);
@@ -174,7 +174,7 @@ describe("attachment worktree ingress", () => {
     const user = env.TEST_USER.getByName(crypto.randomUUID());
     const oid = impl.gitCache.writeBlob(new TextEncoder().encode("uploaded")).oid;
     const upload = {oid, name: "input.txt", mimeType: "text/plain"};
-    const chatId = await impl.newChat(user, {profile: USER}, "Inspect", {attachments: [upload]});
+    const chatId = await impl.newChat(user, {profile: USER}, "Inspect", "auto", {attachments: [upload]});
     const context = impl.getChatAgentContext(chatId);
     const {worktreeId, bindingName} = context.scratch!;
     context.scratch = {worktreeId, bindingName: "SCRATCH"};
@@ -199,7 +199,7 @@ describe("attachment worktree ingress", () => {
     impl.storage.chatAttachmentContent.put({fileId: id, data: original, state: {
       type: "staged", uploadedAt: Date.now(), mimeType: "text/plain", name: "notes.txt",
     }});
-    const chatId = await impl.newChat(user, {profile: USER}, "Inspect", {attachments: [{id}]});
+    const chatId = await impl.newChat(user, {profile: USER}, "Inspect", "auto", {attachments: [{id}]});
     const context = impl.getChatAgentContext(chatId);
     const worktreeId = context.scratch!.worktreeId;
     delete context.attachmentsMigrated;
@@ -221,7 +221,7 @@ describe("attachment worktree ingress", () => {
     await inKernel(name, async impl => {
       const user = env.TEST_USER.getByName(crypto.randomUUID());
       const seed = await impl.gitCache.writeBlob(new TextEncoder().encode("seed\n"));
-      chatId = await impl.newChat(user, {profile: USER}, "Old attachments", {attachments:
+      chatId = await impl.newChat(user, {profile: USER}, "Old attachments", "auto", {attachments:
         existing ? [{oid: seed.oid, mimeType: "text/plain", name: "seed.txt"}] : undefined});
       const message = [...impl.storage.chats.list()].find(message => message.type === "message")!;
       if (message.type !== "message") throw new Error("Expected message");
@@ -280,7 +280,7 @@ describe("attachment worktree ingress", () => {
     let chatId: number, worktreeId: number;
     await inKernel(name, async impl => {
       const user = env.TEST_USER.getByName(crypto.randomUUID());
-      chatId = await impl.newChat(user, {profile: USER}, "Old chat");
+      chatId = await impl.newChat(user, {profile: USER}, "Old chat", "auto");
       const message = [...impl.storage.chats.list()].find(message => message.type === "message")!;
       if (message.type !== "message") throw new Error("Expected message");
       message.attachments = ids.map((id, i) => ({id, mimeType: "text/plain", name: `${i}.txt`, size: original.length}));
@@ -321,7 +321,7 @@ describe("attachment worktree ingress", () => {
   it.each(["before publication", "after durable publication"])(
     "retries a transient migration failure %s without duplicate projection", boundary => inKernel(crypto.randomUUID(), async impl => {
     const user = env.TEST_USER.getByName(crypto.randomUUID()), id = crypto.randomUUID();
-    const chatId = await impl.newChat(user, {profile: USER}, "Old chat");
+    const chatId = await impl.newChat(user, {profile: USER}, "Old chat", "auto");
     const message = [...impl.storage.chats.list()].find(message => message.type === "message")!;
     if (message.type !== "message") throw new Error("Expected message");
     message.attachments = [{id, mimeType: "text/plain", name: "old.txt", size: 3}];
@@ -357,7 +357,7 @@ describe("attachment worktree ingress", () => {
   it("reads and greps a full-size text upload without changing its byte-backed OT state", () => inKernel(crypto.randomUUID(), async impl => {
     const user = env.TEST_USER.getByName(crypto.randomUUID());
     const small = await impl.gitCache.writeBlob(new TextEncoder().encode("seed"));
-    const chatId = await impl.newChat(user, {profile: USER}, "Seed", {attachments:
+    const chatId = await impl.newChat(user, {profile: USER}, "Seed", "auto", {attachments:
       [{oid: small.oid, mimeType: "text/plain", name: "seed.txt"}]});
     const text = "first line\nneedle\n" + "padding\n".repeat(524286);
     // Far over MAX_BUFFERED_BLOB_SIZE, so named by its blob, with short lines so the model
@@ -387,7 +387,7 @@ describe("attachment worktree ingress", () => {
   it("accepts a workpiece written with the env. prefix the attachment note uses", () => inKernel(crypto.randomUUID(), async impl => {
     const user = env.TEST_USER.getByName(crypto.randomUUID());
     const ref = await impl.gitCache.writeBlob(new TextEncoder().encode("hello needle\n"));
-    const chatId = await impl.newChat(user, {profile: USER}, "Inspect",
+    const chatId = await impl.newChat(user, {profile: USER}, "Inspect", "auto",
       {attachments: [{oid: ref.oid, mimeType: "text/plain", name: "notes.txt"}]});
     const requests = await scriptedTurn(impl, chatId, [
       fauxToolCall("readFile", {workpiece: "env.ATTACHMENTS", filename: "notes.txt"}),
@@ -410,7 +410,7 @@ describe("attachment worktree ingress", () => {
     const {chatId, worktreeId} = await inKernel(name, async impl => {
       const user = env.TEST_USER.getByName(crypto.randomUUID());
       const ref = impl.gitCache.writeBlob(new TextEncoder().encode(text));
-      const chatId = await impl.newChat(user, {profile: USER}, "The forecasts", {attachments: [
+      const chatId = await impl.newChat(user, {profile: USER}, "The forecasts", "auto", {attachments: [
         {oid: ref.oid, mimeType: "text/csv", name: "edited.csv"},
         {oid: ref.oid, mimeType: "text/csv", name: "untouched.csv"}]});
       const worktreeId = impl.getChatAgentContext(chatId).scratch!.worktreeId;
@@ -444,7 +444,7 @@ describe("attachment worktree ingress", () => {
   it.each([false, true])("replays text replacements over a binary %s overlay without reading the obsolete base", existing => inKernel(crypto.randomUUID(), async impl => {
     const user = env.TEST_USER.getByName(crypto.randomUUID());
     const ref = await impl.gitCache.writeBlob(Uint8Array.of(0, 255));
-    const chatId = await impl.newChat(user, {profile: USER}, "Start", {attachments:
+    const chatId = await impl.newChat(user, {profile: USER}, "Start", "auto", {attachments:
       existing ? undefined : [{oid: ref.oid, mimeType: "application/octet-stream", name: "data.bin"}]});
     if (existing) {
       const seed = await impl.gitCache.writeBlob(new TextEncoder().encode("seed"));
@@ -504,7 +504,7 @@ describe("attachment worktree ingress", () => {
         type: "staged", uploadedAt: Date.now(), mimeType: "text/csv", name: "input.csv",
       }});
       const chatId = await impl.newChat(env.TEST_USER.getByName(crypto.randomUUID()),
-        {profile: USER}, "Read this CSV", {attachments: [{id}]});
+        {profile: USER}, "Read this CSV", "auto", {attachments: [{id}]});
       expect(await impl.getChatAttachmentData(chatId, id)).toEqual(bytes);
       const attachment = impl.storage.chatAttachmentContent.get(id)!;
       const context = impl.getChatAgentContext(chatId);
@@ -539,8 +539,8 @@ describe("attachment worktree ingress", () => {
     assertChatAttachmentSize(bytes.byteLength);
     const upload = await stage(bytes, "large.txt");
     const chatId = existing
-      ? await impl.newChat(user, {profile: USER}, "Initial", {attachments: [await stage(new TextEncoder().encode("small"), "small.txt")]})
-      : await impl.newChat(user, {profile: USER}, "Read this", {attachments: [upload]});
+      ? await impl.newChat(user, {profile: USER}, "Initial", "auto", {attachments: [await stage(new TextEncoder().encode("small"), "small.txt")]})
+      : await impl.newChat(user, {profile: USER}, "Read this", "auto", {attachments: [upload]});
     if (existing) await impl.sendChatMessage(user, {profile: USER}, chatId, "Read this", {attachments: [upload]});
     const message = [...impl.storage.chats.list()].findLast(message => message.type === "message" &&
       message.attachments?.some(attachment => attachment.name === "large.txt"));
@@ -583,8 +583,8 @@ describe("attachment worktree ingress", () => {
       };
       const upload = stage(name);
       const chatId = existing
-        ? await impl.newChat(user, {profile: USER}, "Initial", {attachments: [stage("seed.txt")]})
-        : await impl.newChat(user, {profile: USER}, "Read this", {attachments: [upload]});
+        ? await impl.newChat(user, {profile: USER}, "Initial", "auto", {attachments: [stage("seed.txt")]})
+        : await impl.newChat(user, {profile: USER}, "Read this", "auto", {attachments: [upload]});
       if (existing) await impl.sendChatMessage(user, {profile: USER}, chatId, "Read this", {attachments: [upload]});
       const attachment = impl.storage.chatAttachmentContent.get(upload.id)!;
       expect(attachment.data).toBeUndefined();
@@ -603,7 +603,7 @@ describe("attachment worktree ingress", () => {
       }});
       return {id};
     };
-    const chatId = await impl.newChat(user, {profile: USER}, "Initial", {attachments: [stage("input", "input.csv")]});
+    const chatId = await impl.newChat(user, {profile: USER}, "Initial", "auto", {attachments: [stage("input", "input.csv")]});
     const worktreeId = impl.getChatAgentContext(chatId).scratch!.worktreeId;
     const generatedPath = mode === "directory" ? "report.csv/part.txt" : "report.csv";
     await step(impl, chatId, {[worktreeId]: [[generatedPath, {set: "agent-created"}]]});
@@ -619,7 +619,7 @@ describe("attachment worktree ingress", () => {
   it("reuses deleted generated names but keeps historical upload names reserved", () => inKernel(crypto.randomUUID(), async impl => {
     const user = env.TEST_USER.getByName(crypto.randomUUID());
     const original = await impl.gitCache.writeBlob(new TextEncoder().encode("original"));
-    const chatId = await impl.newChat(user, {profile: USER}, "Seed", {attachments:
+    const chatId = await impl.newChat(user, {profile: USER}, "Seed", "auto", {attachments:
       [{oid: original.oid, mimeType: "text/plain", name: "upload.txt"}]});
     const id = impl.getChatAgentContext(chatId).scratch!.worktreeId;
     await step(impl, chatId, {[id]: [["generated.txt", {set: "temporary"}]]});
@@ -661,8 +661,8 @@ describe("attachment worktree ingress", () => {
       };
       const upload = await stage(bytes, mimeType, name);
       const chatId = existing
-        ? await impl.newChat(user, {profile: USER}, "Initial", {attachments: [await stage(new TextEncoder().encode("seed"), "text/plain", "seed.txt")]})
-        : await impl.newChat(user, {profile: USER}, "Read file", {attachments: [upload]});
+        ? await impl.newChat(user, {profile: USER}, "Initial", "auto", {attachments: [await stage(new TextEncoder().encode("seed"), "text/plain", "seed.txt")]})
+        : await impl.newChat(user, {profile: USER}, "Read file", "auto", {attachments: [upload]});
       if (existing) await impl.sendChatMessage(user, {profile: USER}, chatId, "Another file", {attachments: [upload]});
       const worktreeId = impl.getChatAgentContext(chatId).scratch!.worktreeId;
       const overlay = (await impl.getCurrentChatContent(chatId, impl.storage.chatMeta.get(chatId)!)).get(worktreeId)?.get(name);
@@ -708,7 +708,7 @@ describe("attachment worktree ingress", () => {
         }});
         upload = {id};
       }
-      chatId = await impl.newChat(env.TEST_USER.getByName(crypto.randomUUID()), {profile: USER}, "Initial", {attachments: [upload]});
+      chatId = await impl.newChat(env.TEST_USER.getByName(crypto.randomUUID()), {profile: USER}, "Initial", "auto", {attachments: [upload]});
       const message = [...impl.storage.chats.list()].find(message => message.type === "message" && message.chatId === chatId);
       if (!message || message.type !== "message") throw new Error("Missing attachment message");
       id = message.attachments![0].id;
@@ -733,7 +733,7 @@ describe("attachment worktree ingress", () => {
       impl.storage.chatAttachmentContent.put({fileId: id, data: file.content, state: {
         type: "staged", uploadedAt: Date.now(), mimeType: file.mimeType, name: file.name,
       }});
-      const chatId = await impl.newChat(env.TEST_USER.getByName(crypto.randomUUID()), {profile: USER}, "Inspect the file", {attachments: [{id}]});
+      const chatId = await impl.newChat(env.TEST_USER.getByName(crypto.randomUUID()), {profile: USER}, "Inspect the file", "auto", {attachments: [{id}]});
       const faux = createFauxCore({models: [{id: "faux-model"}]});
       faux.setResponses([fauxAssistantMessage(fauxText("Acknowledged"))]);
       const requests: Message[][] = [];
@@ -761,7 +761,7 @@ describe("attachment worktree ingress", () => {
     const bytes = Uint8Array.fromBase64(file.base64);
     const blob = await impl.gitCache.writeBlob(bytes);
     const user = env.TEST_USER.getByName(crypto.randomUUID());
-    const chatId = await impl.newChat(user, {profile: USER}, "Inspect the image", {attachments:
+    const chatId = await impl.newChat(user, {profile: USER}, "Inspect the image", "auto", {attachments:
       [{oid: blob.oid, mimeType: "image/png", name: file.name}]});
     const faux = createFauxCore({models: [{id: "faux-model"}]});
     faux.setResponses([fauxAssistantMessage(fauxText("First turn")), fauxAssistantMessage(fauxText("Second turn"))]);
@@ -801,7 +801,7 @@ describe("attachment worktree ingress", () => {
       ({oid: (await impl.gitCache.writeBlob(new TextEncoder().encode(text))).oid, mimeType: "text/plain", name});
     const fits = "fits\n".padEnd(MAX_TOOL_RESULT_CHARS, "f");
     const large = "needle\n".padEnd(MAX_TOOL_RESULT_CHARS + 1, "l");
-    const chatId = await impl.newChat(user, {profile: USER}, "Read these", {attachments:
+    const chatId = await impl.newChat(user, {profile: USER}, "Read these", "auto", {attachments:
       [await upload("fits.txt", fits), await upload("first.txt", large)]});
     const requests = await scriptedTurn(impl, chatId, []);
     await impl.sendChatMessage(user, {profile: USER}, chatId, "And this", {attachments:
@@ -834,7 +834,7 @@ describe("attachment worktree ingress", () => {
       const user = env.TEST_USER.getByName(crypto.randomUUID());
       const blob = await impl.gitCache.writeBlob(large);
       const batch = Array.from({length: 5}, (_, i) => ({oid: blob.oid, mimeType: "image/png", name: `${i}.png`}));
-      const chatId = await impl.newChat(user, {profile: USER}, "First five", {attachments: batch});
+      const chatId = await impl.newChat(user, {profile: USER}, "First five", "auto", {attachments: batch});
       for (let i = 1; i < 4; ++i) await impl.sendChatMessage(user, {profile: USER}, chatId, "Five more", {attachments: batch});
       const before = await scriptedTurn(impl, chatId, [], "anthropic-messages");
       expect(imageParts(before[0])).toHaveLength(20);
@@ -872,7 +872,7 @@ describe("attachment worktree ingress", () => {
     const share = Math.floor(MAX_INLINE_MESSAGE_BYTES / 2.5);
     const user = env.TEST_USER.getByName(crypto.randomUUID());
     // The third of these passes the message's byte limit; the last passes the per-file one.
-    const chatId = await impl.newChat(user, {profile: USER}, "Photos", {attachments: [
+    const chatId = await impl.newChat(user, {profile: USER}, "Photos", "auto", {attachments: [
       await upload("a.png", share, 1), await upload("b.png", share, 2),
       await upload("c.png", share, 3), await upload("huge.png", MAX_INLINE_ATTACHMENT_BYTES + 1, 4)]});
     const attachmentName = (id: string) => [...impl.storage.chats.list()].flatMap(message =>
@@ -911,7 +911,7 @@ describe("attachment worktree ingress", () => {
     const blob = impl.gitCache.writeBlob(pngOfSize(size, 100));
     const batch = (from: number) =>
       Array.from({length: 5}, (_, i) => ({oid: blob.oid, mimeType: "image/png", name: `${from + i}.png`}));
-    const chatId = await impl.newChat(user, {profile: USER}, "First five", {attachments: batch(0)});
+    const chatId = await impl.newChat(user, {profile: USER}, "First five", "auto", {attachments: batch(0)});
     for (let i = 1; i < 4; ++i) await impl.sendChatMessage(user, {profile: USER}, chatId, "Five more", {attachments: batch(5 * i)});
     const names = new Map([...impl.storage.chats.list()].flatMap(message =>
       message.type === "message" ? message.attachments ?? [] : []).map(attachment => [attachment.id, attachment.name]));
@@ -929,14 +929,14 @@ describe("attachment worktree ingress", () => {
     expect(imageParts(compacted)).toHaveLength(10);
   }));
 
-  // Compaction summarizes the prompt as earlier requests sent it. Only if it fails does the turn
-  // name the older attachments by path, and then without the thinking the rewrite invalidates.
-  it("names older attachments by path, without the thinking after them, when compaction fails", () => inKernel(crypto.randomUUID(), async impl => {
+  // Compaction summarizes the prompt as earlier requests sent it. If it fails, the turn fails:
+  // showing the older attachments any other way would invalidate the thinking after them.
+  it("fails the turn, rewriting nothing, when compaction for the inline limits fails", () => inKernel(crypto.randomUUID(), async impl => {
     const user = env.TEST_USER.getByName(crypto.randomUUID());
     const blob = impl.gitCache.writeBlob(pngOfSize(24, 100));
     const batch = (from: number, length = 5) =>
       Array.from({length}, (_, i) => ({oid: blob.oid, mimeType: "image/png", name: `${from + i}.png`}));
-    const chatId = await impl.newChat(user, {profile: USER}, "First five", {attachments: batch(0)});
+    const chatId = await impl.newChat(user, {profile: USER}, "First five", "auto", {attachments: batch(0)});
     const faux = createFauxCore({models: [{id: "faux-model"}]});
     const requests: Message[][] = [];
     const turn = (...responses: ReturnType<typeof fauxAssistantMessage>[]) => {
@@ -956,28 +956,153 @@ describe("attachment worktree ingress", () => {
     // The thinking is replayed while nothing rewrites the messages before it.
     expect(thinking(requests[1])).toHaveLength(1);
     await impl.sendChatMessage(user, {profile: USER}, chatId, "One more", {attachments: batch(20, 1)});
-    // An empty summary fails the compaction, so the turn runs without it.
-    await turn(fauxAssistantMessage(fauxText("")),
-      fauxAssistantMessage([fauxThinking("Thought over the placeholders."), fauxText("Done.")]));
-    const request = requests.at(-1)!;
-    expect(imageParts(request)).toHaveLength(16);
-    expect(JSON.stringify(request)).toContain("workspace file env.ATTACHMENTS/0.png; 24 bytes, not shown to you");
-    expect(thinking(request)).toEqual([]);
-    expect(JSON.stringify(request)).toContain("Seen.");
+    // An empty summary fails the compaction, and with it the turn, before any request to answer.
+    const sent = requests.length;
+    await expect(turn(fauxAssistantMessage(fauxText("")))).rejects.toThrow(
+        "This chat's images and PDFs are past what one request can carry, and compacting it " +
+        "failed: Compaction produced an empty summary. Retry to try again.");
+    expect(requests.length - sent).toBe(1);
+    expect(impl.loadChatHistory(chatId).checkpoint).toBeUndefined();
 
-    // That reply's thinking, signed over the placeholders, is not stored, so a later compaction of
-    // the original prompt keeps nothing it would invalidate.
-    await impl.sendChatMessage(user, {profile: USER}, chatId, "Again");
+    // Retry compacts the prompt as first sent, keeping the thinking after the cut.
     await turn(fauxAssistantMessage(fauxText("Summary of the first five.")), fauxAssistantMessage(fauxText("Again.")));
     const compacted = requests.at(-1)!;
     expect(JSON.stringify(compacted)).toContain("Summary of the first five.");
-    expect(JSON.stringify(compacted)).toContain("Done.");
     expect(JSON.stringify(compacted)).not.toContain("not shown to you");
     expect(imageParts(compacted)).toHaveLength(16);
-    // Only thinking signed over the prompt as first sent remains: the first reply's, kept after
-    // the cut.
     expect(thinking(compacted).map(block => block.type === "thinking" && block.thinking))
       .toEqual(["Considering the first five."]);
+  }));
+
+  // Images readFile shows count toward the same limits as attachments, as each step adds them: an
+  // agent that looks at image after image compacts before a request would carry too many.
+  it("compacts mid-turn once the images readFile showed pass the limit", () => inKernel(crypto.randomUUID(), async impl => {
+    const user = env.TEST_USER.getByName(crypto.randomUUID());
+    const blob = impl.gitCache.writeBlob(pngOfSize(24, 100));
+    const chatId = await impl.newChat(user, {profile: USER}, "Look at this", "auto", {attachments:
+      [{oid: blob.oid, mimeType: "image/png", name: "dot.png"}]});
+    const faux = createFauxCore({models: [{id: "faux-model"}]});
+    const requests: Message[][] = [];
+    const turn = (...responses: ReturnType<typeof fauxAssistantMessage>[]) => {
+      faux.setResponses(responses);
+      return runAgent(impl, {model: faux.getModel(), stream: (model, context, options) => {
+        requests.push(structuredClone(context.messages));
+        return faux.stream(model, context, options);
+      }}, chatId, AUTHOR, new AbortController().signal, USER,
+      {provider: "cloudflare", model: "faux-model", apiToken: ""});
+    };
+    const looks = (count: number) => Array.from({length: count}, () => fauxAssistantMessage(
+        [fauxToolCall("readFile", {workpiece: "ATTACHMENTS", filename: "dot.png"})],
+        {stopReason: "toolUse"}));
+
+    await turn(...looks(10), fauxAssistantMessage(fauxText("Seen ten times.")));
+    expect(imageParts(requests.at(-1)!)).toHaveLength(11);
+    const recorded = [...impl.storage.chats.list()].flatMap(message =>
+      message.type === "message" ? message.toolCalls ?? [] : []);
+    expect(recorded).toHaveLength(10);
+    expect(recorded.every(call => call.toolName === "readFile" && call.imageBytes === 24)).toBe(true);
+
+    // The tenth look of this turn would make the next request carry 21: the turn compacts first.
+    await impl.sendChatMessage(user, {profile: USER}, chatId, "Ten more");
+    requests.length = 0;
+    await turn(...looks(10), fauxAssistantMessage(fauxText("Summary of the looks.")),
+      fauxAssistantMessage(fauxText("Seen ten more times.")));
+    expect(Math.max(...requests.map(request => imageParts(request).length))).toBe(20);
+    const compacted = requests.at(-1)!;
+    expect(JSON.stringify(compacted)).toContain("Summary of the looks.");
+    expect(imageParts(compacted).length).toBeLessThanOrEqual(20);
+    expect(JSON.stringify(compacted)).not.toContain("not shown to you");
+  }));
+
+  // Within one turn, too: the cut falls between the turn's own steps, prompt included, rather
+  // than leaving the turn's images to be shown some other way.
+  it("compacts into the running turn, keeping its thinking, once its image reads pass the limit", () => inKernel(crypto.randomUUID(), async impl => {
+    const user = env.TEST_USER.getByName(crypto.randomUUID());
+    const faux = createFauxCore({models: [{id: "faux-model"}]});
+    const requests: Message[][] = [];
+    const ref = impl.gitCache.writeBlob(pngOfSize(24, 100));
+    const chatId = await impl.newChat(user, {profile: USER}, "Match this mockup", "auto", {attachments:
+      [{oid: ref.oid, mimeType: "image/png", name: "ref.png"}]});
+    const looks = Array.from({length: 20}, (_, i) => fauxAssistantMessage(
+        [fauxThinking(`Look ${i}`), fauxToolCall("readFile", {workpiece: "ATTACHMENTS", filename: "ref.png"})],
+        {stopReason: "toolUse"}));
+    faux.setResponses([...looks, fauxAssistantMessage(fauxText("Summary of the looks.")),
+      fauxAssistantMessage(fauxText("Matched."))]);
+    await runAgent(impl, {model: faux.getModel(), stream: (model, context, options) => {
+      requests.push(structuredClone(context.messages));
+      return faux.stream(model, context, options);
+    }}, chatId, AUTHOR, new AbortController().signal, USER,
+    {provider: "cloudflare", model: "faux-model", apiToken: ""});
+    expect(Math.max(...requests.map(request => imageParts(request).length))).toBe(20);
+    const last = requests.at(-1)!;
+    expect(JSON.stringify(last)).toContain("Summary of the looks.");
+    expect(JSON.stringify(last)).not.toContain("not shown to you");
+    // The steps kept after the cut keep their thinking.
+    const thinking = last.flatMap(message =>
+      message.role === "assistant" ? message.content.filter(block => block.type === "thinking") : []);
+    expect(thinking.length).toBeGreaterThan(0);
+    expect(thinking.at(-1)).toMatchObject({thinking: "Look 19"});
+  }));
+
+  // Replay shows a read of content the user later reverted as text, so it carries no image.
+  it("counts no image read of content the user later reverted", () => inKernel(crypto.randomUUID(), async impl => {
+    const user = env.TEST_USER.getByName(crypto.randomUUID());
+    const dot = impl.gitCache.writeBlob(pngOfSize(24, 100));
+    const chatId = await impl.newChat(user, {profile: USER}, "Look at this", "auto", {attachments:
+      [{oid: dot.oid, mimeType: "image/png", name: "dot.png"}]});
+    const worktreeId = impl.getChatAgentContext(chatId).scratch!.worktreeId;
+    await step(impl, chatId, {[worktreeId]: [["notes.txt", {set: "draft"}]]});
+    const changes = [...impl.storage.chats.list()].find(message => message.type === "changes")!;
+    const look = fauxToolCall("readFile", {workpiece: "ATTACHMENTS", filename: "dot.png"});
+    await scriptedTurn(impl, chatId, Array.from({length: 19}, () => look));
+    await impl.revertChanges(chatId, changes.sequence, USER);
+
+    // Counting the 19 reads would take this request to 21 images and compact it first.
+    await impl.sendChatMessage(user, {profile: USER}, chatId, "And this",
+      {attachments: [{oid: dot.oid, mimeType: "image/png", name: "dot.png"}]});
+    const requests = await scriptedTurn(impl, chatId, []);
+    expect(requests).toHaveLength(1);
+    expect(imageParts(requests[0])).toHaveLength(2);
+  }));
+
+  // After a switch to a model that can't take images, replay names an image read without
+  // reading the image.
+  it("replays an image read as a note for a model that can't view images", () => inKernel(crypto.randomUUID(), async impl => {
+    const user = env.TEST_USER.getByName(crypto.randomUUID());
+    const dot = impl.gitCache.writeBlob(pngOfSize(24, 100));
+    const chatId = await impl.newChat(user, {profile: USER}, "Look at this", "auto", {attachments:
+      [{oid: dot.oid, mimeType: "image/png", name: "dot.png"}]});
+    await scriptedTurn(impl, chatId, [fauxToolCall("readFile", {workpiece: "ATTACHMENTS", filename: "dot.png"})]);
+    await impl.sendChatMessage(user, {profile: USER}, chatId, "Now in words");
+    const faux = createFauxCore({models: [{id: "faux-model"}]});
+    const requests: Message[][] = [];
+    faux.setResponses([fauxAssistantMessage(fauxText("Done"))]);
+    await runAgent(impl, {model: {...faux.getModel(), input: ["text"]}, stream: (model, context, options) => {
+      requests.push(structuredClone(context.messages));
+      return faux.stream(model, context, options);
+    }}, chatId, AUTHOR, new AbortController().signal, USER,
+    {provider: "cloudflare", model: "faux-model", apiToken: ""});
+    expect(fileToolResults(requests[0])).toEqual([{toolName: "readFile", isError: false, content:
+      [{type: "text", text: "dot.png: image not shown to you: this model can't view images."}]}]);
+  }));
+
+  // One step's image reads fit one message's budget, as a message's attachments do, so the
+  // compaction that keeps the newest messages can always keep the step whole.
+  it("refuses image reads past one message's budget within a step", () => inKernel(crypto.randomUUID(), async impl => {
+    const user = env.TEST_USER.getByName(crypto.randomUUID());
+    const dot = impl.gitCache.writeBlob(pngOfSize(24, 100));
+    const chatId = await impl.newChat(user, {profile: USER}, "Look at these", "auto", {attachments:
+      [{oid: dot.oid, mimeType: "image/png", name: "dot.png"}]});
+    const worktreeId = impl.getChatAgentContext(chatId).scratch!.worktreeId;
+    await step(impl, chatId, {[worktreeId]: [
+      ["six.png", {setBytes: await impl.gitCache.writeBlob(pngOfSize(6 * 1024 * 1024, 100))}]]});
+    const look = (filename: string) => fauxToolCall("readFile", {workpiece: "ATTACHMENTS", filename});
+    const requests = await scriptedTurn(impl, chatId, [look("six.png"), look("six.png"), look("dot.png")]);
+    const results = fileToolResults(requests.at(-1)!);
+    expect(results.map(result => result.isError)).toEqual([false, true, false]);
+    expect(JSON.stringify(results[1].content)).toContain("Too many images in one step");
+    // The next step may read it.
+    expect(imageParts(requests.at(-1)!)).toHaveLength(3);
   }));
 
   // The model has answered nothing after the messages it was refused with, so naming their
@@ -989,7 +1114,7 @@ describe("attachment worktree ingress", () => {
   ] as const)("names the attachments of a refused first request by path from then on (%s)", (api, errorMessage) => inKernel(crypto.randomUUID(), async impl => {
     const user = env.TEST_USER.getByName(crypto.randomUUID());
     const pdf = impl.gitCache.writeBlob(new TextEncoder().encode("%PDF-1.7 601 pages"));
-    const chatId = await impl.newChat(user, {profile: USER}, "Read this", {attachments:
+    const chatId = await impl.newChat(user, {profile: USER}, "Read this", "auto", {attachments:
       [{oid: pdf.oid, mimeType: "application/pdf", name: "long.pdf"}]});
     const faux = createFauxCore({models: [{id: "faux-model"}]});
     const requests: Message[][] = [];
@@ -1015,7 +1140,7 @@ describe("attachment worktree ingress", () => {
       .mockImplementation(() => { throw new Error("Unexpected workspace-wide payload scan"); });
     try {
       const user = env.TEST_USER.getByName(crypto.randomUUID());
-      const first = await impl.newChat(user, {profile: USER}, "No attachments");
+      const first = await impl.newChat(user, {profile: USER}, "No attachments", "auto");
       await impl.sendChatMessage(user, {profile: USER}, first, "Still no attachments");
       const blob = await impl.gitCache.writeBlob(new TextEncoder().encode("input"));
       const upload = {oid: blob.oid, mimeType: "text/plain", name: "notes.txt"};
@@ -1028,7 +1153,7 @@ describe("attachment worktree ingress", () => {
       const content = await impl.getCurrentChatContent(first, impl.storage.chatMeta.get(first)!);
       expect(content.get(scratch.worktreeId)?.get("plan.md")).toBe("working plan");
       expect(content.get(scratch.worktreeId)?.get("notes-2.txt")).toBe("input");
-      const other = await impl.newChat(user, {profile: USER}, "Other chat", {attachments: [upload]});
+      const other = await impl.newChat(user, {profile: USER}, "Other chat", "auto", {attachments: [upload]});
       const otherScratch = impl.getChatAgentContext(other).scratch!;
       expect(otherScratch.worktreeId).not.toBe(scratch.worktreeId);
       const messages = [...impl.storage.chats.list()].filter(m => m.chatId === other && m.type === "message");
@@ -1043,13 +1168,13 @@ describe("attachment worktree ingress", () => {
     const user = env.TEST_USER.getByName(crypto.randomUUID());
     const blob = await impl.gitCache.writeBlob(Uint8Array.of(1));
     const upload = {oid: blob.oid, mimeType: "image/png", name: "bad.png"};
-    await expect(impl.newChat(user, {profile: USER}, "Bad MIME", {attachments: [upload]}))
+    await expect(impl.newChat(user, {profile: USER}, "Bad MIME", "auto", {attachments: [upload]}))
       .rejects.toThrow("does not match its MIME");
     const local = await impl.gitCache.writeBlob(Uint8Array.of(2));
-    const chatId = await impl.newChat(user, {profile: USER}, "Local blob", {attachments:
+    const chatId = await impl.newChat(user, {profile: USER}, "Local blob", "auto", {attachments:
       [{oid: local.oid, mimeType: "application/octet-stream"}]});
     expect(impl.getChatAgentContext(chatId).scratch).toBeDefined();
-    await expect(impl.newChat(user, {profile: USER}, "Missing blob", {attachments:
+    await expect(impl.newChat(user, {profile: USER}, "Missing blob", "auto", {attachments:
       [{oid: "a".repeat(40), mimeType: "application/octet-stream"}]}))
       .rejects.toThrow("Unknown Git blob");
     // Streamed, as the composer uploads: the blob is never held whole.
@@ -1071,7 +1196,7 @@ describe("attachment worktree ingress", () => {
       if (chunks.has(oid)) chunkReads++;
       return get(oid);
     };
-    await expect(impl.newChat(user, {profile: USER}, "Too large", {attachments:
+    await expect(impl.newChat(user, {profile: USER}, "Too large", "auto", {attachments:
       [{oid: tooBig.oid, mimeType: "application/octet-stream"}]}))
       .rejects.toThrow("100 MB or smaller");
     expect(chunkReads).toBe(0);
@@ -1139,7 +1264,7 @@ describe("data files for views", () => {
   const answer = (text: string, ...calls: ReturnType<typeof fauxToolCall>[]) =>
     fauxAssistantMessage([fauxText(text), ...calls], calls.length ? {stopReason: "toolUse"} : undefined);
   const newChat = (impl: Impl) =>
-    impl.newChat(env.TEST_USER.getByName(crypto.randomUUID()), {profile: USER}, "Draw my data");
+    impl.newChat(env.TEST_USER.getByName(crypto.randomUUID()), {profile: USER}, "Draw my data", "auto");
   const createOutputs = fauxToolCall("createWorktree", {title: "Outputs", bindingName: "OUTPUTS"});
   const source = (path: string) => `worktree://OUTPUTS/${path}`;
   const text = (impl: Impl, oid: string | null | undefined) =>

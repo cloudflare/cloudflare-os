@@ -11,6 +11,7 @@ import { Field } from "./Field.tsx";
 import { ConfiguratorFrame, reportSize } from "./frame.ts";
 import { HierarchyPicker } from "./HierarchyPicker.tsx";
 import { CONFIGURATOR_MODULE_GLOBAL } from "./moduleGlobal.ts";
+import { MultiAutocomplete } from "./MultiAutocomplete.tsx";
 import { Notice } from "./Notice.tsx";
 import { prefill } from "./prefill.ts";
 import { RadioCards } from "./RadioCards.tsx";
@@ -35,6 +36,7 @@ const MODULE_GLOBALS = {
   RadioCards,
   CheckboxList,
   Autocomplete,
+  MultiAutocomplete,
   HierarchyPicker,
   Button,
   Notice,

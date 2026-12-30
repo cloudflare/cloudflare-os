@@ -1,5 +1,5 @@
 import { env } from "cloudflare:test";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CalendarEventDraft } from "../../src/calendar-types";
 import { TEST_CALENDAR_ID } from "../calendar-hooks";
 
@@ -30,6 +30,8 @@ class CalendarModel {
   failCreates = false;
   /** Serves events without an etag, which Google's API does not promise to send. */
   omitEtags = false;
+  /** The connected account's role on the calendar. */
+  role = "owner";
 
   /** Changes an event the way a collaborator editing it in Google would, giving it a new etag. */
   edit(id: string, change: Partial<GoogleEvent>): void {
@@ -52,6 +54,9 @@ class CalendarModel {
     vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
       let request = new Request(input, init);
       let url = new URL(request.url);
+      if (url.pathname === `/calendar/v3/users/me/calendarList/${encodeURIComponent(TEST_CALENDAR_ID)}`) {
+        return Response.json({ id: TEST_CALENDAR_ID, summary: "Team", accessRole: this.role });
+      }
       let prefix = `/calendar/v3/calendars/${encodeURIComponent(TEST_CALENDAR_ID)}/events/`;
       if (request.method === "POST" && `${url.pathname}/` === prefix) {
         if (this.failCreates) return new Response("Bad Request", { status: 400 });
@@ -93,6 +98,9 @@ const INVITATION = { tag: "calendar-invitations", label: "Send event invitations
 function hooks() {
   return env.CALENDAR_TEST_HOOKS.getByName("hooks");
 }
+
+// Every proposal reads the account's role, so even a test that never applies needs Google.
+beforeEach(() => new CalendarModel().install());
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -305,5 +313,84 @@ describe("Google Calendar auto-approval", () => {
     calendar.edit("meeting", { attendees: [] });
     expect(await hooks().applyAction("apply-meeting", call.actionId!)).toBeNull();
     expect(calendar.patches).toEqual([{ eventId: "meeting", body: { visibility: "public" } }]);
+  });
+});
+
+describe("Google Calendar on a calendar the account can only read", () => {
+  it("refuses creating or changing an event before anything is queued", async () => {
+    let calendar = new CalendarModel();
+    calendar.role = "reader";
+    calendar.add("own");
+    calendar.install();
+
+    for (let call of [
+      await hooks().createEvent("read-only", draft),
+      await hooks().updateEvent("read-only", "own", { title: "Moved" }),
+      // Known before Google is asked for an event it might not have.
+      await hooks().updateEvent("read-only", "missing", { title: "Moved" }),
+    ]) {
+      expect(call).toEqual({ error: expect.stringMatching(/can only read this calendar/) });
+    }
+  });
+
+  it("renders native calendar cards on demand via renderActionCard without storing HTML on ActionDescription", async () => {
+    let calendar = new CalendarModel();
+    calendar.add("secret-meeting", {
+      summary: "Confidential M&A Review",
+      attendees: [{ email: "ceo@example.com" }],
+    });
+    calendar.install();
+
+    let created = await hooks().createEvent("card-create", {
+      ...draft,
+      title: "Design <sync>",
+      location: "Google Meet",
+      visibility: "public",
+      reminders: [],
+      start: { kind: "dateTime", dateTime: new Date("2026-11-01T05:30:15Z"), timeZone: "America/New_York" },
+      end: { kind: "dateTime", dateTime: new Date("2026-11-01T06:30:45Z"), timeZone: "America/New_York" },
+      attendees: [
+        { email: "ada@example.com", displayName: "Ada" },
+        { email: "lin@example.com", optional: true },
+      ],
+    });
+    expect("cardHtml" in (created.action ?? {})).toBe(false);
+    let createdCard = await hooks().renderActionCard("card-create", created.actionId!, created.action!);
+    expect(createdCard).toContain("Design &lt;sync&gt;");
+    expect(createdCard).toContain("Google Meet");
+    expect(createdCard).toContain("Visibility: public");
+    expect(createdCard).toContain("2026");
+    expect(createdCard).toContain(":15");
+    expect(createdCard).toContain(":45");
+    expect(createdCard).toContain("GMT-4");
+    expect(createdCard).toContain("GMT-5");
+    expect(createdCard).toContain("No reminders");
+    expect(createdCard).toContain("Ada (ada@example.com)");
+    expect(createdCard).toContain("lin@example.com (optional)");
+
+    // Patch card must never copy observed unpatched fields from `current`, and a non-empty
+    // attendee patch explicitly labels that Google PATCH replaces the full guest list.
+    let updated = await hooks().updateEvent("card-update", "secret-meeting", {
+      location: "Room 4B",
+      attendees: [{ email: "grace@example.com", optional: true }],
+    });
+    let updatedCard = await hooks().renderActionCard("card-update", updated.actionId!, updated.action!);
+    expect(updatedCard).toContain("Location: Room 4B");
+    expect(updatedCard).toContain("Replace guest list with");
+    expect(updatedCard).toContain("grace@example.com (optional)");
+    expect(updatedCard).not.toContain("Confidential");
+    expect(updatedCard).not.toContain("ceo@example.com");
+
+    // Explicit clears are described, and rejecting clears the pending card.
+    let cleared = await hooks().updateEvent("card-clear", "secret-meeting", {
+      description: "",
+      colorId: null,
+    });
+    let clearedCard = await hooks().renderActionCard("card-clear", cleared.actionId!, cleared.action!);
+    expect(clearedCard).toContain("Description cleared");
+    expect(clearedCard).toContain("Color reset to calendar default");
+
+    await hooks().rejectAction("card-clear", cleared.actionId!);
+    expect(await hooks().renderActionCard("card-clear", cleared.actionId!, cleared.action!)).toBeNull();
   });
 });

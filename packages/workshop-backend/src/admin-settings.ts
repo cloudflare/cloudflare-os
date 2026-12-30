@@ -1,12 +1,13 @@
-import { ADMIN_ACCESS_ERROR_CODES, AdminApi, AdminAuditPage, AdminAuditQuery, AdminAuditStats, AdminAuditStatsQuery, AdminFormat, AdminFormatPatch, AdminInspectOptions, AdminModel, AdminResourceVendor, AdminSettingChange, AdminSettingMethod, AdminSettingsView, AdminUserPage, AdminUserQuery, AdminUserView, AdminVia, AdminWorkspaceAccess, AdminWorkspacePage, AdminWorkspaceQuery, AdminWorkspaceView, AdminWriteAction, AdminWriteArgs, AiModelConfig, AiModelProvider, AmbientGatekeeperMode, BannerColor, BlueprintPublicInfo, DeploymentUpdateStatus, GatewayModel, GatewayModelLevelTest, GatewayModelMode, GatewayModelSettings, GatewayModelTest, MAX_ADMIN_AUDIT_RETENTION_DAYS, MAX_ANNOUNCEMENT_LENGTH, MAX_INSTANCE_INSTRUCTIONS_LENGTH, MAX_SITE_NAME_LENGTH, MAX_UPDATE_CHECK_INTERVAL_MINUTES, MAX_UPDATE_HOURS, ReasoningLevel, SUGGESTED_MODELS, createAdminAccessError, getAdminAccessErrorCode, isAdminWorkspaceAccess, isAmbientGatekeeperMode, isBannerColor, isHexColor } from '@gadgets/workshop-shared/api';
+import { ADMIN_ACCESS_ERROR_CODES, ADMIN_CONNECTION_ID, UNRESOLVED_GATEKEEPER_TARGET, AdminApi, AdminAuditPage, AdminAuditQuery, AdminAuditStats, AdminAuditStatsQuery, AdminFormat, AdminFormatPatch, AdminInspectOptions, AdminModel, AdminResourceVendor, AdminSettingChange, AdminSettingMethod, AdminSettingsView, AdminUserPage, AdminUserQuery, AdminUserView, AdminVia, AdminWorkspaceAccess, AdminWorkspaceInspectOptions, AdminWorkspacePage, AdminWorkspaceQuery, AdminWorkspaceView, AdminWriteAction, AdminWriteArgs, AiModelConfig, AiModelProvider, AmbientGatekeeperMode, BannerColor, BlueprintPublicInfo, DeploymentUpdateStatus, GatewayModel, GatewayModelLevelTest, GatewayModelMode, GatewayModelSettings, GatewayModelTest, MAX_ADMIN_AUDIT_RETENTION_DAYS, MAX_ANNOUNCEMENT_LENGTH, MAX_INSTANCE_INSTRUCTIONS_LENGTH, MAX_SITE_NAME_LENGTH, MAX_UPDATE_CHECK_INTERVAL_MINUTES, MAX_UPDATE_HOURS, ReasoningLevel, SUGGESTED_MODELS, createAdminAccessError, getAdminAccessErrorCode, getAdminGrantErrorCode, isAdminWorkspaceAccess, isAmbientGatekeeperMode, isBannerColor, isHexColor, ADMIN_CONTENT_REQUEST_LIFETIME_SECONDS, ADMIN_GRANT_ERROR_CODES, AdminContentRequest, AdminGrantMethod, MAX_ADMIN_AUDIT_ARG_LENGTH, MAX_PENDING_CONTENT_REQUESTS, createAdminGrantError, ADMIN_LIST_MAX_LIMIT, AdminContentRequestQuery, AdminFeedbackReport, AdminFeedbackReportPage, AdminFeedbackReportQuery, FeedbackReportEntry, FeedbackReportPriority, FeedbackReportStatus, MAX_FEEDBACK_REPORT_RETENTION_DAYS, AiChatAuthorInfo, FeedbackReportClaimOptions, NamedUser, AdminAgentOrigin, FEEDBACK_REPORT_ERROR_CODES, createFeedbackReportError } from '@gadgets/workshop-shared/api';
 import { GatekeeperVendor, getResourceTypeId, findResourceType } from '@gadgets/workshop-shared/gatekeeper';
 import { DurableObject } from 'cloudflare:workers';
 import { RpcTarget, type RpcStub } from 'capnweb';
 import { validateRpc } from 'capnweb-validate';
 import { createWorkshopLogger } from "./observability";
+import { isDoResetError, retryOnDoReset } from "./do-retry.js";
 import { sanitizeBlueprintOutput } from './blueprint-archive.js';
 import { ADMIN_CONFIG_KEY, FEATURED_BLUEPRINTS_KEY, isReservedBlueprintKey, parseBlueprintKvRecord, readBlueprintKvRecord, serializeFeaturedBlueprints } from './storage-schema/blueprints-kv.js';
-import { MAX_AGENT_HINT, MAX_ALLOWED_MODELS, adminConfigSeed, assertPermutation, changesModelSettings, defaultOutputFormatId, diffAdminConfig, effectiveAdminConfig, isAllowedModelName, isUpdateCheckInterval, isUpdateHours, listPromotedFormats, parseRestrictedWebFetchHosts, reorderFormats, sanitizeAddedModel, sanitizeModelSettings, sanitizeOutputOverrides, serializeAdminConfig, isResourceDisabled, unresolvedResourceRestrictions } from './admin-config.js';
+import { MAX_AGENT_HINT, MAX_ALLOWED_MODELS, adminConfigSeed, assertPermutation, changesModelSettings, defaultOutputFormatId, diffAdminConfig, effectiveAdminConfig, isAllowedModelName, isUpdateCheckInterval, isUpdateHours, listPromotedFormats, parseRestrictedWebFetchHosts, reorderFormats, sanitizeAddedModel, sanitizeModelSettings, sanitizeOutputOverrides, serializeAdminConfig, isResourceDisabled, unresolvedResourceRestrictions, adminConnectionEnabled } from './admin-config.js';
 import { makeAdminSettingsStorage, type AdminConfig, type AdminSettingsStorage, type FormatCuration } from './storage-schema/admin-settings-storage.js';
 import { getModelTokenLimits } from './agent-compaction.js';
 import { AUTO_ROUTER_PROVIDER_NAMES, AiGatewayConfig, GatewayModels, assertGatewayProvider, gatewayModelConfig, gatewayRunConfig, getAiGatewayConfig, isCatalogModel } from './ai-gateway.js';
@@ -19,8 +20,9 @@ import { UserDurableObject } from './user.js';
 import type { UserDirectoryDurableObject } from './user-directory.js';
 import type { AdminAuditDurableObject } from './admin-audit.js';
 import type { OverseerDurableObject } from './overseer.js';
-import { type AdminSettingActor, type AdminViewTerms, adminAccessPolicy, adminAuditStatsDays, adminListLimit, adminSettingChange, adminViewLifetimeMs, adminWorkspaceWritesEnabled, lowerAdminWorkspaceAccess, maxAdminWorkspaceAccess, minAdminAuditRetentionDays, validateAdminAccessReason } from './admin-access.js';
-import { isDeploymentAdmin } from './auth/config.js';
+import type { FeedbackReportsDurableObject } from './feedback-reports.js';
+import { type AdminSettingActor, type AdminWorkspaceViewTerms, adminAccessPolicy, adminAuditStatsDays, adminListLimit, adminSettingChange, adminViewLifetimeMs, adminWorkspaceWritesEnabled, feedbackReportsEnabled, lowerAdminWorkspaceAccess, maxAdminWorkspaceAccess, minAdminAuditRetentionDays, redactAdminAuditArgs, validateAdminAccessReason, type AdminGrantActor, auditOwnerId, cutAdminAuditText, minFeedbackReportRetentionDays, namedUser, type AdminCaller, adminAgentOf } from './admin-access.js';
+import { isDeploymentAdmin, isSuperAdmin } from './auth/config.js';
 import { bundledBlueprintsManifestVersion, installBundledBlueprints } from './bundled-blueprints.js';
 import { BUNDLED_BLUEPRINTS } from './generated/bundled-blueprints.js';
 import { type DeployServiceInstall, NO_ANSWER, type VersionAnswer, deployServiceInstall, deploymentUpdateStatus, fetchLatestRelease, updateCheckDue } from './deployment-updates.js';
@@ -86,6 +88,26 @@ function testFailureMessage(text: string, apiToken: string | undefined): string 
   return text.replace(/\s+/g, " ").trim().slice(0, 300);
 }
 
+// Throws `notAdmin` unless `admin` is a deployment admin in `env`. AdminApiImpl asks it of the
+// session Worker's environment before it calls AdminSettings, which asks it again of its own: a
+// session can outlive the config its Worker started with.
+function requireAdmin(env: Cloudflare.Env, admin: string): void {
+  if (!isDeploymentAdmin(env, admin)) {
+    throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.notAdmin);
+  }
+}
+
+// How long a content access request stays stored, and readable, after it is resolved.
+const RESOLVED_CONTENT_REQUEST_KEPT_MS = 24 * 60 * 60 * 1000;
+
+// How long an approved content access request waits for its workspace's grant: far longer than
+// giving one takes. A request still waiting then is failed, its outcome unknown.
+const CONTENT_REQUEST_SETTLE_MS = 15 * 60 * 1000;
+
+// What such a request fails with.
+const GRANT_ANSWER_LOST =
+    "The workspace's answer never arrived, so whether it gave the grant is unknown.";
+
 /**
  * Deployment-wide admin settings singleton.
  *
@@ -112,6 +134,11 @@ export class AdminSettings extends DurableObject<Cloudflare.Env> {
   // read/record/write so a concurrent call can never act on a bit another has since changed, which
   // would make its change unrecorded.
   private featuredMutationTail = Promise.resolve();
+  // Every transition of a content access request reads the request, may record the step in the
+  // audit log, which awaits, and then stores the new state. Serialize them, so that two never
+  // interleave across that await: a denial racing an approval would otherwise leave one request
+  // both denied and granted.
+  private contentRequestTail = Promise.resolve();
 
   constructor(ctx: DurableObjectState, env: Cloudflare.Env) {
     super(ctx, env);
@@ -553,7 +580,7 @@ export class AdminSettings extends DurableObject<Cloudflare.Env> {
    * Data gatekeeper) only reveal their resources to users with the right permission — so without it
    * they'd be hidden from the admin Gatekeepers tab.
    */
-  async getSettings(adminUserId: string): Promise<AdminSettingsView> {
+  async getSettings(adminUserId: string): Promise<Omit<AdminSettingsView, "superAdmin">> {
     let config = this.#config();
     let policy = adminAccessPolicy(config, this.env);
     return {
@@ -581,6 +608,13 @@ export class AdminSettings extends DurableObject<Cloudflare.Env> {
         chosen: config.adminAuditRetentionDays,
         min: minAdminAuditRetentionDays(this.env),
       },
+      ...(feedbackReportsEnabled(this.env) && {
+        feedbackReportRetentionDays: {
+          effective: policy.feedbackReportRetentionDays,
+          chosen: config.feedbackReportRetentionDays,
+          min: minFeedbackReportRetentionDays(this.env),
+        },
+      }),
     };
   }
 
@@ -615,6 +649,238 @@ export class AdminSettings extends DurableObject<Cloudflare.Env> {
           `${MAX_ADMIN_AUDIT_RETENTION_DAYS}.`);
     }
     await this.#mutateAdminConfig(actor, config => ({ ...config, adminAuditRetentionDays: days }));
+  }
+
+  /**
+   * Set how many days admins choose to keep feedback reports for, recording the change `actor`
+   * makes. Throws unless a whole number from the minimum FEEDBACK_REPORT_RETENTION_MIN_DAYS sets to
+   * MAX_FEEDBACK_REPORT_RETENTION_DAYS. Refused `off` while the deployment takes no feedback
+   * reports.
+   */
+  async setFeedbackReportRetentionDays(days: number, actor: AdminSettingActor): Promise<void> {
+    if (!feedbackReportsEnabled(this.env)) throw createFeedbackReportError(FEEDBACK_REPORT_ERROR_CODES.off);
+    let min = minFeedbackReportRetentionDays(this.env);
+    if (!Number.isInteger(days) || days < min || days > MAX_FEEDBACK_REPORT_RETENTION_DAYS) {
+      throw new Error(`The feedback report retention must be a whole number of days from ${min}, ` +
+          `the fewest this deployment's FEEDBACK_REPORT_RETENTION_MIN_DAYS allows, to ` +
+          `${MAX_FEEDBACK_REPORT_RETENTION_DAYS}.`);
+    }
+    await this.#mutateAdminConfig(actor, config => ({ ...config, feedbackReportRetentionDays: days }));
+  }
+
+  // --- Requests to read a workspace's content without its owner ---
+  //
+  // A request is stored while it is pending and for a day after it is resolved. A request and a
+  // denial are each recorded in the deployment-wide audit log before they are stored, so that a
+  // step whose record cannot be written is not taken. An approval is claimed here, recorded by the
+  // workspace before it stores the grant (see OverseerDurableObject.grantAdminContent()), and the
+  // grant's id is stored here once the workspace has given it. A request that runs out records
+  // nothing: no admin did anything. Nothing here reads or changes the workspace a request names.
+  // There is no alarm: every method sweeps what it reads as it reads it (see
+  // #sweepContentRequest()), the stored requests all or, for a lookup by id, those ids alone.
+
+  // Runs `run` once everything queued before it has finished, whether that succeeded or threw
+  // (see contentRequestTail). Every method below is one such run, and nothing inside one queues
+  // another.
+  #serializeContentRequests<T>(run: () => Promise<T>): Promise<T> {
+    let result = this.contentRequestTail.then(run);
+    this.contentRequestTail = result.then(() => {}, () => {});
+    return result;
+  }
+
+  // The request stored under `id`. Ids are crypto.randomUUID()s, so a string of any other length
+  // names none, and is never used as a storage key.
+  #storedContentRequest(id: string): AdminContentRequest {
+    let request = id.length === 36 ? this.storage.contentAccessRequests.get(id) : undefined;
+    if (!request) throw createAdminGrantError(ADMIN_GRANT_ERROR_CODES.requestNotFound);
+    return request;
+  }
+
+  // Appends `actor`'s step `method` of `request` to the deployment-wide audit log. Throws when it
+  // cannot be appended, which refuses the step.
+  async #recordContentRequest(request: AdminContentRequest, method: AdminGrantMethod,
+                              actor: AdminGrantActor): Promise<void> {
+    let { id, workspaceId, workspaceOwner, workspaceTitle, reason, requestedBy } = request;
+    await this.audits.getByName("").append({
+      kind: "grant", at: new Date(), ...actor, workspaceId, workspaceOwner, workspaceTitle, reason,
+      method, requestId: id, requestedBy,
+    }, adminAccessPolicy(await this.committedAdminConfig(), this.env).retentionDays);
+  }
+
+  // Goes through the stored requests and, with nothing awaited, sweeps each (see
+  // #sweepContentRequest()). Returns those still stored, as they now stand: one read of them all.
+  #sweepContentRequests(): AdminContentRequest[] {
+    let now = Date.now();
+    return [...this.storage.contentAccessRequests.list()].flatMap(request => {
+      let swept = this.#sweepContentRequest(request, now);
+      return swept ? [swept] : [];
+    });
+  }
+
+  // Brings one stored request up to date, with nothing awaited, and returns it as it now stands,
+  // or undefined once it is forgotten: ends a pending one that has run out ("expired": at its
+  // `expiresAt`, or sooner, with an `error`, once its requester is no longer a deployment admin),
+  // fails an approved one whose workspace never gave its grant within CONTENT_REQUEST_SETTLE_MS
+  // (the session that carried the approval was lost; the request is never approved again), and
+  // forgets any other a day after it was resolved.
+  #sweepContentRequest(request: AdminContentRequest, now: number): AdminContentRequest | undefined {
+    let resolvedAt = request.resolvedAt?.getTime() ?? 0;
+    let swept: AdminContentRequest | undefined = request;
+    if (request.state === "pending") {
+      let overdue = request.expiresAt.getTime() <= now;
+      if (overdue || !isDeploymentAdmin(this.env, request.requestedBy)) {
+        swept = {
+          ...request, state: "expired",
+          resolvedAt: new Date(Math.min(now, request.expiresAt.getTime())),
+          ...(!overdue && { error: "Its requester is no longer a deployment admin." }),
+        };
+      }
+    } else if (request.state === "approved" && request.grantId === undefined) {
+      if (resolvedAt + CONTENT_REQUEST_SETTLE_MS <= now) {
+        swept = { ...request, state: "failed", error: GRANT_ANSWER_LOST };
+      }
+    } else if (resolvedAt + RESOLVED_CONTENT_REQUEST_KEPT_MS <= now) {
+      swept = undefined;
+    }
+    if (swept === undefined) this.storage.contentAccessRequests.delete(request.id);
+    else if (swept !== request) this.storage.contentAccessRequests.put(swept);
+    return swept;
+  }
+
+  /** Records the request, then stores it (state "pending"). Refused, recording nothing,
+   * `requestPending` while the workspace has a request pending or approved without the workspace's
+   * answer, so that no second approval runs beside one, and `tooManyRequests` while
+   * MAX_PENDING_CONTENT_REQUESTS are pending. */
+  requestContentAccess(request: AdminContentRequest, actor: AdminGrantActor): Promise<void> {
+    return this.#serializeContentRequests(async () => {
+      requireAdmin(this.env, actor.admin);
+      let requests = this.#sweepContentRequests();
+      let pending = requests.filter(stored => stored.state === "pending");
+      if (requests.some(stored => stored.workspaceId === request.workspaceId
+          && (stored.state === "pending"
+              || (stored.state === "approved" && stored.grantId === undefined)))) {
+        throw createAdminGrantError(ADMIN_GRANT_ERROR_CODES.requestPending);
+      }
+      if (pending.length >= MAX_PENDING_CONTENT_REQUESTS) {
+        throw createAdminGrantError(ADMIN_GRANT_ERROR_CODES.tooManyRequests);
+      }
+      await this.#recordContentRequest(request, "requestContentAccess", actor);
+      this.storage.contentAccessRequests.put(request);
+    });
+  }
+
+  /** The stored requests `query` asks for, as AdminApi.listContentAccessRequests() lists them: the
+   * pending ones first, the soonest to expire first, then the rest, the latest resolved first. */
+  listContentAccessRequests(query: AdminContentRequestQuery = {}): Promise<AdminContentRequest[]> {
+    return this.#serializeContentRequests(async () => {
+      let now = Date.now();
+      let requests: AdminContentRequest[];
+      if (query.ids === undefined) {
+        requests = this.#sweepContentRequests();
+      } else {
+        // Each id is read and swept alone, so a page's lookup costs a read per id, not the backlog.
+        requests = [...new Set(query.ids)].flatMap(id => {
+          let stored = id.length === 36 ? this.storage.contentAccessRequests.get(id) : undefined;
+          let swept = stored && this.#sweepContentRequest(stored, now);
+          return swept ? [swept] : [];
+        });
+      }
+      let at = (request: AdminContentRequest) => request.state === "pending"
+          ? request.expiresAt.getTime() : -(request.resolvedAt?.getTime() ?? 0);
+      return requests
+          .filter(request => !query.pending || request.state === "pending")
+          .toSorted((a, b) =>
+              Number(b.state === "pending") - Number(a.state === "pending") || at(a) - at(b));
+    });
+  }
+
+  /** The request stored under `id`, swept first so that one past its expiry is never read as
+   * pending. */
+  getContentAccessRequest(id: string): Promise<AdminContentRequest> {
+    return this.#serializeContentRequests(async () => {
+      let swept = this.#sweepContentRequest(this.#storedContentRequest(id), Date.now());
+      if (!swept) throw createAdminGrantError(ADMIN_GRANT_ERROR_CODES.requestNotFound);
+      return swept;
+    });
+  }
+
+  /**
+   * Claims the pending request `id` for `actor`'s approval: "pending" becomes "approved", once.
+   * Refused `requestNotPending` for a request that has left "pending", an overdue one included,
+   * `superAdminRequired` for an admin who is not a super admin (isSuperAdmin()), which leaves it
+   * pending, and `contentOff` while the level in force is below "content". A super admin may claim
+   * any request, their own included. Not recorded: the workspace
+   * records the approval before it stores the grant. Returns the request.
+   */
+  claimContentAccess(id: string, actor: AdminGrantActor): Promise<AdminContentRequest> {
+    return this.#serializeContentRequests(async () => {
+      requireAdmin(this.env, actor.admin);
+      this.#sweepContentRequests();
+      let request = this.#storedContentRequest(id);
+      if (request.state !== "pending") {
+        throw createAdminGrantError(ADMIN_GRANT_ERROR_CODES.requestNotPending);
+      }
+      if (!isSuperAdmin(this.env, actor.admin)) {
+        throw createAdminGrantError(ADMIN_GRANT_ERROR_CODES.superAdminRequired);
+      }
+      if (adminAccessPolicy(await this.committedAdminConfig(), this.env).access !== "content") {
+        throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.contentOff);
+      }
+      // Read again: the config read awaited. The tail holds every other transition back, so
+      // nothing but a request running out can have changed it.
+      request = this.#storedContentRequest(id);
+      if (request.state !== "pending" || Date.now() >= request.expiresAt.getTime()) {
+        throw createAdminGrantError(ADMIN_GRANT_ERROR_CODES.requestNotPending);
+      }
+      let approved: AdminContentRequest =
+          { ...request, state: "approved", resolvedBy: actor.admin, resolvedAt: new Date() };
+      this.storage.contentAccessRequests.put(approved);
+      return approved;
+    });
+  }
+
+  /** Stores what the workspace answered to the claimed request `id`: the grant it gave, or why it
+   * gave none ("failed"). A request already settled, by an earlier call or by the sweep, is
+   * returned as it is, except that a grant the workspace confirmed replaces the sweep's "answer
+   * lost": the claim stays spent, and the grant it gave is the one recorded. Returns the request. */
+  settleContentAccess(id: string, result: { grantId: string } | { error: string })
+      : Promise<AdminContentRequest> {
+    return this.#serializeContentRequests(async () => {
+      let request = this.#storedContentRequest(id);
+      let lost = request.state === "failed" && request.error === GRANT_ANSWER_LOST;
+      if (lost && "grantId" in result) {
+        let { error: _lost, ...claimed } = request;
+        let confirmed: AdminContentRequest =
+            { ...claimed, state: "approved", grantId: result.grantId };
+        this.storage.contentAccessRequests.put(confirmed);
+        return confirmed;
+      }
+      if (request.state !== "approved" || request.grantId !== undefined) return request;
+      let settled: AdminContentRequest = "grantId" in result
+          ? { ...request, grantId: result.grantId }
+          : { ...request, state: "failed",
+              error: cutAdminAuditText(result.error, MAX_ADMIN_AUDIT_ARG_LENGTH) };
+      this.storage.contentAccessRequests.put(settled);
+      return settled;
+    });
+  }
+
+  /** Records that `actor` denied the pending request `id`, then stores it as denied. Refused
+   * `requestNotPending` for a request that has left "pending", an overdue one included. */
+  denyContentAccess(id: string, actor: AdminGrantActor): Promise<void> {
+    return this.#serializeContentRequests(async () => {
+      requireAdmin(this.env, actor.admin);
+      this.#sweepContentRequests();
+      let request = this.#storedContentRequest(id);
+      if (request.state !== "pending") {
+        throw createAdminGrantError(ADMIN_GRANT_ERROR_CODES.requestNotPending);
+      }
+      await this.#recordContentRequest(request, "denyContentAccess", actor);
+      // Under the tail nothing else can have moved the request while its record was appended, so
+      // it is not read again.
+      this.storage.contentAccessRequests.put(
+          { ...request, state: "denied", resolvedBy: actor.admin, resolvedAt: new Date() });
+    });
   }
 
   // --- Standard output formats ---
@@ -1281,25 +1547,33 @@ export class AdminSettings extends DurableObject<Cloudflare.Env> {
     let vendors = (await Promise.all(promises)).filter((v): v is AdminResourceVendor => v !== null);
     // Show auto-provisioned ("ambient") gatekeepers first; preserve the existing order otherwise.
     vendors.sort((a, b) => Number(b.autoProvisions) - Number(a.autoProvisions));
+    // The admin connection is no vendor's, but is turned off here as one is (see
+    // adminConnectionEnabled()). It has no resource types to toggle.
+    vendors.push({
+      vendorId: ADMIN_CONNECTION_ID, displayName: "Deployment admin (Admin API)",
+      autoProvisions: false, enabled: adminConnectionEnabled(config), resources: [],
+    });
     return vendors;
   }
 }
 
 // Capability for managing and investigating the deployment, obtained via
 // AuthenticatedApi.getAdminApi() (which is null for non-admins). The admin access check happens
-// once, when the capability is minted in server.ts, so its methods don't re-check, with two
+// once, when the capability is minted in server.ts, so its methods don't re-check, with three
 // exceptions. inspectWorkspace() and inspectUser() re-check, as openForAdmin() and every call on
 // the view either mints do, since a view is what an admin holds that reads users' data.
 // writeWorkspace() re-checks admin status and the environment's switch (ADMIN_WORKSPACE_WRITES),
-// and the workspace checks both again in its own environment.
-// Setting by setting, this is a thin validation+forwarding facade over the AdminSettings DO —
-// fully user-independent — so a disabled gatekeeper/resource can't be re-enabled via a crafted
-// request, and the client never receives a stub to the DO's internal methods. Every setter's
-// change is recorded in the deployment's audit log before it takes effect (see
-// #mutateAdminConfig()). Covers branding, agent instructions, signups, gatekeeper
-// connector/resource availability, AI Gateway models, whether an update is available, the user and
-// workspace directory, admin access to workspaces and to users' accounts, and admin writes to
-// workspaces; authentication config stays env-var driven.
+// and the workspace checks both again in its own environment. The content access methods and the
+// feedback report methods re-check admin status on every call: a request opens a user's workspace,
+// and a report is what a user wrote to admins. Setting by setting, this is a thin
+// validation+forwarding facade over the AdminSettings DO — fully user-independent — so a disabled
+// gatekeeper/resource can't be re-enabled via a crafted request, and the client never receives a
+// stub to the DO's internal methods. Every setting's change is recorded in the deployment's audit
+// log before it takes effect (see #mutateAdminConfig()); what admins read and write of feedback
+// reports is not (see the feedback report methods). Covers branding, agent instructions, signups,
+// gatekeeper connector/resource availability, AI Gateway models, whether an update is available,
+// the user and workspace directory, admin access to workspaces and to users' accounts, admin
+// writes to workspaces, and feedback reports; authentication config stays env-var driven.
 @validateRpc()
 export class AdminApiImpl extends RpcTarget implements AdminApi {
   private admin: DurableObjectStub<AdminSettings>;
@@ -1307,23 +1581,33 @@ export class AdminApiImpl extends RpcTarget implements AdminApi {
   private audits: DurableObjectNamespace<AdminAuditDurableObject>;
   private overseers: DurableObjectNamespace<OverseerDurableObject>;
   private users: DurableObjectNamespace<UserDurableObject>;
+  private feedbackReports: DurableObjectNamespace<FeedbackReportsDurableObject>;
+  private via: AdminVia;
+  #agent: { agent?: AdminAgentOrigin };
   #sessionId = crypto.randomUUID();
 
   /**
-   * `adminUserId` is the requesting admin's canonical id and `via` the label derived from their
-   * client's User-Agent (AdminVia). The capability's audit `sessionId` is minted here, so there is
-   * one per AuthenticatedApi.getAdminApi() call. Reaches the AdminSettings, UserDirectory,
-   * AdminAudit, Overseer and User namespaces through `ctx.exports`, and reads ADMINS and the admin
-   * access bounds from `env`.
+   * `adminUserId` is the requesting admin's canonical id and `caller` where their calls come from:
+   * a client, by the label derived from its User-Agent, or the admin connection (AdminCaller). The
+   * capability's audit `sessionId` is minted here, so there is one per
+   * AuthenticatedApi.getAdminApi() call. Reaches the AdminSettings, UserDirectory, AdminAudit,
+   * Overseer, User and FeedbackReports namespaces through `ctx.exports`, and reads ADMINS and the
+   * admin access bounds from `env`. A write made through the admin connection also names its
+   * agent (AdminAgentOrigin). `ctx` is kept for its waitUntil(), under which an approved content
+   * access request is granted and settled even if its client hangs up (see
+   * approveContentAccess()).
    */
-  constructor(ctx: ExecutionContext, private env: Cloudflare.Env, private adminUserId: string,
-              private via: AdminVia) {
+  constructor(private ctx: Pick<ExecutionContext, "exports" | "waitUntil">, private env: Cloudflare.Env,
+              private adminUserId: string, caller: AdminCaller) {
     super();
+    this.via = caller.via;
+    this.#agent = adminAgentOf(caller);
     this.admin = ctx.exports.AdminSettings.getByName("");
     this.directories = ctx.exports.UserDirectoryDurableObject;
     this.audits = ctx.exports.AdminAuditDurableObject;
     this.overseers = ctx.exports.OverseerDurableObject;
     this.users = ctx.exports.UserDurableObject;
+    this.feedbackReports = ctx.exports.FeedbackReportsDurableObject;
   }
 
   // Who makes a change through `method` of this capability, as its audit record says.
@@ -1331,8 +1615,11 @@ export class AdminApiImpl extends RpcTarget implements AdminApi {
     return { admin: this.adminUserId, sessionId: this.#sessionId, via: this.via, method };
   }
 
-  getSettings(): Promise<AdminSettingsView> {
-    return this.admin.getSettings(this.adminUserId);
+  async getSettings(): Promise<AdminSettingsView> {
+    // Decided here, by the check approveContentAccess() makes, so that what the caller is offered
+    // matches what this Worker enforces.
+    return { ...await this.admin.getSettings(this.adminUserId),
+      superAdmin: isSuperAdmin(this.env, this.adminUserId) };
   }
 
   async setSignupsEnabled(enabled: boolean): Promise<void> {
@@ -1563,8 +1850,18 @@ export class AdminApiImpl extends RpcTarget implements AdminApi {
     return { target: checked, reason, access, expiresAt };
   }
 
-  async inspectWorkspace(workspaceId: string, reason: string, options: AdminInspectOptions = {})
-      : Promise<RpcStub<AdminWorkspaceView>> {
+  async inspectWorkspace(workspaceId: string, reason: string,
+      options: AdminWorkspaceInspectOptions = {}): Promise<RpcStub<AdminWorkspaceView>> {
+    let requested = options.access ?? "metadata";
+    // The workspace trusts the terms it is opened with, so an id no report has stops here.
+    let { forFeedbackReport } = options;
+    if (forFeedbackReport !== undefined &&
+        (forFeedbackReport.length === 0 || forFeedbackReport.length > 128)) {
+      throw new TypeError("An admin view's feedback report must be an id of at most 128 characters.");
+    }
+    if (forFeedbackReport !== undefined && !feedbackReportsEnabled(this.env)) {
+      throw createFeedbackReportError(FEEDBACK_REPORT_ERROR_CODES.off);
+    }
     let { target: id, reason: trimmedReason, access, expiresAt } =
         await this.#openTerms(reason, options, () => {
           try {
@@ -1573,29 +1870,41 @@ export class AdminApiImpl extends RpcTarget implements AdminApi {
             throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.workspaceNotFound);
           }
         });
-    if (access === "off") {
+    // No view is opened while the level in force is "off", and none for content while it is
+    // below "content". A view for content needs no grant yet: each of its calls looks for one.
+    let refused = access === "off" ? ADMIN_ACCESS_ERROR_CODES.accessOff
+        : requested === "content" && access !== "content" ? ADMIN_ACCESS_ERROR_CODES.contentOff
+        : undefined;
+    if (refused !== undefined) {
       // Refused before any workspace is reached, so its title and owner come from the directory.
       // Appended without a retention, as a view's records are: the directory read awaits, and a
       // retention an admin raised meanwhile must not be pruned to the one read above.
       let listing = await this.#directoryListing(id.toString());
+      // An agent's id the directory does not list is named by no one (see
+      // UNRESOLVED_GATEKEEPER_TARGET).
+      let unresolved = this.via === "gatekeeper" && listing.ownerId === "";
       await this.audits.getByName("").append({
         kind: "workspace", at: new Date(), admin: this.adminUserId, sessionId: this.#sessionId,
-        via: this.via, workspaceId: id.toString(), workspaceOwner: listing.ownerId,
+        via: this.via, workspaceOwner: listing.ownerId,
+        workspaceId: unresolved ? UNRESOLVED_GATEKEEPER_TARGET : id.toString(),
         workspaceTitle: listing.title, method: "inspectWorkspace",
-        args: { expiresAt: expiresAt.toISOString() }, reason: trimmedReason, access: "off",
-        refused: ADMIN_ACCESS_ERROR_CODES.accessOff,
+        args: redactAdminAuditArgs({ expiresAt: expiresAt.toISOString() }, this.via),
+        reason: trimmedReason, requested, access, exposed: "metadata", refused,
       });
-      throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.accessOff);
+      throw createAdminAccessError(refused);
     }
 
     // @ts-expect-error Cap'n Web RPC stubs and native RPC stubs are compatible but the type
     //     system doesn't know this.
-    return this.#openForAdmin(id, trimmedReason, { via: this.via, expiresAt });
+    return this.#openForAdmin(id, trimmedReason, {
+      via: this.via, access: requested, expiresAt,
+      ...(forFeedbackReport !== undefined && { forFeedbackReport }),
+    });
   }
 
   // Mint the view. A workspace that turns out not to exist leaves the directory (see
   // #dropIfMissing()).
-  async #openForAdmin(id: DurableObjectId, reason: string, terms: AdminViewTerms) {
+  async #openForAdmin(id: DurableObjectId, reason: string, terms: AdminWorkspaceViewTerms) {
     try {
       return await this.overseers.get(id).openForAdmin(
           this.adminUserId, reason, this.#sessionId, terms);
@@ -1640,12 +1949,15 @@ export class AdminApiImpl extends RpcTarget implements AdminApi {
           if (userId === "") throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.userNotFound);
         });
     if (access === "off") {
-      // Refused before the account is reached, so the record names the id as the admin gave it.
-      // Appended without a retention, as a view's records are.
+      // Refused before the account is reached, so the record names the id as the admin gave it,
+      // unless an agent gave it (see UNRESOLVED_GATEKEEPER_TARGET). Appended without a
+      // retention, as a view's records are.
       await this.audits.getByName("").append({
         kind: "user", at: new Date(), admin: this.adminUserId, sessionId: this.#sessionId,
-        via: this.via, userId, method: "inspectUser",
-        args: { expiresAt: expiresAt.toISOString() }, reason: trimmedReason, access: "off",
+        via: this.via, method: "inspectUser",
+        userId: this.via === "gatekeeper" ? UNRESOLVED_GATEKEEPER_TARGET : userId,
+        args: redactAdminAuditArgs({ expiresAt: expiresAt.toISOString() }, this.via),
+        reason: trimmedReason, access: "off",
         refused: ADMIN_ACCESS_ERROR_CODES.accessOff,
       });
       throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.accessOff);
@@ -1661,9 +1973,16 @@ export class AdminApiImpl extends RpcTarget implements AdminApi {
 
   async listAdminAudit(options: AdminAuditQuery = {}): Promise<AdminAuditPage> {
     let limit = adminListLimit(options.limit);
-    let { kind, admin, method, workspace, owner, since, cursor } = options;
+    let { kind, admin, method, workspace, owner, exposed, pending, since, cursor } = options;
+    let requestIds: string[] | undefined;
+    if (pending) {
+      // Through the method an admin lists them with, which refuses a caller no longer an admin.
+      requestIds = (await this.listContentAccessRequests({ pending: true }))
+          .map(request => request.id);
+      if (requestIds.length === 0) return { records: [] };
+    }
     return await this.audits.getByName("").list(
-        { kind, admin, method, workspace, owner, since, cursor, limit },
+        { kind, admin, method, workspace, owner, exposed, requestIds, since, cursor, limit },
         await this.#retentionDays());
   }
 
@@ -1687,6 +2006,10 @@ export class AdminApiImpl extends RpcTarget implements AdminApi {
     return this.admin.setAdminAuditRetentionDays(days, this.#actor("setAdminAuditRetentionDays"));
   }
 
+  setFeedbackReportRetentionDays(days: number): Promise<void> {
+    return this.admin.setFeedbackReportRetentionDays(days, this.#actor("setFeedbackReportRetentionDays"));
+  }
+
   /** The one caller of OverseerDurableObject.applyAdminWrite(), which validates the call, checks
    * the admin and the switch again in its own environment, and records the write before it runs. */
   async writeWorkspace(workspaceId: string, action: AdminWriteAction, args: AdminWriteArgs,
@@ -1706,6 +2029,7 @@ export class AdminApiImpl extends RpcTarget implements AdminApi {
     try {
       await this.overseers.get(id).applyAdminWrite({
         action, args, reason, admin: this.adminUserId, sessionId: this.#sessionId, via: this.via,
+        ...this.#agent,
       });
     } catch (error) {
       await this.#dropIfMissing(id, error);
@@ -1715,5 +2039,258 @@ export class AdminApiImpl extends RpcTarget implements AdminApi {
       });
       throw error;
     }
+  }
+
+  // --- Content access without the owner ---
+
+  // Refuses a caller who is no longer a deployment admin.
+  #requireAdmin(): void {
+    requireAdmin(this.env, this.adminUserId);
+  }
+
+  // Who takes a step of a content access request through this capability, as its audit record
+  // says.
+  #grantActor(): AdminGrantActor {
+    return { admin: this.adminUserId, sessionId: this.#sessionId, via: this.via };
+  }
+
+  async requestContentAccess(workspaceId: string, reason: string): Promise<AdminContentRequest> {
+    this.#requireAdmin();
+    reason = validateAdminAccessReason(reason);
+    let id: DurableObjectId;
+    try {
+      id = this.overseers.idFromString(workspaceId);
+    } catch {
+      throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.workspaceNotFound);
+    }
+    // Asked for only while content can be read: nothing is stored or recorded below "content".
+    // The approval and the workspace check the level again.
+    if (adminAccessPolicy(await this.admin.committedAdminConfig(), this.env).access !== "content") {
+      throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.contentOff);
+    }
+
+    // The workspace is never reached: its title and owner are the directory's, as for an open
+    // refused before it reaches one. A request with no owner is not stored, since whoever approves
+    // it must see whose workspace it opens. That refuses a workspace nobody has opened since the
+    // directory began listing them, one the directory cannot be asked about, and one that does
+    // not exist, all alike.
+    let listing = await this.#directoryListing(id.toString());
+    if (!listing.ownerId) throw createAdminGrantError(ADMIN_GRANT_ERROR_CODES.workspaceUnlisted);
+    let requestedAt = new Date();
+    let request: AdminContentRequest = {
+      id: crypto.randomUUID(), workspaceId: id.toString(),
+      workspaceTitle: cutAdminAuditText(listing.title, MAX_ADMIN_AUDIT_ARG_LENGTH),
+      workspaceOwner: auditOwnerId(listing.ownerId), reason, requestedBy: this.adminUserId,
+      via: this.via, requestedAt,
+      expiresAt: new Date(requestedAt.getTime() + ADMIN_CONTENT_REQUEST_LIFETIME_SECONDS * 1000),
+      state: "pending",
+    };
+    let stored = this.admin.requestContentAccess(request, this.#grantActor());
+    if (!isSuperAdmin(this.env, this.adminUserId)) {
+      await stored;
+      return request;
+    }
+    // A super admin's request is approved at once, through the path any approval takes, which
+    // records the approval before the workspace gives any grant. The whole chain runs under waitUntil(),
+    // as an approval's does, so that a client hanging up once the request is stored does not
+    // leave it pending.
+    let settled = stored.then(() => this.#approveOwnRequest(request.id));
+    this.ctx.waitUntil(settled.catch(() => {}));
+    return await settled;
+  }
+
+  // Approves a super admin's own request `id`, just stored. Where the claim is refused for the
+  // request's state or the level, the caller gets the request as stored: still pending, or decided
+  // by another admin in between. Any other refusal, `notAdmin` included, is the caller's.
+  async #approveOwnRequest(id: string): Promise<AdminContentRequest> {
+    try {
+      return await this.approveContentAccess(id);
+    } catch (error) {
+      let code = getAdminAccessErrorCode(error) ?? getAdminGrantErrorCode(error);
+      if (code !== ADMIN_ACCESS_ERROR_CODES.contentOff
+          && code !== ADMIN_GRANT_ERROR_CODES.superAdminRequired
+          && code !== ADMIN_GRANT_ERROR_CODES.requestNotPending) {
+        throw error;
+      }
+      return await this.admin.getContentAccessRequest(id);
+    }
+  }
+
+  async listContentAccessRequests(query: AdminContentRequestQuery = {})
+      : Promise<AdminContentRequest[]> {
+    this.#requireAdmin();
+    if (query.ids !== undefined && query.ids.length > ADMIN_LIST_MAX_LIMIT) {
+      throw new TypeError(`At most ${ADMIN_LIST_MAX_LIMIT} request ids can be listed at once.`);
+    }
+    return await this.admin.listContentAccessRequests(query);
+  }
+
+  async getContentAccessRequest(requestId: string): Promise<AdminContentRequest> {
+    this.#requireAdmin();
+    return await this.admin.getContentAccessRequest(requestId);
+  }
+
+  async approveContentAccess(requestId: string): Promise<AdminContentRequest> {
+    this.#requireAdmin();
+    // Checked here too, so that an AdminSettings or a workspace still on an older version, which
+    // took any admin but the requester, is never asked by an admin who is not a super admin.
+    if (!isSuperAdmin(this.env, this.adminUserId)) {
+      throw createAdminGrantError(ADMIN_GRANT_ERROR_CODES.superAdminRequired);
+    }
+    // A claim spends the request, so the claim and the grant it asks for both go on even if this
+    // client hangs up: the session's Worker is otherwise free to drop work nobody is waiting for.
+    // The caller hears of a refused claim, so waitUntil() is not also handed the rejection.
+    let settled = this.admin.claimContentAccess(requestId, this.#grantActor())
+        .then(claimed => this.#grantContent(claimed));
+    this.ctx.waitUntil(settled.catch(() => {}));
+    return await settled;
+  }
+
+  // Has the workspace give the grant a claimed request asks for, and stores what came of it. The
+  // one caller of OverseerDurableObject.grantAdminContent(), reached only once AdminSettings has
+  // claimed the request for a super admin. The workspace is asked once: a
+  // call whose answer is lost is failed by the next sweep, never asked again.
+  async #grantContent(request: AdminContentRequest): Promise<AdminContentRequest> {
+    let workspace = this.overseers.idFromString(request.workspaceId);
+    let result: { grantId: string } | { error: string };
+    try {
+      result = await this.overseers.get(workspace).grantAdminContent({
+        requestId: request.id, requestedBy: request.requestedBy, reason: request.reason,
+        workspaceOwner: request.workspaceOwner, ...this.#grantActor(),
+      });
+    } catch (error) {
+      await this.#dropIfMissing(workspace, error);
+      // A reset or a lost connection can reach this after the workspace committed the grant, so
+      // the outcome is unknown, as the sweep says of an answer that never came; anything else is
+      // the workspace's refusal.
+      let lost = isDoResetError(error);
+      logger.warn(lost ? "an approved content access request's answer was lost"
+          : "an approved content access request gave no grant", {
+        event: lost ? "admin.grant.answer_lost" : "admin.grant.failed", error,
+      });
+      result = { error: lost ? GRANT_ANSWER_LOST
+          : error instanceof Error ? error.message : String(error) };
+    }
+    // Idempotent, so it is asked again on a fresh stub when the first was reset, and the workspace
+    // is not: a grant it confirmed must not be lost to a reset of the store that records it.
+    return await retryOnDoReset(
+        () => this.ctx.exports.AdminSettings.getByName("").settleContentAccess(request.id, result),
+        logger);
+  }
+
+  async denyContentAccess(requestId: string): Promise<void> {
+    this.#requireAdmin();
+    await this.admin.denyContentAccess(requestId, this.#grantActor());
+  }
+
+  /** Asks only for an admin, whatever the access level: ending a grant only takes access away.
+   * Nothing is appended here: the workspace records the ending before it ends the grant. */
+  async endWorkspaceGrant(workspaceId: string, grantId: string, reason: string): Promise<void> {
+    this.#requireAdmin();
+    reason = validateAdminAccessReason(reason);
+    let id: DurableObjectId;
+    try {
+      id = this.overseers.idFromString(workspaceId);
+    } catch {
+      throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.workspaceNotFound);
+    }
+    try {
+      await this.overseers.get(id).endAdminGrant(this.#grantActor(), grantId, reason);
+    } catch (error) {
+      await this.#dropIfMissing(id, error);
+      throw error;
+    }
+  }
+
+  // --- Feedback reports ---
+  //
+  // Each asks only for an admin, on every call. None appends to the audit log: a report is
+  // written to admins, and its thread is its own record of who did what, when and how. The store
+  // holds the images, and its stream is returned as it is.
+
+  // The caller as a thread names them: their account's profile, with a neutral name in place of
+  // one that is their id (no profile, or a password account's name left as its username). A
+  // reporter reads the name and never the id, and an admin's id can be their email address.
+  async #profile(): Promise<AiChatAuthorInfo> {
+    let profile = await this.users.getByName(this.adminUserId).whoamiIfExists();
+    if (profile === null) return { type: "user", id: this.adminUserId, name: "Deployment admin" };
+    return profile.name.trim().toLowerCase() === this.adminUserId.toLowerCase()
+        ? { ...profile, name: "Deployment admin" } : profile;
+  }
+
+  // What a write to a feedback report passes after its other arguments: the workspace that holds
+  // the admin connection, for one made through it, and nothing for a person's, which reaches the
+  // store as it did before the connection could write.
+  #agentArg(): [AdminAgentOrigin] | [] {
+    return this.#agent.agent ? [this.#agent.agent] : [];
+  }
+
+  async whoami(): Promise<NamedUser> {
+    this.#requireAdmin();
+    return namedUser(await this.#profile());
+  }
+
+  // The deployment's feedback reports, refused `off` while it takes none: every method here but
+  // whoami() reaches them through this, before it reads a profile or a report.
+  #reports(): DurableObjectStub<FeedbackReportsDurableObject> {
+    if (!feedbackReportsEnabled(this.env)) throw createFeedbackReportError(FEEDBACK_REPORT_ERROR_CODES.off);
+    return this.feedbackReports.getByName("");
+  }
+
+  async listFeedbackReports(options: AdminFeedbackReportQuery = {}): Promise<AdminFeedbackReportPage> {
+    this.#requireAdmin();
+    let limit = adminListLimit(options.limit);
+    let { status, priority, unprioritized, reporter, workspace, assignee, unassigned, cursor } =
+        options;
+    return await this.#reports().list({
+      status, priority, unprioritized, reporter, workspace, assignee, unassigned, cursor, limit,
+    });
+  }
+
+  async getFeedbackReport(reportId: string)
+      : Promise<AdminFeedbackReport & { entries: FeedbackReportEntry[] }> {
+    this.#requireAdmin();
+    return await this.#reports().get(reportId);
+  }
+
+  async addFeedbackReportEntry(reportId: string, text: string,
+      visibility: FeedbackReportEntry["visibility"]): Promise<FeedbackReportEntry> {
+    this.#requireAdmin();
+    return await this.#reports().addEntry(
+        await this.#profile(), this.via, reportId, text, visibility, ...this.#agentArg());
+  }
+
+  async setFeedbackReportStatus(reportId: string, status: FeedbackReportStatus): Promise<void> {
+    this.#requireAdmin();
+    await this.#reports().setStatus(
+        await this.#profile(), this.via, reportId, status, ...this.#agentArg());
+  }
+
+  async claimFeedbackReport(reportId: string, options: FeedbackReportClaimOptions = {}): Promise<void> {
+    this.#requireAdmin();
+    await this.#reports().claim(
+        await this.#profile(), this.via, reportId, options.takeOverFrom, ...this.#agentArg());
+  }
+
+  async releaseFeedbackReport(reportId: string): Promise<void> {
+    this.#requireAdmin();
+    await this.#reports().release(await this.#profile(), this.via, reportId, ...this.#agentArg());
+  }
+
+  async setFeedbackReportLinks(reportId: string, links: string[]): Promise<void> {
+    this.#requireAdmin();
+    await this.#reports().setLinks(reportId, links);
+  }
+
+  async setFeedbackReportPriority(reportId: string, priority: FeedbackReportPriority | null)
+      : Promise<void> {
+    this.#requireAdmin();
+    await this.#reports().setPriority(reportId, priority);
+  }
+
+  async readFeedbackReportImage(reportId: string, imageId: string)
+      : Promise<ReadableStream<Uint8Array>> {
+    this.#requireAdmin();
+    return await this.#reports().readImage(reportId, imageId);
   }
 }

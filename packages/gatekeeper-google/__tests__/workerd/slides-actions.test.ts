@@ -1,16 +1,21 @@
 import { env } from "cloudflare:test";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { buildDeck, drawnShape, transform } from "@gadgets/office-content/test-fixtures";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   ActionDescription, ActionField, ActionKind,
 } from "@gadgets/workshop-shared/gatekeeper";
+import { editorCost } from "../../src/editor-cost";
 import type {
-  RestPageBackgroundFill, RestPresentation, RestThemeColorPair,
+  RestPageBackgroundFill, RestPageElement, RestPresentation, RestSlide, RestText, RestTextElement,
+  RestThemeColorPair,
 } from "../../src/slides-api";
+import { LABEL_FIELDS, LAYOUT_PAGE_FIELDS, SLIDE_FIELDS, SUMMARY_FIELDS } from "../../src/slides-fields";
 import type { Slide, PresentationInfo, ShapeElement, TableElement } from "../../src/slides-read-types";
-import type { SlideTextEdit } from "../../src/slides-types";
+import type { SlideDrawing, SlideDrawings } from "../../src/slides-rendering-types";
+import type { PresentationPendingChanges, SlideTextEdit } from "../../src/slides-types";
 import { TEXT_STYLE_FIELDS } from "../../src/slides-text";
 import { colorScheme, presentation, shape, SIMPLE_LIGHT, slide, text } from "../slides-fixture";
-import { PICTURE_COPY, SlidesProvider, table } from "../slides-provider";
+import { meterFetches, PICTURE_COPY, SlidesProvider, table } from "../slides-provider";
 import { DRIVE_WRITES_GRANT, GOOGLE_DRIVE_RESOURCE } from "../../src/resources";
 import { DriveFiles, SLIDES_MIME } from "../drive-files";
 
@@ -135,7 +140,7 @@ const THROUGH_DRIVE: Run = {
     "Check current metadata for Drive file deck-1 and open it as a Google Slides presentation.",
   ],
   catalog: kinds => [
-    { tag: "driveComments", label: "Drive comments" },
+    { tag: "driveComments", label: "Drive comments" }, { tag: "driveRenames", label: "Drive renames" },
     ...kinds.map(kind => THROUGH_DRIVE.kind(kind)),
   ],
   cannotEdit: "The connected Google account cannot edit that file.",
@@ -271,10 +276,13 @@ describe.each(RUNS)("Google Slides changes ($name)", run => {
       descriptionIsComplete: true,
       fields: [
         ...run.file,
-        { label: "Find", kind: "text", value: "Revenue: $10M" },
-        { label: "Replace with", kind: "text", value: "Revenue: $12M" },
+        { label: "Find", kind: "inline", value: "Revenue: $10M" },
+        { label: "Replace with", kind: "inline", value: "Revenue: $12M" },
       ],
     });
+    // The shape is named by the text it held, which its ID would not tell the approver.
+    expect(action!.description).toContain('shape "Revenue: $10M Margin: 20%"');
+    expect(action!.description).not.toContain("b2");
     expect(shapeText((await slides.slides("s2"))[0], "b2")).toBe("Revenue: $12M\nMargin: 20%");
     expect(provider.text("s2", "b2")).toBe("Revenue: $10M\nMargin: 20%\n");
 
@@ -369,10 +377,10 @@ describe.each(RUNS)("Google Slides changes ($name)", run => {
     });
     expect((await slides.outline()).slides.map(s => s.id)).toEqual(["s2", "s1", "s3"]);
     let remove = await slides.queued("deleteSlide", "s1");
-    // Deleting takes the slide's content and notes, so it always waits for approval.
+    // Deleting takes the slide's content and notes, which the version history restores.
     expect(remove.action).toMatchObject({
       title: "Delete slide 2 (\"Q3 review\")",
-      autoApprovable: false,
+      autoApprovable: true,
       actionKind: run.kind({ tag: "delete-slides", label: "Deleting slides" }),
     });
     expect((await slides.outline()).slides.map(s => s.id)).toEqual(["s2", "s3"]);
@@ -381,6 +389,21 @@ describe.each(RUNS)("Google Slides changes ($name)", run => {
     expect(provider.deck.slides!.map(s => s.objectId)).toEqual(["s2", "s1", "s3"]);
     expect(await slides.apply(remove.actionId!)).toBeNull();
     expect(provider.deck.slides!.map(s => s.objectId)).toEqual(["s2", "s3"]);
+  });
+
+  it("leaves out of reads a slide and an element queued changes delete, which they name by ID", async () => {
+    new SlidesProvider(deck()).install();
+    let slides = gatekeeper(run);
+    let removed = await slides.queued("deleteSlide", "s3");
+    let gone = { op: "deleteElement", slideId: "s2", elementId: "b2" };
+    let batch = await slides.queued("updateSlides", [gone]);
+
+    expect((await slides.slides("s2"))[0].elements.map(e => e.id)).toEqual(["t2", "tb2"]);
+    expect((await slides.call("getSlides", ["s3"])).error).toContain('No slide with ID "s3"');
+    expect(((await slides.call("getPendingChanges")).value as PresentationPendingChanges).changes).toEqual([
+      { id: removed.actionId, type: "deleteSlide", slideIds: ["s3"], slideId: "s3" },
+      { id: batch.actionId, type: "updateSlides", slideIds: ["s2"], changes: [gone] },
+    ]);
   });
 
   it("reports a queued edit a collaborator's change broke, and fails it without writing", async () => {
@@ -406,6 +429,28 @@ describe.each(RUNS)("Google Slides changes ($name)", run => {
     expect(provider.batches).toEqual([]);
   });
 
+  it("shows the whole sentence naming the first change that no longer applies, and refuses with it", async () => {
+    let provider = new SlidesProvider(deck()).install();
+    let slides = gatekeeper(run);
+    await slides.edit([{ slideId: "s1", elementId: "t1", find: "Q3", replace: "Q4" }]);
+    let { actionId } = await slides.queued("deleteSlide", "s3");
+
+    provider.edit(d => { d.slides!.pop(); });
+
+    // The sentence names the deletion, not the edit queued before it, which still shows.
+    let conflict = `Queued change ${actionId} no longer applies, so it and the changes queued after ` +
+      'it are not shown: slide "s3" no longer exists.';
+    let outline = await slides.outline();
+    expect(outline.slides.map(s => s.title)).toEqual(["Q4 review", "Revenue"]);
+    expect(outline.queuedChangeConflict).toBe(conflict);
+    let [s1] = await slides.slides("s1");
+    expect(shapeText(s1, "t1")).toBe("Q4 review");
+    expect(s1.queuedChangeConflict).toBe(conflict);
+    let blocked = await slides.call("duplicateSlide", "s2");
+    expect(blocked.error).toBe(`${conflict} No more changes can be queued until it is rejected.`);
+    expect(blocked.actionId).toBeUndefined();
+  });
+
   it("guards a whole-text replacement on the text it replaced", async () => {
     let provider = new SlidesProvider(deck()).install();
     let slides = gatekeeper(run);
@@ -414,8 +459,8 @@ describe.each(RUNS)("Google Slides changes ($name)", run => {
     ]);
     expect(action?.fields).toEqual([
       ...run.file,
-      { label: "Current text", kind: "text", value: "Q3 review" },
-      { label: "New text", kind: "text", value: "Q4 review" },
+      { label: "Current text", kind: "inline", value: "Q3 review" },
+      { label: "New text", kind: "inline", value: "Q4 review" },
     ]);
 
     provider.edit(d => {
@@ -606,7 +651,9 @@ describe.each(RUNS)("Google Slides changes ($name)", run => {
       { tag: "editSlidesText", label: "Slide text edits" },
       { tag: "formatSlides", label: "Slide formatting and arrangement" },
       { tag: "edit-slides", label: "Slide edits that keep every element, table row and column and download no images" },
+      { tag: "delete-slide-content", label: "Slide changes that delete elements, table rows or columns" },
       { tag: "arrange-slides", label: "Adding, copying and reordering slides" },
+      { tag: "delete-slides", label: "Deleting slides" },
       { tag: "skipSlides", label: "Skipping slides" },
     ]));
   });
@@ -725,13 +772,12 @@ describe.each(RUNS)("Google Slides design changes ($name)", run => {
 
     expect(action).toMatchObject({
       title: "Change slide 2 (\"Revenue\")",
-      autoApprovable: false,
+      autoApprovable: true,
       actionKind: run.kind({
-        tag: "update-slides",
-        label: "Slide changes that delete elements, table rows or columns, or download images",
+        tag: "delete-slide-content", label: "Slide changes that delete elements, table rows or columns",
       }),
       descriptionIsComplete: true,
-      fields: [...run.file, { label: "Change 1: Text", kind: "text", value: "New" }],
+      fields: [...run.file, { label: "Change 1: Text", kind: "inline", value: "New" }],
     });
     expect(action!.description).toContain(
       "2. On slide 2 (\"Revenue\"), format all of the text of the shape change 1 adds: bold");
@@ -791,7 +837,7 @@ describe.each(RUNS)("Google Slides design changes ($name)", run => {
     expect(provider.text("s2", "t2")).toBe("Sales\n");
   });
 
-  it("lets a batch apply without asking unless it deletes elements, table lines, or downloads an image", async () => {
+  it("lets a batch apply without asking unless it downloads an image, deletions under a kind of their own", async () => {
     new SlidesProvider(deck()).install();
     let slides = gatekeeper(run);
     let kindOf = async (...changes: object[]) => {
@@ -814,15 +860,18 @@ describe.each(RUNS)("Google Slides design changes ($name)", run => {
     expect(await kindOf({ op: "formatTableCells", slideId: "s2", elementId: "tb2", fill: "ACCENT1" }))
       .toBe("edit-slides");
 
-    expect(await kindOf({ op: "deleteElement", slideId: "s2", elementId: "b2" })).toBe("manual update-slides");
-    expect(await kindOf({ op: "deleteTableRows", slideId: "s2", elementId: "tb2", at: 1 })).toBe("manual update-slides");
+    // The presentation's version history restores what a deletion takes.
+    expect(await kindOf({ op: "deleteElement", slideId: "s2", elementId: "b2" })).toBe("delete-slide-content");
+    expect(await kindOf({ op: "deleteTableRows", slideId: "s2", elementId: "tb2", at: 1 })).toBe("delete-slide-content");
     expect(await kindOf({ op: "deleteTableColumns", slideId: "s2", elementId: "tb2", at: 1 }))
-      .toBe("manual update-slides");
+      .toBe("delete-slide-content");
+    expect(await kindOf(BADGE, { op: "deleteElement", slideId: "s1", elementId: "t1" })).toBe("delete-slide-content");
     // Google downloads the image from a URL the agent chose, which can carry what it encodes there.
-    expect(await kindOf({ op: "insertImage", slideId: "s1", url: "https://example.com/chart.png" }))
-      .toBe("manual update-slides");
-    // One deletion or download holds back a batch that would otherwise be an edit.
-    expect(await kindOf(BADGE, { op: "deleteElement", slideId: "s1", elementId: "t1" })).toBe("manual update-slides");
+    let chart = { op: "insertImage", slideId: "s1", url: "https://example.com/chart.png" };
+    expect(await kindOf(chart)).toBe("manual update-slides");
+    // A download holds back a batch that would otherwise be an edit or a deletion.
+    expect(await kindOf(BADGE, chart)).toBe("manual update-slides");
+    expect(await kindOf(chart, { op: "deleteElement", slideId: "s2", elementId: "t2" })).toBe("manual update-slides");
   });
 
   // Neither the created-then-deleted element nor the formatting differs between a batch that
@@ -1046,6 +1095,131 @@ describe.each(RUNS)("Google Slides new and skipped slides ($name)", run => {
   });
 });
 
+/** The pages `provider` served since it was installed or last asked, each with its mask. */
+function pagesRead(provider: SlidesProvider): [string, string | null][] {
+  let read = provider.pageReads.map((id, i): [string, string | null] => [id, provider.pageFields[i]]);
+  provider.pageReads = [];
+  provider.pageFields = [];
+  return read;
+}
+
+// A change that only names a slide reads its label fields. The fake answers a page read with only
+// what its mask names, so a card or a refusal made over it needed nothing else of the slide.
+describe.each(RUNS)("Google Slides label reads ($name)", run => {
+  useRun(run);
+
+  it("reads only label fields of the slides a move names", async () => {
+    // Every element has geometry, the first title a style, and the second slide a table and notes.
+    let styled = deck();
+    for (let page of styled.slides!) page.pageElements = page.pageElements!.map(e => ({ ...e, ...BOX }));
+    styled.slides![0].pageElements![0].shape!.text = text([{ content: "Q3 review", style: { bold: true } }]);
+    let provider = new SlidesProvider(styled).install();
+    let slides = gatekeeper(run);
+
+    let move = await slides.queued("moveSlides", ["s3", "s1"], "s2");
+
+    expect(pagesRead(provider)).toEqual([["s3", LABEL_FIELDS], ["s1", LABEL_FIELDS], ["s2", LABEL_FIELDS]]);
+    expect(move.action).toMatchObject({
+      title: "Move 2 slides",
+      description: 'Moves slide 1 ("Q3 review"), slide 3 ("Thanks") to follow slide 2 ("Revenue"), keeping their order.',
+    });
+    for (let id of ["s1", "s2"]) {
+      let answer = await (await provider.handle(new Request(
+        `https://slides.googleapis.com/v1/presentations/deck-1/pages/${id}?fields=${LABEL_FIELDS}&prettyPrint=false`,
+      )))!.text();
+      expect(answer).toContain(id === "s1" ? "Q3 review" : "Revenue");
+      for (let left of ["transform", "style", "tableRows", "notesPage", "pageProperties"]) {
+        expect(answer, left).not.toContain(left);
+      }
+    }
+  });
+
+  it("reads whole a moved slide that a queued edit changes, and names it as edited", async () => {
+    let provider = new SlidesProvider(deck()).install();
+    let slides = gatekeeper(run);
+    await slides.edit([{ slideId: "s2", elementId: "t2", find: "Revenue", replace: "Income" }]);
+    pagesRead(provider);
+
+    let move = await slides.queued("moveSlides", ["s2"], "s3");
+
+    expect(pagesRead(provider)).toEqual([["s2", SLIDE_FIELDS], ["s3", LABEL_FIELDS]]);
+    expect(move.action).toMatchObject({
+      title: 'Move slide 2 ("Income")',
+      description: 'Moves slide 2 ("Income") to follow slide 3 ("Thanks"), keeping their order.',
+    });
+  });
+
+  it("names a queued copy by its source's title from label fields", async () => {
+    let provider = new SlidesProvider(deck()).install();
+    let slides = gatekeeper(run);
+    let copyId = (await slides.queued("duplicateSlide", "s2")).value as string;
+    pagesRead(provider);
+
+    // The copy is not Google's yet: its source is read, by label, and the fold copies that.
+    let move = await slides.queued("moveSlides", [copyId], null);
+
+    expect(pagesRead(provider)).toEqual([["s2", LABEL_FIELDS]]);
+    expect(move.action!.title).toBe('Move slide 3 ("Revenue")');
+
+    // A queued edit to the copy is checked against a whole copy, so its source is read whole.
+    let [copied] = await slides.slides(copyId);
+    let title = copied.elements.find(e => (e as ShapeElement).text === "Revenue")!;
+    await slides.edit([{ slideId: copyId, elementId: title.id, find: "Revenue", replace: "Income" }]);
+    pagesRead(provider);
+
+    let skip = await slides.queued("setSlidesSkipped", [copyId], true);
+
+    expect(pagesRead(provider)).toEqual([["s2", SLIDE_FIELDS]]);
+    expect(skip.action!.title).toBe('Skip slide 1 ("Income")');
+  });
+
+  it("refuses a skip of slides already skipped from label fields", async () => {
+    let skipped = deck();
+    skipped.slides![0].slideProperties!.isSkipped = true;
+    let provider = new SlidesProvider(skipped).install();
+    let slides = gatekeeper(run);
+    await slides.queued("setSlidesSkipped", ["s3"], true);
+    pagesRead(provider);
+
+    // The first slide is skipped as Google has it, and the third by the queued change.
+    expect((await slides.call("setSlidesSkipped", ["s1", "s3"], true)).error)
+      .toBe("Those slides are already skipped.");
+    expect((await slides.call("setSlidesSkipped", ["s2"], false)).error).toBe("None of those slides is skipped.");
+    expect(pagesRead(provider)).toEqual([["s1", LABEL_FIELDS], ["s3", LABEL_FIELDS], ["s2", LABEL_FIELDS]]);
+  });
+
+  it("reads only label fields to delete a slide, and to add one after a slide", async () => {
+    let numbered = layoutDeck();
+    numbered.slides![2].pageElements![0].shape!.text = text(["Part ", { slideNumber: "3" }]);
+    let provider = new SlidesProvider(numbered).install();
+    let slides = gatekeeper(run);
+    await slides.queued("moveSlides", ["s3"], null);
+    pagesRead(provider);
+
+    let create = await slides.queued("createSlide", "layout-title", "s1");
+
+    expect(pagesRead(provider)).toEqual([["s1", LABEL_FIELDS], ["layout-title", LAYOUT_PAGE_FIELDS]]);
+    expect(create.action!.description)
+      .toBe('Adds a slide with the layout "Title slide" after slide 2 ("Q3 review").');
+
+    // The queued move renumbers the slide it holds by label, whose title shows its number.
+    let remove = await slides.queued("deleteSlide", "s3");
+
+    expect(pagesRead(provider)).toEqual([["s3", LABEL_FIELDS]]);
+    expect(remove.action!.title).toBe('Delete slide 1 ("Part 1")');
+  });
+
+  it("reads whole the slides a text change and a copy name", async () => {
+    let provider = new SlidesProvider(deck()).install();
+    let slides = gatekeeper(run);
+
+    await slides.edit([{ slideId: "s2", elementId: "b2", find: "$10M", replace: "$12M" }]);
+    await slides.queued("duplicateSlide", "s3");
+
+    expect(pagesRead(provider)).toEqual([["s2", SLIDE_FIELDS], ["s3", SLIDE_FIELDS]]);
+  });
+});
+
 function background(target: object, value: unknown) {
   return { op: "setBackground", ...target, background: value };
 }
@@ -1095,9 +1269,9 @@ describe.each(RUNS)("Google Slides backgrounds and theme ($name)", run => {
     expect(action).toMatchObject({
       title: "Change slide 2 (\"Revenue\") and the theme",
       autoApprovable: false,
-      actionKind: { tag: "update-slides" },
+      actionKind: run.kind({ tag: "update-slides", label: "Slide changes that download images" }),
       descriptionIsComplete: true,
-      fields: [...run.file, { label: "Change 2: Background image URL", kind: "text", value: PICTURE_URL }],
+      fields: [...run.file, { label: "Change 2: Background image URL", kind: "inline", value: PICTURE_URL }],
     });
     expect(action!.description).toBe(
       "Makes 3 changes, all or none of which are applied:\n\n" +
@@ -1382,6 +1556,8 @@ describe("Google Slides stored layout", () => {
         kind: "editText",
         payload: {
           changes: [{ op: "editText", ...EDIT }], slides: { s2: { number: 2, title: "Revenue" } },
+          // What the approver is told the shape is, in place of its ID.
+          elements: { b2: "Revenue: $10M Margin: 20%" },
         },
       },
     });
@@ -1405,5 +1581,614 @@ describe("Google Slides stored layout", () => {
     await hooks().restartFacet(slides.facet);
 
     expect((await slides.edit([EDIT])).actionId).toBe(12);
+  });
+});
+
+describe("Google Slides replay cost", () => {
+  /** The changes queued in the first phase, each followed by a read. */
+  const N = 5;
+  const SLIDES = 100;
+  /** One fixture slide as the fake answers a full read of it asked compact: every slide is this size. */
+  const PAGE_BYTES = 32_196;
+  /** The same answer indented, as Google prints one not asked compact. */
+  const PAGE_INDENTED = 93_183;
+  /** One fixture slide as the fake answers a read of its label fields, asked compact. */
+  const LABEL_BYTES = 2_042;
+  /** The outline of the fixture deck, and its summary, asked compact as the client asks. */
+  const OUTLINE_BYTES = 12_526;
+  const SUMMARY_BYTES = 237_194;
+  /** One fixture slide's part of that summary, which is all a slide read only there holds. */
+  const SUMMARY_SLIDE_BYTES = 2_347;
+
+  /** What a phase is measured in, in the order the table prints them. */
+  const MEASURES = [
+    "pageClones", "cloneBytes", "pageFetches", "fetches", "responseBytes", "mostOpen", "indented",
+  ] as const;
+  type Measure = typeof MEASURES[number];
+  type Row = { phase: string; pending: number } & Record<Measure, number>;
+
+  const id = (number: number) => `s${String(number).padStart(3, "0")}`;
+  const EMU = (magnitude: number) => ({ magnitude, unit: "EMU" as const });
+  const GEOMETRY = {
+    size: { width: EMU(3_000_000), height: EMU(3_000_000) },
+    transform: { scaleX: 2.8402, scaleY: 1.1388, translateX: 311_700, translateY: 1_152_475, unit: "EMU" },
+  };
+  const INHERIT = { propertyState: "INHERIT" };
+  const SHAPE_PROPERTIES = {
+    shapeBackgroundFill: INHERIT, outline: INHERIT, shadow: INHERIT,
+    autofit: { autofitType: "NONE", fontScale: 1 },
+  };
+  const WHITE = { solidFill: { color: { rgbColor: { red: 1, green: 1, blue: 1 } }, alpha: 1 } };
+  const CELL_PROPERTIES = {
+    tableCellBackgroundFill: { propertyState: "NOT_RENDERED", ...WHITE }, contentAlignment: "TOP",
+  };
+  const GREY = 0.61960787;
+  const BORDER = {
+    tableBorderFill: { solidFill: { color: { rgbColor: { red: GREY, green: GREY, blue: GREY } }, alpha: 1 } },
+    weight: EMU(9525),
+    dashStyle: "SOLID",
+  };
+  const LEFT_TO_RIGHT = { style: { direction: "LEFT_TO_RIGHT" } };
+  const INDENTED = {
+    style: {
+      indentStart: { unit: "PT" as const }, indentFirstLine: { unit: "PT" as const }, direction: "LEFT_TO_RIGHT",
+    },
+  };
+
+  /**
+   * `element` with the size, transform and shape properties a live element carries. It is widened
+   * here, once: a live page holds fields the client's types leave out.
+   */
+  function live(element: { objectId?: string; shape?: object }): RestPageElement {
+    return {
+      ...element, ...GEOMETRY,
+      ...(element.shape ? { shape: { ...element.shape, shapeProperties: SHAPE_PROPERTIES } } : {}),
+    } as RestPageElement;
+  }
+
+  /** Paragraphs as a live text box holds them: each a marker, then one run that ends in its newline. */
+  function paragraphs(marker: NonNullable<RestTextElement["paragraphMarker"]>, lines: string[]): RestText {
+    let index = 0;
+    return {
+      textElements: lines.flatMap(line => {
+        let start = index;
+        index += line.length + 1;
+        let range = { ...(start === 0 ? {} : { startIndex: start }), endIndex: index };
+        return [{ ...range, paragraphMarker: marker }, { ...range, textRun: { content: `${line}\n`, style: {} } }];
+      }),
+    };
+  }
+
+  /** Where a cell or a cell edge is: Google omits a zero index. */
+  const located = (rowIndex: number, columnIndex: number) =>
+    ({ ...(rowIndex ? { rowIndex } : {}), ...(columnIndex ? { columnIndex } : {}) });
+
+  /** A grid of `rows` by `columns` cell edges, each with its location and border. */
+  function borders(rows: number, columns: number) {
+    return Array.from({ length: rows }, (_row, rowIndex) => ({
+      tableBorderCells: Array.from({ length: columns }, (_cell, columnIndex) =>
+        ({ location: located(rowIndex, columnIndex), tableBorderProperties: BORDER })),
+    }));
+  }
+
+  /**
+   * A slide the size of a live slide of a title, eight lines and a 6 x 5 table of empty cells, with
+   * a footer showing its number, padded so that every slide's page is the same size.
+   */
+  function largeSlide(number: number): RestSlide {
+    let page = id(number);
+    let line = (index: number) => `${page} line ${index}: ${"storage is the working state ".repeat(3)}`.slice(0, 87);
+    let fixture = slide(page, [
+      shape(`${page}-title`, paragraphs(LEFT_TO_RIGHT, [`Slide ${page}: the piece in hand`]),
+        { placeholder: "TITLE" }),
+      shape(`${page}-body`, paragraphs(INDENTED, Array.from({ length: 8 }, (_line, index) => line(index + 1))),
+        { placeholder: "BODY" }),
+      {
+        objectId: `${page}-table`,
+        table: {
+          rows: 6,
+          columns: 5,
+          tableColumns: Array.from({ length: 5 }, () => ({ columnWidth: EMU(1_447_800) })),
+          tableRows: Array.from({ length: 6 }, (_row, rowIndex) => ({
+            rowHeight: EMU(381_000),
+            tableRowProperties: { minRowHeight: EMU(381_000) },
+            tableCells: Array.from({ length: 5 }, (_cell, columnIndex) => ({
+              location: located(rowIndex, columnIndex), rowSpan: 1, columnSpan: 1,
+              tableCellProperties: CELL_PROPERTIES,
+            })),
+          })),
+          horizontalBorderRows: borders(7, 5),
+          verticalBorderRows: borders(6, 6),
+        },
+      },
+      shape(`${page}-number`, text([
+        { slideNumber: String(number) }, " of 100".padEnd(12 - String(number).length),
+      ])),
+    ].map(live));
+    let notes = fixture.slideProperties!.notesPage!;
+    notes.pageElements = notes.pageElements!.map(live);
+    return fixture;
+  }
+
+  const measured: Row[] = [];
+
+  afterAll(() => {
+    if (measured.length === 0) return;
+    let header = ["phase", ...MEASURES, "pending"];
+    let lines = measured.map(row =>
+      [row.phase, ...MEASURES.map(column => String(row[column])), String(row.pending)]);
+    let widths = header.map((title, column) =>
+      Math.max(title.length, ...lines.map(line => line[column].length)));
+    let print = (line: string[]) =>
+      line.map((cell, column) => column < 1 ? cell.padEnd(widths[column])
+        : cell.padStart(widths[column])).join("  ");
+    console.log([
+      "Google Slides replay cost",
+      `A deck of ${SLIDES} slides of ${PAGE_BYTES} bytes each as compact JSON, ${LABEL_BYTES} as ` +
+      `its label fields. ${N} changes are ` +
+      "queued, each followed by a read of the first 20 slides; then one more read of them, the " +
+      "outline, a queued move of 99 slides and a queued skip of 100, the oldest change approved, " +
+      "the newest rejected, and a read whose newest batch stopped at its second edit. cloneBytes " +
+      "is a slide's bytes for each of pageClones, or its label fields' where the slide cloned " +
+      "was read by label, or its part of the summary where it was read only there; mostOpen is " +
+      "the requests the fake had open at once, every slide of a read together; pending is the " +
+      "changes awaiting a decision after the phase.",
+      print(header), ...lines.map(print),
+    ].join("\n"));
+  });
+
+  it("counts what a queue over a large deck copies and fetches", async () => {
+    let provider = new SlidesProvider(
+      presentation(Array.from({ length: SLIDES }, (_slide, at) => largeSlide(at + 1)))).install();
+    let meter = meterFetches();
+    let slides = gatekeeper();
+
+    // The fixture is the size it claims, by the fake's own answers to a full read of one slide:
+    // a live slide of a title, eight lines and a 6 x 5 table is 31,474 bytes asked compact, as
+    // the client asks, and 91,566 indented, and the footer adds its own.
+    let page = async (query: string, fields = SLIDE_FIELDS) => (await (await provider.handle(new Request(
+      `https://slides.googleapis.com/v1/presentations/deck-1/pages/${id(50)}?fields=${fields}${query}`,
+    )))!.arrayBuffer()).byteLength;
+    let compact = await page("&prettyPrint=false");
+    expect(compact).toBeGreaterThan(30_000);
+    expect(compact).toBeLessThan(33_500);
+    expect(compact).toBe(PAGE_BYTES);
+    let indented = await page("");
+    expect(indented).toBeGreaterThan(87_000);
+    expect(indented).toBeLessThan(97_000);
+    expect(indented).toBe(PAGE_INDENTED);
+    // Its label fields are 1,780 bytes of that live slide, and the footer's box adds its own.
+    let label = await page("&prettyPrint=false", LABEL_FIELDS);
+    expect(label).toBeGreaterThan(1_700);
+    expect(label).toBeLessThan(2_400);
+    expect(label).toBe(LABEL_BYTES);
+    // A slide held only by the summary is its entry there: no read answers that entry alone.
+    let summary = await (await provider.handle(new Request(
+      `https://slides.googleapis.com/v1/presentations/deck-1?fields=${SUMMARY_FIELDS}&prettyPrint=false`,
+    )))!.json() as { slides: unknown[] };
+    expect(summary.slides).toHaveLength(SLIDES);
+    let summarised = new TextEncoder().encode(JSON.stringify(summary.slides[2])).byteLength;
+    expect(summarised).toBe(SUMMARY_SLIDE_BYTES);
+
+    // `cloneBytes` is not a running total: `phase` derives it from the phase's clones.
+    let totals = (): Record<Measure, number> => ({
+      ...editorCost, cloneBytes: 0,
+      pageFetches: provider.pageReads.length, fetches: meter.fetches,
+      responseBytes: meter.responseBytes, mostOpen: 0, indented: provider.indented.length,
+    });
+    let pending = async () => (await hooks().storedKeys(slides.facet, "slides"))
+      .filter(key => /^slides:action:\d+$/.test(key)).length;
+    /**
+     * Runs one phase and records what it added to each measure. `labelClones` of its clones are
+     * of a slide read by label, each of `LABEL_BYTES`, and `summaryClones` of a slide read only
+     * in the summary, each of `SUMMARY_SLIDE_BYTES`; the others are of a whole page.
+     */
+    let phase = async (
+      name: string, body: () => Promise<unknown>, labelClones = 0, summaryClones = 0,
+    ) => {
+      meter.mostOpen = 0;
+      let before = totals();
+      await body();
+      let after = totals();
+      let added = Object.fromEntries(
+        MEASURES.map(column => [column, after[column] - before[column]])) as Record<Measure, number>;
+      measured.push({
+        phase: name,
+        ...added,
+        cloneBytes: (added.pageClones - labelClones - summaryClones) * PAGE_BYTES +
+          labelClones * LABEL_BYTES + summaryClones * SUMMARY_SLIDE_BYTES,
+        mostOpen: meter.mostOpen,
+        pending: await pending(),
+      });
+    };
+    let first = Array.from({ length: 20 }, (_slide, at) => id(at + 1));
+    let every = Array.from({ length: SLIDES }, (_slide, at) => id(at + 1));
+    let read = async () => {
+      let outcome = await slides.call("getSlides", first);
+      expect(outcome.error).toBeUndefined();
+      return outcome.value as Slide[];
+    };
+    let title = (number: number, find: string, replace: string) =>
+      ({ slideId: id(number), elementId: `${id(number)}-title`, find, replace });
+    let body = (number: number, find: string, replace: string) =>
+      ({ slideId: id(number), elementId: `${id(number)}-body`, find, replace });
+    let ids: number[] = [];
+    let queue = async (submitted: Promise<{ actionId?: number }>) => {
+      ids.push((await submitted).actionId!);
+    };
+
+    await phase("queue N, a read after each", async () => {
+      for (let change of [
+        () => slides.edit([title(1, "piece", "part")]),
+        () => slides.edit([title(2, "piece", "part")]),
+        () => slides.queued("duplicateSlide", id(3)),
+        () => slides.queued("moveSlides", [id(SLIDES)], null),
+        () => slides.edit([body(1, "line 1:", "row 1:")]),
+      ]) {
+        await queue(change());
+        await read();
+      }
+    });
+    expect(ids).toHaveLength(N);
+    await phase("read", read);
+    // Its one clone of a slide read only in the summary is the queued copy of slide 3.
+    await phase("outline", async () => {
+      let outcome = await slides.call("getPresentation");
+      expect(outcome.error).toBeUndefined();
+    }, 0, 1);
+    // In both, a fold's one clone of a slide read by label is the queued copy of slide 3.
+    await phase("queue a move of 99",
+      () => queue(slides.queued("moveSlides", every.slice(0, 99), id(SLIDES))), 1);
+    await phase("queue a skip of 100", () => queue(slides.queued("setSlidesSkipped", every, true)), 1);
+    await phase("approve", async () => expect(await slides.apply(ids[0])).toBeNull());
+    await phase("reject", async () => expect(await slides.reject(ids.at(-1)!)).toBeNull());
+
+    // A batch of two edits to slide 4, whose second a collaborator leaves nothing to find for, in
+    // a text as long, so the page stays its size: the batch stops after its first edit wrote.
+    await queue(slides.edit([title(4, "piece", "part"), body(4, "line 8:", "row 8:")]));
+    provider.edit(held => {
+      let run = held.slides![3].pageElements![1].shape!.text!.textElements!
+        .find(element => element.textRun?.content?.includes("line 8:"))!.textRun!;
+      run.content = run.content!.replace("line 8:", "LINE 8:");
+    });
+    await phase("read, newest no longer applies", async () => {
+      // The batch stopped at its second edit, after its first wrote.
+      expect((await read())[3].queuedChangeConflict).toBe(
+        `Queued change ${ids.at(-1)} no longer applies, so it and the changes queued after it are ` +
+        "not shown: change 2 (editText): the text does not contain the text to find.");
+    });
+
+    let none = Object.fromEntries(MEASURES.map(column => [column, 0])) as Record<Measure, number>;
+    // Every read asks for compact JSON, so `indented` is 0 in every phase: the fake indents an
+    // answer that was not asked compact, and a read that forgot to ask would count here. A page is
+    // `PAGE_BYTES`, about a third of what it is indented. A fold clones a page once: the first
+    // time one of its batches edits it, or to make a queued copy of a slide it holds. A slide whose
+    // position a change shifts is not cloned to show its number. A slide a change only names is
+    // read by label, `LABEL_BYTES` in place of `PAGE_BYTES`.
+    // `mostOpen` is the requests the fake had open at once: a read asks for all its slides together,
+    // whole pages and labels alike, as many as the 20 a read and the 100 a change may name.
+    expect(measured).toEqual([
+      {
+        ...none, phase: "queue N, a read after each", pending: N,
+        // Queueing clones the slide a new batch edits, to check the batch on it (1, 1, 0, 0, 1),
+        // and, for the fifth, slide 1 in the fold before that, for the first batch: 4. Each read's
+        // fold clones a slide the pending batches edit once, and makes the pending copy: 1, 2, 3,
+        // 3 and 3, the fifth batch editing slide 1 as the first left it.
+        pageClones: 16, cloneBytes: 16 * PAGE_BYTES,
+        // One page to queue each change, the moved slide's by label, 20 for each read, and an
+        // outline with each. A read's 20 whole pages are asked for at once.
+        pageFetches: 105, fetches: 115,
+        responseBytes: 104 * PAGE_BYTES + LABEL_BYTES + 10 * OUTLINE_BYTES,
+        mostOpen: 20,
+      },
+      {
+        ...none, phase: "read", pending: N,
+        // Slides 1 and 2, which three pending batches edit, and the copy.
+        pageClones: 3, cloneBytes: 3 * PAGE_BYTES,
+        // The outline, then the 20 pages at once.
+        pageFetches: 20, fetches: 21, responseBytes: 20 * PAGE_BYTES + OUTLINE_BYTES,
+        mostOpen: 20,
+      },
+      {
+        ...none, phase: "outline", pending: N,
+        // The same three clones: slides 1 and 2 whole, and the copy of slide 3 as the summary
+        // holds it.
+        pageClones: 3, cloneBytes: 2 * PAGE_BYTES + SUMMARY_SLIDE_BYTES,
+        // The summary, then the two slides queued batches edit, together.
+        pageFetches: 2, fetches: 3, responseBytes: SUMMARY_BYTES + 2 * PAGE_BYTES,
+        mostOpen: 2,
+      },
+      {
+        ...none, phase: "queue a move of 99", pending: N + 1,
+        // All 100 slides are held: slides 1 and 2, which queued batches edit, whole, and the 98
+        // others by label. Per fold: 2 whole clones (slides 1 and 2, for their batches) and 1
+        // label clone (the queued copy of slide 3, read by label here).
+        pageClones: 3, cloneBytes: 2 * PAGE_BYTES + LABEL_BYTES,
+        // The 100 slides named, a mixed read: the two a queued batch edits whole and the 98 others
+        // by label, all at once after the outline.
+        pageFetches: 100, fetches: 101,
+        responseBytes: 2 * PAGE_BYTES + 98 * LABEL_BYTES + OUTLINE_BYTES,
+        mostOpen: 100,
+      },
+      {
+        ...none, phase: "queue a skip of 100", pending: N + 2,
+        // As the move: 2 whole clones and 1 label clone.
+        pageClones: 3, cloneBytes: 2 * PAGE_BYTES + LABEL_BYTES,
+        // The same mixed read: slides 1 and 2 whole and 98 labels, all 100 open at once.
+        pageFetches: 100, fetches: 101,
+        responseBytes: 2 * PAGE_BYTES + 98 * LABEL_BYTES + OUTLINE_BYTES,
+        mostOpen: 100,
+      },
+      {
+        ...none, phase: "approve", pending: N + 1,
+        // The edit is built again over a fresh read of its slide: one clone, the outline, the page,
+        // and the write, whose answer is 20 bytes.
+        pageClones: 1, cloneBytes: PAGE_BYTES,
+        pageFetches: 1, fetches: 3, responseBytes: OUTLINE_BYTES + PAGE_BYTES + 20,
+        mostOpen: 1,
+      },
+      // A rejection reads nothing.
+      { ...none, phase: "reject", pending: N },
+      {
+        ...none, phase: "read, newest no longer applies", pending: N + 1,
+        // The changes before the stopped batch write three pages, slides 2 and 1 and the copy,
+        // and the batch clones slide 4, which it wrote before it stopped. The deck is then put
+        // back as those changes made it by applying them again to what was fetched, which clones
+        // their three pages a second time: 3 twice, and 1.
+        pageClones: 7, cloneBytes: 7 * PAGE_BYTES,
+        // As `read`, less the 71 bytes slide 1 lost when the fake stored its approved edit as one run.
+        pageFetches: 20, fetches: 21, responseBytes: 20 * PAGE_BYTES + OUTLINE_BYTES - 71,
+        mostOpen: 20,
+      },
+    ]);
+  });
+});
+
+// What the preview of a presentation reads: the changes waiting on it, and its slides as drawn.
+describe("Google Slides preview", () => {
+  /** `layoutDeck()` with its second slide's shapes placed, and its title taking after the layout's. */
+  function placedDeck() {
+    let placed = layoutDeck();
+    let [title, body] = placed.slides![1].pageElements!;
+    Object.assign(title.shape!.placeholder!, { parentObjectId: "ltb-title" });
+    Object.assign(body, BOX);
+    return placed;
+  }
+  const EDIT = { slideId: "s2", elementId: "b2", find: "Revenue: $10M", replace: "Revenue: $12M" };
+  let pendingOf = async (slides: Slides) => {
+    let { value, observations } = await slides.call("getPendingChanges");
+    return { pending: value as unknown as PresentationPendingChanges, observations };
+  };
+  /** The drawings of `ids`, each with what lies behind it put back among its elements, and as read. */
+  let drawn = async (slides: Slides, ...ids: string[]) => {
+    let { value, error, observations } = await slides.call("readSlideDrawings", ids);
+    let read = value as unknown as SlideDrawings | undefined;
+    let whole = <T extends SlideDrawing["drawing"]>(slide: T): T => slide && {
+      ...slide, elements: [...(slide.behind ?? []).flatMap(at => read!.shared[at]), ...slide.elements],
+    };
+    let drawings = (read?.slides ?? []).map(({ drawing, saved, ...rest }): SlideDrawing =>
+      ({ ...rest, drawing: whole(drawing), ...(saved === undefined ? {} : { saved: whole(saved) }) }));
+    return { drawings, read, error, observations };
+  };
+  let wordsOf = (slide: SlideDrawing["drawing"], id: string) => {
+    let element = slide!.elements.find(found => found.id === id);
+    return element?.kind === "shape" ? element.text?.map(({ runs }) => runs.map(run => run.text).join("")) : undefined;
+  };
+
+  // What the code does is checked where it runs: the Workshop's browser test of the client.
+  it("declares the reads its types leave out, reading nothing", async () => {
+    new SlidesProvider(deck()).install();
+
+    let { value, observations } = await gatekeeper().call("getRenderingTypes");
+
+    expect(value).toContain("readSlideDrawings(slideIds: string[]): Promise<SlideDrawings>;");
+    expect(value).not.toContain("import ");
+    expect(observations).toEqual([]);
+  });
+
+  it("offers a preview", async () => {
+    new SlidesProvider(deck()).install();
+
+    let { description, files } = await hooks().slidesPreview(`slides-${++facetCount}`);
+
+    expect(description).toMatchObject({ hasGadgetUi: true });
+    expect(files.map(({ path }) => path)).toEqual(["client.js", "slide.js", "shapes.js", "ui/chrome.js"]);
+    expect(files[0].code).toContain("gadget.readSlideDrawings(");
+    expect(files[0].code).toContain("from './ui/chrome.js'");
+    expect(files[1].code).toContain("from './shapes.js'");
+  });
+
+  it("lists the pending changes oldest first, the slides each touches, and the deck before and after, as one read", async () => {
+    new SlidesProvider(deck()).install();
+    let slides = gatekeeper();
+    let edit = await slides.edit([EDIT]);
+    let removed = await slides.queued("deleteSlide", "s3");
+
+    let { pending, observations } = await pendingOf(slides);
+
+    expect(pending.changes).toEqual([
+      { id: edit.actionId, type: "updateSlides", slideIds: ["s2"], changes: [{ op: "editText", ...EDIT }] },
+      { id: removed.actionId, type: "deleteSlide", slideIds: ["s3"], slideId: "s3" },
+    ]);
+    expect(pending.savedPresentation.slides.map(({ id }) => id)).toEqual(["s1", "s2", "s3"]);
+    expect(pending.presentation.slides.map(({ id }) => id)).toEqual(["s1", "s2"]);
+    expect(observations.slice(STANDALONE.opened.length)).toEqual([
+      'Read the outline of "Quarterly review" as saved and with its pending changes, and those changes.',
+    ]);
+  });
+
+  it("marks a change the presentation no longer fits as stale, and those after it, and shows neither", async () => {
+    let provider = new SlidesProvider(deck()).install();
+    let slides = gatekeeper();
+    let first = await slides.edit([{ slideId: "s1", elementId: "t1", find: "Q3", replace: "Q4" }]);
+    let removed = await slides.queued("deleteSlide", "s3");
+    let later = await slides.edit([EDIT]);
+    provider.edit(d => { d.slides!.pop(); });
+
+    let { pending } = await pendingOf(slides);
+
+    expect(pending.changes.map(({ id, stale }) => [id, stale]))
+      .toEqual([[first.actionId, undefined], [removed.actionId, true], [later.actionId, true]]);
+    expect(pending.presentation.slides.map(({ id, title }) => [id, title])).toEqual([["s1", "Q4 review"], ["s2", "Revenue"]]);
+    let { drawings } = await drawn(slides, "s2");
+    expect(drawings[0]).not.toHaveProperty("saved");
+  });
+
+  it("leaves a change the listing calls stale out of the drawing of a slide the first stale one is not on", async () => {
+    let provider = new SlidesProvider(placedDeck()).install();
+    let slides = gatekeeper();
+    let first = await slides.edit([{ slideId: "s1", elementId: "t1", find: "Q3", replace: "Q4" }]);
+    let later = await slides.edit([EDIT]);
+    provider.edit(d => { d.slides![0].pageElements![0].shape!.text = text(["Annual review"]); });
+
+    let { pending } = await pendingOf(slides);
+    let { drawings } = await drawn(slides, "s2");
+
+    expect(pending.changes.map(({ id, stale }) => [id, stale])).toEqual([[first.actionId, true], [later.actionId, true]]);
+    expect(wordsOf(drawings[0].drawing, "b2")).toContain("Revenue: $10M");
+    expect(drawings[0]).not.toHaveProperty("saved");
+  });
+
+  it("draws a slide as saved and as its pending changes leave it, marking what they touch, as one read", async () => {
+    new SlidesProvider(placedDeck()).install();
+    let slides = gatekeeper();
+    let edit = await slides.edit([EDIT]);
+
+    let { drawings, observations } = await drawn(slides, "s2", "s1");
+
+    let [s2, s1] = drawings;
+    expect(drawings.map(({ slideId }) => slideId)).toEqual(["s2", "s1"]);
+    expect(wordsOf(s2.drawing, "b2")).toEqual(["Revenue: $12M", "Margin: 20%"]);
+    expect(wordsOf(s2.saved!, "b2")).toEqual(["Revenue: $10M", "Margin: 20%"]);
+    expect(s2.drawing!.elements.find(({ id }) => id === "b2")!.changes).toEqual([{ id: edit.actionId, op: "editText" }]);
+    expect(s2.saved!.elements.every(element => element.changes === undefined)).toBe(true);
+    // The layout's rule is behind the slide's own shapes, and its title placeholder gives the title its place.
+    expect(s2.drawing!.elements.map(({ id, from }) => [id, from])).toEqual([["ltb-rule", "layout"], ["t2", undefined], ["b2", undefined]]);
+    expect(s2.drawing!.elements[1].bounds).toEqual({ x: 30, y: 20, width: 500, height: 50 });
+    expect(s2.drawing!.speakerNotes).toBe("Mention the outlook");
+    // A slide no change touches is drawn once.
+    expect(s1).not.toHaveProperty("saved");
+    expect(observations.slice(STANDALONE.opened.length)).toEqual([
+      'Read how 2 slide(s) in "Quarterly review" are drawn, with their layouts and masters.',
+    ]);
+  });
+
+  it("returns what a layout puts behind its slides once, however many slides and copies show it", async () => {
+    let placed = placedDeck();
+    placed.slides![0].slideProperties!.layoutObjectId = "layout-title";
+    new SlidesProvider(placed).install();
+    let slides = gatekeeper();
+    await slides.edit([EDIT]);
+
+    let { read } = await drawn(slides, "s2", "s3", "s1");
+
+    expect(read!.shared.map(elements => elements.map(({ id, from }) => [id, from]))).toEqual([[["ltb-rule", "layout"]]]);
+    let [s2, s3, s1] = read!.slides;
+    expect([s2.drawing!.behind, s2.saved!.behind, s3.drawing!.behind]).toEqual([[0], [0], [0]]);
+    expect(s2.drawing!.elements.map(({ id }) => id)).toEqual(["t2", "b2"]);
+    // The first slide's layout puts nothing but its placeholders on it.
+    expect(s1.drawing).not.toHaveProperty("behind");
+  });
+
+  it("draws a slide a change deletes from the saved copy, and one a change adds from the pending copy", async () => {
+    new SlidesProvider(placedDeck()).install();
+    let slides = gatekeeper();
+    await slides.queued("deleteSlide", "s3");
+    let copy = (await slides.queued("duplicateSlide", "s2")).value as string;
+
+    let { drawings } = await drawn(slides, "s3", copy);
+
+    expect(drawings[0]).toMatchObject({ slideId: "s3", drawing: null, saved: { elements: expect.any(Array) } });
+    expect(drawings[1]).toMatchObject({ slideId: copy, saved: null });
+    expect(drawings[1].drawing!.elements.filter(({ from }) => !from)).toHaveLength(2);
+  });
+
+  // A freeform's outline and a preset's handles come from Drive's export of the saved deck, by
+  // the element's ID: so a shape keeps them through a move, and a copy of a slide takes its
+  // source's, while a shape that is not saved yet has none.
+  it("draws a moved or restyled shape, and a copied slide's, with the outline of the saved shape", async () => {
+    let placed = placedDeck();
+    let at = (x: number) => ({ ...BOX, transform: { ...BOX.transform, translateX: x * 12_700 } });
+    placed.slides![1].pageElements!.push(
+      { objectId: "free", ...at(30), shape: { shapeType: "CUSTOM" } }, { objectId: "arc", ...at(40), shape: { shapeType: "BLOCK_ARC" } });
+    let exported = (x: number, geometry: string) =>
+      drawnShape({ properties: transform(x * 12_700, 254_000, 6_350_000, 635_000) + geometry });
+    let pptx = buildDeck({ slides: [{ shapes: "" }, { shapes:
+      exported(30, '<a:custGeom><a:pathLst><a:path w="10" h="10"><a:moveTo><a:pt x="0" y="0"/></a:moveTo>' +
+        '<a:lnTo><a:pt x="10" y="10"/></a:lnTo></a:path></a:pathLst></a:custGeom>') +
+      exported(40, '<a:prstGeom prst="blockArc"><a:avLst><a:gd name="adj1" fmla="val 1"/><a:gd name="adj2" fmla="val 2"/>' +
+        '<a:gd name="adj3" fmla="val 3"/></a:avLst></a:prstGeom>'),
+    }, { shapes: "" }] });
+    let exports = 0;
+    new SlidesProvider(placed).install({ handle: async request => {
+      if (!request.url.startsWith("https://www.googleapis.com/drive/v3/files/deck-1/export?")) return undefined;
+      exports++;
+      return new Response(await pptx);
+    } });
+    let slides = gatekeeper();
+    let copy = (await slides.queued("duplicateSlide", "s2")).value as string;
+    await slides.queued("updateSlides", [
+      { op: "setBounds", slideId: "s2", elementId: "free", bounds: { x: 200 }, rotation: 30 },
+      { op: "updateShape", slideId: "s2", elementId: "arc", fill: "ACCENT1" },
+      { op: "createShape", slideId: "s2", ref: "new", shapeType: "BLOCK_ARC", bounds: { x: 0, y: 0, width: 50, height: 50 } },
+    ]);
+
+    let { drawings: [s2, copied] } = await drawn(slides, "s2", copy);
+
+    let paths = [{ width: 10, height: 10, ops: "ML", points: [0, 0, 10, 10] }];
+    let shapes = (slide: SlideDrawing["drawing"]) => slide!.elements.filter(({ from, kind }) => !from && kind === "shape").slice(2);
+    expect(shapes(s2.saved!)).toMatchObject([{ id: "free", paths, bounds: { x: 30 } }, { id: "arc", adjust: [1, 2, 3] }]);
+    let [free, arc, created] = shapes(s2.drawing);
+    expect(free).toMatchObject({ id: "free", paths, bounds: { x: 200 }, rotation: 30 });
+    expect(arc).toMatchObject({ id: "arc", adjust: [1, 2, 3] });
+    expect(created).toMatchObject({ shapeType: "BLOCK_ARC" });
+    expect(created).not.toHaveProperty("adjust");
+    expect(shapes(copied.drawing)).toMatchObject([{ shapeType: "CUSTOM", paths, bounds: { x: 30 } }, { shapeType: "BLOCK_ARC", adjust: [1, 2, 3] }]);
+    expect(shapes(copied.drawing).map(({ id }) => id)).not.toContain("free");
+    expect(exports).toBe(1);
+  });
+
+  // The new slide is in no export, but its layout is: under every saved slide laid over it.
+  it("draws what a layout puts behind a slide that is not saved yet with the outline the saved layout has", async () => {
+    let placed = placedDeck();
+    placed.layouts[1].pageElements[0].shape.shapeType = "ROUND_2_SAME_RECTANGLE";
+    let pptx = buildDeck({
+      slides: [{ shapes: "" }, { shapes: "" }, { shapes: "" }],
+      layoutShapes: drawnShape({ properties: transform(381_000, 254_000, 6_350_000, 635_000) +
+        '<a:prstGeom prst="round2SameRect"><a:avLst><a:gd name="adj1" fmla="val 50000"/><a:gd name="adj2" fmla="val 0"/></a:avLst></a:prstGeom>' }),
+    });
+    new SlidesProvider(placed).install({ handle: async request =>
+      request.url.startsWith("https://www.googleapis.com/drive/v3/files/deck-1/export?") ? new Response(await pptx) : undefined });
+    let slides = gatekeeper();
+    let created = (await slides.queued("createSlide", "layout-title-body", "s1")).value as string;
+
+    let { drawings: [added] } = await drawn(slides, created);
+
+    expect(added.saved).toBeNull();
+    expect(added.drawing!.elements.find(({ id }) => id === "ltb-rule")).toMatchObject({ from: "layout", adjust: [50_000, 0] });
+  });
+
+  it.each([[[]], [Array.from({ length: 11 }, (_, n) => `s${n}`)]])(
+    "refuses %# out-of-bounds counts of slides to draw, reporting no read",
+    async ids => {
+      new SlidesProvider(deck()).install();
+      let slides = gatekeeper();
+
+      let { error, observations } = await drawn(slides, ...ids);
+
+      expect(error).toContain("between 1 and 10 slides");
+      expect(observations.slice(STANDALONE.opened.length)).toEqual([]);
+    },
+  );
+
+  // The error says which IDs are not slides, which is itself something read from the deck.
+  it("authorizes the read before reporting a slide that is in neither copy", async () => {
+    new SlidesProvider(deck()).install();
+    let slides = gatekeeper();
+
+    let { error, observations } = await drawn(slides, "s1", "missing");
+
+    expect(error).toContain('No slide with ID "missing"');
+    expect(observations.slice(STANDALONE.opened.length)).toHaveLength(1);
   });
 });

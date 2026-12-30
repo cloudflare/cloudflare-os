@@ -468,6 +468,7 @@ describe('BlueprintLandingPage gatekeeper configuration', () => {
       initialResourceUrl: undefined,
       resourceUrlPattern: CALENDAR_PATTERN,
     }]))
+    expect(document.body.textContent).toContain(`Blueprint recommends: ${CREATOR_CALENDAR_URL}`)
     expect(document.body.textContent).toContain('calendar/creator%40example.com')
   })
 

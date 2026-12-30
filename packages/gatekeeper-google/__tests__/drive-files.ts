@@ -1,6 +1,7 @@
 /**
  * Google Drive's files as far as reaching native files through a Drive binding needs them: file
- * metadata, the batched scope reads a binding proves its reach with, and capabilities.
+ * metadata, the batched scope reads a binding proves its reach with, capabilities, and the
+ * account a write is queued as.
  */
 
 import type { ProviderFake } from "./slides-provider";
@@ -9,6 +10,7 @@ export const FOLDER_MIME = "application/vnd.google-apps.folder";
 export const DOC_MIME = "application/vnd.google-apps.document";
 export const SHEET_MIME = "application/vnd.google-apps.spreadsheet";
 export const SLIDES_MIME = "application/vnd.google-apps.presentation";
+export const SHORTCUT_MIME = "application/vnd.google-apps.shortcut";
 
 /** One file or folder. A capability that is a function is read when Drive is asked. */
 export type FakeDriveFile = {
@@ -25,7 +27,7 @@ export type Hold = { reached: Promise<void>; release(): void };
 
 export class DriveFiles implements ProviderFake {
   readonly files: Map<string, FakeDriveFile>;
-  /** Every request, as `GET <path>` or `BATCH <ids>`. */
+  /** Every request, as `GET <path>`, `BATCH <ids>` or `SHORTCUTS <folder id>`. */
   readonly requests: string[] = [];
   #held?: { reach(): void; released: Promise<void> };
 
@@ -50,6 +52,9 @@ export class DriveFiles implements ProviderFake {
   async handle(request: Request): Promise<Response | undefined> {
     let url = new URL(request.url);
     if (url.hostname !== "www.googleapis.com") return undefined;
+    if (url.pathname === "/drive/v3/about") {
+      return Response.json({ user: { permissionId: "perm-A", emailAddress: "me@example.com" } });
+    }
     if (url.pathname === "/batch/drive/v3") {
       let body = new TextDecoder().decode(await request.arrayBuffer());
       let ids = [...body.matchAll(/GET \/drive\/v3\/files\/([^?]+)\?/g)]
@@ -62,6 +67,16 @@ export class DriveFiles implements ProviderFake {
         await held.released;
       }
       return this.#batch(ids);
+    }
+    // A folder binding's lookup of a shortcut to a file that is not its child: the folder's
+    // untrashed shortcuts.
+    let query = url.searchParams.get("q") ?? "";
+    if (url.pathname === "/drive/v3/files" && query.includes(SHORTCUT_MIME)) {
+      let parent = /'([^']+)' in parents/.exec(query)?.[1] ?? "";
+      this.requests.push(`SHORTCUTS ${parent}`);
+      let files = [...this.files].filter(([, file]) => file.mimeType === SHORTCUT_MIME &&
+        !file.trashed && file.parents.includes(parent));
+      return Response.json({ files: files.map(([id, file]) => this.#json(id, file)) });
     }
     let match = /^\/drive\/v3\/files\/([^/]+)$/.exec(url.pathname);
     if (!match) return undefined;
@@ -84,7 +99,7 @@ export class DriveFiles implements ProviderFake {
       parents: file.parents, trashed: file.trashed ?? false,
       capabilities: {
         canListChildren: folder, canComment: file.canComment ?? !folder, canEdit, canShare: true,
-        canAddChildren: folder, canMoveItemWithinDrive: true,
+        canAddChildren: folder, canMoveItemWithinDrive: true, canCopy: !folder,
       },
     };
   }

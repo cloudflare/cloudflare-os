@@ -19,12 +19,20 @@ import {
   resourceTypeUrlPattern,
 } from "@gadgets/workshop-shared/gatekeeper";
 import { codeSpan } from "@gadgets/gatekeeper-kit/action-description";
+import {
+  advanceToOAuth, claimOAuth, isCurrentConnectAttempt, putInitiation,
+} from "@gadgets/gatekeeper-kit/connect-handshake";
+import { CONNECT_TIMEOUT_MS, NONCE_BYTES, generateNonce } from "@gadgets/gatekeeper-kit/connect-nonce";
 import { connectHandoffPageHtml, htmlResponse } from "@gadgets/gatekeeper-kit/connect-pages";
 import { commitStagedCredentials, stageCredentials } from "@gadgets/gatekeeper-kit/credential-stage";
 import { KvTtlCache } from "@gadgets/gatekeeper-kit/cache";
 import { clearCredentialExpiryLatch, notifyCredentialsExpiredOnce } from "@gadgets/gatekeeper-kit/credential-expiry";
 import { formatSubresourceId, parseSubresourceId } from "@gadgets/gatekeeper-kit/subresource-ids";
-import { CredentialCoordinator, CredentialsExpiredError } from "@gadgets/gatekeeper-kit/credentials";
+import {
+  CredentialCoordinator,
+  CredentialsExpiredError,
+  isConnectionSuperseded,
+} from "@gadgets/gatekeeper-kit/credentials";
 import {
   ZoomInfoApi,
   ZoomInfoApiError,
@@ -103,16 +111,14 @@ type Env = Cloudflare.Env & {
   ZOOMINFO_API_BASE_URL?: string;
 };
 
-type StoredNonce = {
-  value: string;
-  expiresAt: number;
-  stage: "initiation" | "oauth";
+type ConnectAttempt = {
   /**
    * Set when this flow reconnects an existing account, so its grant is staged rather than made
    * live. The mode travels with the flow instead of living on the account: committing one
    * reconnect while another is in flight must not change how that other flow lands.
    */
   reconnect?: true;
+  startedUnder?: string;
 };
 
 type StoredIdentity = {
@@ -147,10 +153,6 @@ type ZoomInfoGatekeeperImplProps = {
   userObjectId: string;
 };
 
-const NONCE_BYTES = 32;
-const INITIATION_NONCE_LIFETIME_MS = 10 * 60 * 1000;
-const OAUTH_NONCE_LIFETIME_MS = 10 * 60 * 1000;
-const CONNECT_TIMEOUT_MS = 60 * 60 * 1000;
 // Lookup taxonomies (industries, job functions, intent topics, entitled enrich fields, …) are
 // effectively static reference data, so we cache them per account binding for a day to avoid
 // re-fetching on every search. Dynamic reads (search/insights/summaries) are intentionally uncached.
@@ -186,6 +188,7 @@ const ACCOUNT_RESOURCE: SupportedResource = {
     "Whole-account access: lookup, company/contact/intent/scoop/news search, record enrichment " +
     "(consumes credits), recommendations, and account intelligence — subject to entitlements.",
   icon: { url: ZOOMINFO_LOGO_URL },
+  ownerOnly: true,
 };
 
 const SUPPORTED_RESOURCES: SupportedResource[] = [ACCOUNT_RESOURCE];
@@ -224,23 +227,6 @@ const NOT_CONFIGURED_HTML = `<!DOCTYPE html>
 // description's prose and the title: one code span, so no name can open Markdown or HTML there.
 function fieldList(names: readonly (string | number)[]): string {
   return names.length ? codeSpan(names.join(", ")) : "(none)";
-}
-
-function hexEncode(bytes: Uint8Array): string {
-  return [...bytes].map(byte => byte.toString(16).padStart(2, "0")).join("");
-}
-
-function generateNonce(): string {
-  return hexEncode(crypto.getRandomValues(new Uint8Array(NONCE_BYTES)));
-}
-
-function constantTimeEqual(a: string, b: string): boolean {
-  const encoder = new TextEncoder();
-  const bufA = encoder.encode(a);
-  const bufB = encoder.encode(b);
-  // Both values are fixed-length random hex nonces, so length carries no secret.
-  if (bufA.byteLength !== bufB.byteLength) return false;
-  return crypto.subtle.timingSafeEqual(bufA, bufB);
 }
 
 function getBaseUrl(env: Env): string {
@@ -478,21 +464,13 @@ export class UserAccount extends DurableObject<Env> {
       await this.ctx.storage.setAlarm(Date.now() + CONNECT_TIMEOUT_MS);
     }
     this.ctx.storage.kv.put("callback", callback);
-    this.ctx.storage.kv.put<StoredNonce>("nonce", {
-      value: initiationNonce,
-      expiresAt: Date.now() + INITIATION_NONCE_LIFETIME_MS,
-      stage: "initiation",
-    });
+    putInitiation(this.ctx.storage.kv, initiationNonce, Date.now());
   }
 
   async prepareReconnect(initiationNonce: string): Promise<void> {
     clearCredentialExpiryLatch(this.ctx.storage.kv);
-    this.ctx.storage.kv.put<StoredNonce>("nonce", {
-      value: initiationNonce,
-      expiresAt: Date.now() + INITIATION_NONCE_LIFETIME_MS,
-      stage: "initiation",
-      reconnect: true,
-    });
+    putInitiation<Pick<ConnectAttempt, "reconnect">>(this.ctx.storage.kv, initiationNonce, Date.now(),
+      { reconnect: true });
   }
 
   /**
@@ -502,20 +480,12 @@ export class UserAccount extends DurableObject<Env> {
   async beginOAuthFlow(
     initiationNonce: string,
   ): Promise<{ oauthNonce: string; codeChallenge: string } | null> {
-    const stored = this.ctx.storage.kv.get<StoredNonce>("nonce");
-    if (!stored || stored.stage !== "initiation" || Date.now() >= stored.expiresAt ||
-        !constantTimeEqual(stored.value, initiationNonce)) {
-      return null;
-    }
-    const oauthNonce = generateNonce();
     const codeVerifier = generateCodeVerifier();
     const codeChallenge = await deriveCodeChallenge(codeVerifier);
-    this.ctx.storage.kv.put<StoredNonce>("nonce", {
-      value: oauthNonce,
-      expiresAt: Date.now() + OAUTH_NONCE_LIFETIME_MS,
-      stage: "oauth",
-      reconnect: stored.reconnect,
-    });
+    const oauthNonce = advanceToOAuth<ConnectAttempt>(this.ctx.storage.kv, initiationNonce, Date.now(),
+      () => ({ startedUnder: this.#creds.connectionGeneration() }));
+    if (oauthNonce === null) return null;
+    // In its own key, as before the kit handshake, so a rolled-back worker still finds it.
     this.ctx.storage.kv.put("codeVerifier", codeVerifier);
     return { oauthNonce, codeChallenge };
   }
@@ -525,21 +495,21 @@ export class UserAccount extends DurableObject<Env> {
    * null when the callback's nonce doesn't match.
    */
   async acceptAuthCode(code: string, oauthNonce: string): Promise<ConnectHandoff | null> {
-    const stored = this.ctx.storage.kv.get<StoredNonce>("nonce");
-    if (!stored || stored.stage !== "oauth" || Date.now() >= stored.expiresAt ||
-        !constantTimeEqual(stored.value, oauthNonce)) {
-      return null;
-    }
-    const codeVerifier = this.ctx.storage.kv.get<string>("codeVerifier");
+    const kv = this.ctx.storage.kv;
+    const attempt = claimOAuth<ConnectAttempt>(kv, oauthNonce, Date.now());
+    if (attempt === null) return null;
+    const codeVerifier = kv.get<string>("codeVerifier");
+    kv.delete("codeVerifier");
     if (!codeVerifier) return null;
-    this.ctx.storage.kv.delete("nonce");
-    this.ctx.storage.kv.delete("codeVerifier");
 
     ensureConfigured(this.env);
-    const callback = this.ctx.storage.kv.get<Fetcher<GatekeeperConnectCallback>>("callback");
+    const callback = kv.get<Fetcher<GatekeeperConnectCallback>>("callback");
     if (!callback) {
       throw new Error("Took too long to complete authorization. Please try again.");
     }
+
+    // An attempt begun before `startedUnder` was recorded is fenced from here on instead.
+    const startedUnder = attempt.startedUnder ?? this.#creds.connectionGeneration();
 
     const oauth = resolveOAuthConfig(this.env);
     const grant = await exchangeAuthCode(
@@ -569,15 +539,29 @@ export class UserAccount extends DurableObject<Env> {
       userId,
     };
 
+    if (kv.get("callback") === undefined) {
+      throw new Error("The ZoomInfo account was disconnected while it was being authorized. Please connect it again.");
+    }
+
     let handoff: ConnectHandoff;
-    if (stored.reconnect) {
+    if (attempt.reconnect) {
+      if (!isCurrentConnectAttempt(kv, oauthNonce)
+        || !this.#creds.isCurrentConnection(startedUnder)) {
+        throw new Error("This ZoomInfo account was reconnected again while this reconnect was finishing, so this one was discarded.");
+      }
       // The reconnect URL is a bearer capability, so the new grant is only staged until the Workshop
       // has confirmed the browser that finished the flow is the owner's (see commitReconnect). Bound
       // gadgets keep reading the current token meanwhile.
-      const stageId = stageCredentials(this.ctx.storage.kv, storedGrant, Date.now());
+      const stageId = stageCredentials(kv, storedGrant, Date.now());
       handoff = await callback.reconnectComplete(stageId);
     } else {
-      this.#creds.connect(storedGrant);
+      try {
+        this.#creds.connect(storedGrant, { ifGeneration: startedUnder });
+      } catch (error) {
+        if (!isConnectionSuperseded(error)) throw error;
+        throw new Error("The ZoomInfo account was disconnected while it was being authorized. Please connect it again.",
+          { cause: error });
+      }
       try {
         const props: ZoomInfoGatekeeperImplProps = { userObjectId: this.ctx.id.toString() };
         handoff = await callback.complete(this.ctx.exports.GatekeeperUserImpl({ props }));

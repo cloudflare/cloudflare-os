@@ -5,15 +5,22 @@ export type { CalendarAvailabilityMode } from "../calendar-types";
 
 export type CalendarConfiguratorValues = {
   calendarId?: string | null;
+  /**
+   * Whether write access is withheld for the selected calendar: `"readOnly"` when confirmed
+   * reader-only, `"unknown"` while writability is pending or unconfirmed, absent/null when writable.
+   */
+  writeRestriction?: "readOnly" | "unknown" | null;
   availabilityMode?: CalendarAvailabilityMode | null;
+  /** `read` keeps the connection to reading; `write` lets it change events the account can edit. */
+  access?: "read" | "write" | null;
 }
 
 export interface CalendarConfiguratorRpc {
-  /** List writable calendars matching the search query. */
+  /** List readable calendars matching the search query. */
   listCalendars(query: string): Promise<ConfiguratorOption[]>;
 
-  /** Return whether the connected account can write the exact calendar. */
-  canWriteCalendar(calendarId: string): Promise<boolean>;
+  /** Return the connected account's access level on the exact calendar. */
+  getCalendarAccess(calendarId: string): Promise<"none" | "read" | "write">;
 
   /** Resolve the connected account's primary calendar to its stable calendar ID. */
   getPrimaryCalendarId(): Promise<string>;

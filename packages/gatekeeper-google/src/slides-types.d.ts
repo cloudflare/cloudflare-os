@@ -1,5 +1,6 @@
 import type {
-  GooglePresentationReadSession, ParagraphFormat, SlideBounds, SlideColor, ThemeColorName,
+  GooglePresentationReadSession, ParagraphFormat, PresentationInfo, SlideBounds, SlideColor,
+  ThemeColorName,
 } from "./slides-read-types";
 export type * from "./slides-read-types";
 
@@ -245,6 +246,37 @@ export type SlideChange =
   | { op: "setThemeColors"; masterId: string; colors: Partial<Record<ThemeColorName, string>> };
 
 /**
+ * A pending change, for the preview: the session method that made it, as `type`, with its
+ * arguments. An `updateSlides` change that creates an element names it by `id`, the ID the element
+ * will have, in place of `ref`.
+ */
+export type PresentationPendingChange = {
+  /** Changes apply in this order. */
+  id: number;
+  /** Set when the presentation no longer fits it, or a change before it: it is in neither copy. */
+  stale?: true;
+  /** The slides it touches: for a change to a layout or master, every slide made from it. */
+  slideIds: string[];
+} & (
+  | { type: "updateSlides"; changes: (SlideChange & { id?: string })[] }
+  | { type: "duplicateSlide"; slideId: string; newSlideId: string }
+  | { type: "deleteSlide"; slideId: string }
+  | { type: "moveSlides"; after: string | null }
+  | { type: "createSlide"; layoutId: string; after?: string | null; newSlideId: string }
+  | { type: "setSlidesSkipped"; skipped: boolean }
+);
+
+/** What `getPendingChanges()` returns. */
+export type PresentationPendingChanges = {
+  /** Oldest first. */
+  changes: PresentationPendingChange[];
+  /** As Google Slides has it saved. */
+  savedPresentation: PresentationInfo;
+  /** As `getPresentation()` returns it, with the changes applied. */
+  presentation: PresentationInfo;
+};
+
+/**
  * Read/write access to one Google Slides presentation: one bound directly, or one a Google Drive
  * binding with read and write access opened.
  *
@@ -275,10 +307,9 @@ export interface GooglePresentationSession extends GooglePresentationReadSession
    * takes all 12 at once, so the others are sent as the master has them when the batch is
    * applied. Which layout a slide is made from cannot be changed.
    *
-   * The user may let a batch apply without asking unless it deletes an element or a table's rows
-   * or columns, or adds an image, replaces one, or sets a picture background, which Google
-   * downloads from the URL. Such a batch always waits for approval, so queue changes that need not
-   * apply together as separate batches.
+   * The user may let a batch apply without asking unless it adds an image, replaces one, or sets
+   * a picture background, which Google downloads from the URL. Such a batch always waits for
+   * approval, so queue changes that need not apply together as separate batches.
    *
    * Reads show the changes as if applied, except what only Google can work out: a new element
    * reads with just what the change sets until it is applied, and an image's fitted size, the
@@ -299,7 +330,7 @@ export interface GooglePresentationSession extends GooglePresentationReadSession
   /**
    * Queue deleting a slide. Deleting the last slide of any master but the presentation's first
    * removes that master's layouts from `PresentationInfo.layouts`, as Google deletes them with it.
-   * This always waits for approval.
+   * The user may let this apply without asking.
    */
   deleteSlide(slideId: string): Promise<void>;
 
@@ -327,4 +358,18 @@ export interface GooglePresentationSession extends GooglePresentationReadSession
    * them again. Reads show it as `SlideSummary.skipped`. The user may let this apply without asking.
    */
   setSlidesSkipped(slideIds: string[], skipped: boolean): Promise<void>;
+
+  /**
+   * For the preview: the pending changes, with the presentation as saved and as
+   * `getPresentation()` returns it. To read the presentation, call `getPresentation()`.
+   */
+  getPendingChanges(): Promise<PresentationPendingChanges>;
+
+  /**
+   * Return the declarations of the reads that these types leave out, as TypeScript: those that
+   * give what it takes to render the presentation as Google draws it, `readSlideDrawings()`,
+   * `readPicture()`, `listFonts()` and `readFont()`. Call it before writing or changing code that
+   * renders the presentation.
+   */
+  getRenderingTypes(): Promise<string>;
 }

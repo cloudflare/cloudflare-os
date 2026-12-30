@@ -89,6 +89,14 @@ describe('buildBrowserTree', () => {
     expect(tree.leaves.get('bin/run')).toBe('executable')
   })
 
+  it('follows the chat across a submodule: a gitlink it set, and a file that replaced one', () => {
+    const tree = buildBrowserTree(
+      BASE, ['README.md', 'deps/lib', 'vendor'], new Set(), new Set(['README.md', 'deps/lib']))
+    expect(tree.leaves.get('README.md')).toBe('submodule')
+    expect(tree.leaves.get('deps/lib')).toBe('submodule')
+    expect(tree.leaves.get('vendor')).toBe('file')
+  })
+
   it('a present path wins over a removal of the same path', () => {
     // The caller keeps these disjoint, but a set beats a tombstone if they ever overlap.
     const tree = buildBrowserTree(BASE, ['README.md'], new Set(['README.md']))
@@ -166,6 +174,16 @@ describe('fileChangeStatus', () => {
     expect(fileChangeStatus('y', { kind: 'text', text: 'x' }, true)).toBe('modified')
     expect(fileChangeStatus('x', { kind: 'text', text: 'x' }, true)).toBe('unchanged')
     expect(fileChangeStatus('x', { kind: 'unreadable', message: 'binary' }, true)).toBe('modified')
+  })
+
+  it('compares a submodule by the commit it pins', () => {
+    const pinned = { kind: 'unreadable' as const, message: 'vendor is a submodule', commitId: '1'.repeat(40) }
+    expect(fileChangeStatus({ commitId: '1'.repeat(40) }, pinned, true)).toBe('unchanged')
+    expect(fileChangeStatus({ commitId: '2'.repeat(40) }, pinned, true)).toBe('modified')
+    expect(fileChangeStatus('x', pinned, true)).toBe('modified')
+    // A symlink names no commit, so no submodule set over it is unchanged.
+    expect(fileChangeStatus({ commitId: '1'.repeat(40) }, { kind: 'unreadable', message: 'vendor is a symlink' }, true))
+      .toBe('modified')
   })
 })
 

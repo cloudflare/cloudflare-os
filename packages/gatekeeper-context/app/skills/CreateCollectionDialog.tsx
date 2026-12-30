@@ -104,7 +104,7 @@ export const CreateCollectionDialog = ({
         if (!isOpen && gitSetup) onCreated();
       }}
     >
-      <Dialog className="w-[min(520px,calc(100vw-32px))]! bg-kumo-base p-0 top-[10%]! translate-y-0!" size="sm">
+      <Dialog className="p-0 sm:w-[520px]" size="sm">
         <div className="flex items-center justify-between gap-4 border-b border-kumo-line px-4 py-4 sm:px-6">
           <Dialog.Title className="text-[17px] leading-6 font-medium tracking-[-0.35px] text-kumo-default">
             {gitSetup ? "Set up Git mirror" : "Add collection"}

@@ -7,6 +7,7 @@ import { promisify } from "node:util";
 import { runInNewContext } from "node:vm";
 import { after, before, describe, it } from "node:test";
 import ts from "typescript6"; // JS compiler API (decodeMappings); see configurator-ui/build/module.ts
+import googleViteConfig from "../packages/gatekeeper-google/vite.config.ts";
 
 // The builder's own concerns: which env it reads, what it writes beside the generated HTML for
 // error reporting, and how that lines up with what the frame runs. The runtime it embeds, and the
@@ -332,7 +333,7 @@ const SHARED_CONFIGURATOR_SPECIFIER = "@gadgets/scripts/gatekeeper-configurator"
  * `gatekeeper-slack`: a local `vp run -F <pkg> build` still looks right, which is the trap.
  */
 describe("configurator task wiring", () => {
-  it("builds Google's configurators before either supported test route", async () => {
+  it("builds Google's configurators before every supported test route", async () => {
     const manifest = JSON.parse(await readFile(
       "packages/gatekeeper-google/package.json", "utf8",
     ));
@@ -340,14 +341,16 @@ describe("configurator task wiring", () => {
       manifest.scripts["test:run"],
       "vp run -F @gadgets/google-gatekeeper build:configurator && " +
         "vitest run && vitest run -c vitest.worker.config.ts && " +
-        "vitest run -c vitest.docs-worker.config.ts",
+        "vitest run -c vitest.docs-worker.config.ts && vitest run -c vitest.browser.config.ts",
     );
 
-    const config = await readFile("packages/gatekeeper-google/vite.config.ts", "utf8");
-    assert.match(
-      config,
-      /test:\s*\{\s*\.\.\.vitestTask\(\[[\s\S]*?\]\),\s*dependsOn:\s*\["build:configurator"\],?\s*\}/,
-    );
+    // `test` runs every pass, and CI splits it into `test:unit` and `test:browser`. The passes
+    // that load the gatekeeper's modules read the built configurators; the browser pass runs only
+    // the previews' client code, which needs none.
+    const tasks = googleViteConfig.run.tasks;
+    for (const name of ["test", "test:unit"] as const) {
+      assert.deepEqual(tasks[name].dependsOn, ["build:configurator"], `${name} task`);
+    }
   });
 
   it("routes every package the builder builds through the shared task", async () => {

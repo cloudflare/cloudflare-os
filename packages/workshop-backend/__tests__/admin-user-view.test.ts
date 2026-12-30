@@ -492,6 +492,15 @@ describe("opening an admin user view", () => {
     expect(records[0]!.at.getTime()).toBeLessThanOrEqual(Date.now());
   }));
 
+  it("records no argument of a call through the admin connection, the open's lifetime included",
+      () => withAccount(async user => {
+    await seed(user);
+    await answersOf(await open(user, { via: "gatekeeper" }));
+    let records = await recordsOf(user.id);
+    expect(records.map(r => [r.method, r.via, r.args]))
+        .toStrictEqual(ADMIN_USER_METHODS.map(method => [method, "gatekeeper", {}]));
+  }));
+
   it("exposes no method but the ones the audit names", () => withAccount(async user => {
     await createAccount(user);
     // Called inside the object, the open returns the view itself and not a stub.

@@ -1190,7 +1190,7 @@ function BlueprintScreenshotHero({
         )}
       />
       <Dialog
-        className="responsive-dialog !z-[1200] !w-[min(1120px,calc(100vw-32px))] overflow-hidden bg-kumo-base p-0"
+        className="responsive-dialog !z-[1200] flex flex-col p-0 sm:w-[1120px]"
         size="lg"
       >
         <Dialog.Title className="sr-only">Screenshot of {title}</Dialog.Title>
@@ -1205,11 +1205,12 @@ function BlueprintScreenshotHero({
             </WorkshopIconButton>
           )}
         />
-        <div className="p-3 sm:p-4">
+        {/* Shrinks with the dialog, whose height Kumo caps to the viewport, so the whole image shows. */}
+        <div className="flex min-h-0 p-3 sm:p-4">
           <img
             src={screenshotUrl}
             alt={`Screenshot of ${title}`}
-            className="max-h-[calc(var(--app-height)-96px)] w-full rounded-xl object-contain"
+            className="min-h-0 w-full rounded-xl object-contain"
           />
         </div>
       </Dialog>
@@ -1555,15 +1556,6 @@ function removeUnavailableGatekeeperAssignments(
   return next
 }
 
-function formatSuggestedResource(resourceUrl: string): string {
-  try {
-    const path = new URL(resourceUrl).pathname.replace(/^\/+|\/+$/g, '')
-    return path || resourceUrl
-  } catch {
-    return resourceUrl
-  }
-}
-
 // A started configurator frame and the account it was started on.
 type FrameState = { key: number, frame: ResourceConfiguratorFrame, accountId: number }
 
@@ -1803,7 +1795,7 @@ function BlueprintGatekeeperBindingField({
         <div className="space-y-2.5">
           {binding.resourceUrl && (
             <p className="m-0 pl-[2px] text-[12px] leading-4 font-normal tracking-[-0.2px] text-kumo-subtle">
-              Blueprint recommends: <span className="break-all text-kumo-default">{formatSuggestedResource(binding.resourceUrl)}</span>
+              Blueprint recommends: <span className="break-all text-kumo-default">{binding.resourceUrl}</span>
             </p>
           )}
 

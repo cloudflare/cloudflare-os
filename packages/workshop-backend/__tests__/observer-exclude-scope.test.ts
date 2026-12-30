@@ -70,7 +70,7 @@ async function withImpl(
       },
     });
     impl.storage.observers.put(
-        { profileId: CAROL, observerId: OBSERVER_ID, accountChoices: { [GATEKEEPER_ID]: 10 } });
+        { profileId: CAROL, observerId: OBSERVER_ID, accountChoices: { [GATEKEEPER_ID]: { accountId: 10 } } });
 
     await fn(impl, removals);
   });
@@ -120,9 +120,9 @@ describe("excludeObservers against the observer's forward reach", () => {
 
   it("a use collaborator whose gadgets don't reach the connection is de-registered",
       () => withImpl({ role: "use", gadgetIds: [101] }, async (impl, removals) => {
-    // Another gadget binds the connection, but hers does not: a legacy connection's exclusion
-    // spans the connection, yet she holds nothing that reads it, so her stale registration must
-    // not block the read. She keeps her record (she is still a collaborator).
+    // Another gadget binds the connection, but hers does not: the exclusion spans the
+    // connection, yet she holds nothing that reads it, so her stale registration must not block
+    // the read. She keeps her record (she is still a collaborator).
     bindIntoGadget(impl);
     seedGadget(impl, 101);
 
@@ -165,7 +165,7 @@ describe("excludeObservers against the observer's forward reach", () => {
     // of scope, so the observation is allowed and both removals go out; neither record is touched.
     seedGadget(impl, 100);
     impl.storage.observers.put(
-        { profileId: "dave", observerId: "obs-dave", accountChoices: { [GATEKEEPER_ID]: 11 } });
+        { profileId: "dave", observerId: "obs-dave", accountChoices: { [GATEKEEPER_ID]: { accountId: 11 } } });
     let sharing = fakeSharing({ [CAROL]: GADGET_100, dave: GADGET_100 });
     impl.getSharingManager = async () => sharing;
 

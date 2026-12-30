@@ -1,5 +1,5 @@
 import {describe, expect, it} from "vitest";
-import {formatGrep, matchBlob, matchLines, MAX_SEARCHED_LINE_CHARS, scanWorkpieceForGrep, type GrepScan} from "../src/grep";
+import {formatGrep, grepPattern, matchBlob, matchLines, MAX_SEARCHED_LINE_CHARS, scanWorkpieceForGrep, type GrepScan} from "../src/grep";
 import {BlobReader, BlobWriter, CHUNK_MAX_SIZE, type ChunkStore} from "../src/git-chunked-blob";
 import {encodeLooseObject} from "../src/git-codec";
 import type {GitObjectRecord} from "../src/storage-schema/overseer-storage";
@@ -21,6 +21,14 @@ describe("grep", () => {
   it("anchors on the line, not its CRLF ending", () => {
     expect(matchLines("alpha\r\nneedle\r\nneedle too\r\n", /needle$/))
         .toEqual([{line: 2, text: "needle"}]);
+  });
+
+  it("takes a leading (?i) as the case-insensitive flag", () => {
+    expect(grepPattern("(?i)reading guide|readingGuide|collaps")).toEqual(/reading guide|readingGuide|collaps/i);
+    expect(grepPattern("(?si)a.b")).toEqual(/a.b/is);
+    expect(() => grepPattern("a(?i)b")).toThrow(SyntaxError);
+    expect(grepPattern("(?i:A)b")).toEqual(/(?i:A)b/);
+    expect(() => grepPattern("(?x)a")).toThrow(SyntaxError);
   });
 
   it("keeps whole lines under the cap, notes included, and says how many were dropped", () => {

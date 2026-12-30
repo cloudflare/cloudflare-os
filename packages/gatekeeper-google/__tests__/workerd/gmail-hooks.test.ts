@@ -122,6 +122,9 @@ function mockGmail(): MockGmail {
         ? {sub: "other-subject", email: OTHER_ACCOUNT}
         : {sub: "account-subject", email: MAILBOX});
     }
+    if (url.href === "https://gmail.googleapis.com/gmail/v1/users/me/settings/sendAs") {
+      return json({sendAs: [{sendAsEmail: MAILBOX, isPrimary: true, isDefault: true}]});
+    }
     if (url.hostname === "cloudidentity.googleapis.com") {
       if (url.pathname === "/v1/groups:lookup") return json({name: "groups/0team"});
       if (url.pathname === "/v1/groups/0team") {

@@ -40,6 +40,16 @@ belongs to the invocation that opened it, and once a Durable Object invocation h
 event the object receives ends its trace. So a turn keeps all its spans only while the request that
 started it (usually the browser session) stays open.
 
+## Agents and their runs
+
+A run is a chat an agent spawner started (`isAgentRun`). It records its spawner (`spawnerId`),
+which is its agent, and the gadget whose code started it (`spawnedByGadgetId`); a gadget's hook
+firing cannot be told from its UI, so no run names a hook. A legacy run may carry only its
+spawner's name (`spawnerName`), and a run not started by a gadget has no gadget id.
+`listChats()` pages by kind and by spawner off the chatMeta `byListing` index, and
+`listAgentSpawners()` lists each spawner with every gadget bound to it, leaving out bindings
+still provisional to any chat but the one asked about.
+
 ## Auto-provisioned gatekeepers
 
 A gatekeeper may declare `VendorDescription.autoProvisionsAccount`: it can mint a connected account
@@ -90,11 +100,18 @@ them:
 - Admin operations are exposed as an `AdminApi` capability obtained via
   `AuthenticatedApi.getAdminApi()` (returns null for non-admins). The admin check
   (`isDeploymentAdmin()` in `src/auth/config.ts`) runs once when the capability is minted, so the
-  individual methods don't re-check, except for inspection: `inspectWorkspace()`, `inspectUser()`,
+  individual methods don't re-check, except for the feedback report methods, which re-check
+  `isDeploymentAdmin()` on every call, and for inspection: `inspectWorkspace()`, `inspectUser()`,
   the `openForAdmin()` of the Overseer and of the user object, and every `AdminWorkspaceView` and
   `AdminUserView` call re-check `isDeploymentAdmin()` and the view's expiry, and record each call
   before anything it read leaves the server (`src/admin-view.ts`).
-- Every `AdminApi` setter is recorded in the deployment-wide audit log before it takes effect: each
+- The admin connection (`src/admin-gatekeeper.ts`) wraps each read of `AdminBinding` and the two
+  views by hand, so a method added to them needs its wrapper and observation there; its write and
+  feedback report writes are actions (`src/admin-gatekeeper-actions.ts`), and its watcher of
+  feedback reports is the store's hook, delivered by `AdminReportHookController`. It is turned off
+  under `ADMIN_CONNECTION_ID` in `disabledGatekeepers` (`adminConnectionEnabled()`).
+- Every `AdminApi` setter, except those that write to a feedback report, is recorded in the
+  deployment-wide audit log before it takes effect: each
   `AdminSettings` mutator takes a trailing `AdminSettingActor` and writes through
   `#mutateAdminConfig()`, which records the diff before storing it (the site logo and featured
   blueprints, which live outside `AdminConfig`, record explicitly first). A change whose record
@@ -126,5 +143,7 @@ For private read horizons, source-to-user fanout and notification recovery, read
 [the unread-state design](../../docs/user-unread-state.md). All unread-related data flows from
 Workspace DO to User DO: individual read commands use an authorized open workspace session;
 bulk read actions and unread queries use only local User DO state. Never add a User DO callback
-to the workspace for unread state or metadata. The workspace checks existing observer admission
-locally before fanout, without re-enrolling observers or calling gatekeeper verifiers per message.
+to the workspace for unread state or metadata. The workspace checks observer admission locally
+before fanout, without re-enrolling observers or calling verifiers per message; a collaborator
+behind on what fanout publishes is caught up first (see "Background reads" in
+`docs/observers.md` §10).

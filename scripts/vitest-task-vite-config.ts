@@ -215,6 +215,14 @@ const withProgressReporter = (command: TestCommand): TestCommand =>
 const withoutModuleCache = (command: TestCommand): TestCommand =>
   withVitestFlag(command, '--no-fsModuleCache', /(^|\s)--(no-)?fs-?module-?cache(=|\s|$)/i)
 
+/**
+ * Drops stdout/stderr from passing tests unless the command sets `--silent` itself. Chatty
+ * observability logs in concurrency suites can otherwise overflow CI job log caps (hiding the
+ * real failure), while failing tests still print their full output.
+ */
+const withSilentPassed = (command: TestCommand): TestCommand =>
+  withVitestFlag(command, '--silent=passed-only', /(^|\s)--(no-)?silent(=|\s|$)/i)
+
 /** Appends `flag` to a vitest command whose arguments don't already match `alreadySet`. */
 const withVitestFlag = (command: TestCommand, flag: string, alreadySet: RegExp): TestCommand => {
   const argv = typeof command === 'string' ? command : command.command
@@ -258,7 +266,7 @@ export function vitestTaskWithExclusions(
   // its siblings too.
   const pinned = [command].flat().some(pinsWorkerCount)
   const wrap = (one: TestCommand): string =>
-    withTestTimeout(withoutModuleCache(withProgressReporter(one)))
+    withTestTimeout(withSilentPassed(withoutModuleCache(withProgressReporter(one))))
   return {
     command: Array.isArray(command) ? command.map(wrap) : wrap(command),
     cache: {

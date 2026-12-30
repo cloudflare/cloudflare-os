@@ -15,6 +15,10 @@ export type SpreadsheetSheetInfo = {
   columnCount: number;
   /** Whether the worksheet is hidden. */
   hidden?: boolean;
+  /** How many of its leading rows are frozen, when any are. */
+  frozenRowCount?: number;
+  /** How many of its leading columns are frozen, when any are. */
+  frozenColumnCount?: number;
 };
 
 /** Metadata about the connected spreadsheet. */
@@ -119,8 +123,30 @@ export type SpreadsheetFormats = {
   /** Rectangular rows of formats. A cell with no formatting set is `null`. */
   formats: (SheetCellFormat | null)[][];
   /**
+   * The merged cells that overlap the range, each as its whole A1 range with no sheet, such as
+   * `B2:C3`, which can reach past the range read, in reading order: by first row, then first
+   * column. A merge shows its top-left cell's value and formatting. Absent when none does.
+   */
+  merges?: string[];
+  /**
+   * The height of each row of the range, in pixels: 21 unless resized. `null` where it is not
+   * known: for a row past the sheet's last, one a queued change inserts, whose height Google gives
+   * it, and, where every cell of the range is one a queued change inserts and the connected
+   * account may only read the spreadsheet, for every row, since the rows beside them cannot be
+   * read for their sizes.
+   */
+  rowHeights: (number | null)[];
+  /**
+   * The width of each column of the range, in pixels: 100 unless resized. `null` where it is not
+   * known: for a column past the sheet's last, one a queued change inserts, and, as for
+   * `rowHeights`, every column of a range of inserted cells read with an account that may only
+   * read the spreadsheet.
+   */
+  columnWidths: (number | null)[];
+  /**
    * A1 names (no sheet, such as `B3`) of cells in this range whose formatting is not known until
-   * queued changes apply: cells of rows or columns a queued change inserts. They read `null`.
+   * queued changes apply: cells of rows or columns a queued change inserts, and cells a queued
+   * merge covers, which take its top-left cell's. They read `null`.
    */
   pendingCells?: string[];
   /**
@@ -133,6 +159,18 @@ export type SpreadsheetFormats = {
 /**
  * Read-only access to one Google spreadsheet. With changes queued, reads show them as entered (see
  * `pendingCells`).
+ *
+ * A `<user-focus>` on this spreadsheet says which worksheet the user was viewing: its `anchor` is
+ * the worksheet's `id`, then `!` and the cell or range they had picked, such as `B7` or `B7:D9`.
+ * A range names its worksheet by title, and a queued change can rename one: take the title from
+ * `getSpreadsheet()`, of the worksheet with that `id`, never from the `label`, which gives the
+ * title as last saved. Its body is what those cells hold, a range's as lines of tab-separated
+ * cells, or the text they had selected. Cells given with no body are empty, or were not all on
+ * the user's screen: read them. Cells are told as picked only for as long as the worksheet's size
+ * and its queued changes read as they did when the user picked them.
+ * A body that starts with the line `(shown with changes not yet approved)` holds values that
+ * changes still awaiting approval enter, which the spreadsheet does not hold yet, and a cell such
+ * a change clears is empty in it.
  */
 export interface GoogleSpreadsheetReadSession {
   /** Return spreadsheet metadata and its worksheet list. */
@@ -159,8 +197,8 @@ export interface GoogleSpreadsheetReadSession {
 
   /**
    * Read the formatting of a bounded A1 range, such as `'Sales 2026'!A1:F20`, accepted as
-   * `readRange` accepts one. At most 10,000 cells may be requested, and the response must not
-   * exceed 5 MiB.
+   * `readRange` accepts one, with the merged cells it overlaps and the size of its rows and
+   * columns. At most 10,000 cells may be requested, and the response must not exceed 5 MiB.
    */
   readFormats(range: string): Promise<SpreadsheetFormats>;
 }

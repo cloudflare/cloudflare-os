@@ -4,13 +4,18 @@
   "private": true,
   "description": "Building blocks for gatekeepers: connect-flow, credential, action, observation, and simulation primitives. Not a deployable Worker.",
   "type": "module",
+  "bin": {
+    "gatekeeper-openapi-schema": "./bin/openapi-schema.ts"
+  },
   "exports": {
+    "./action-card": "./src/action-card.ts",
     "./action-description": "./src/action-description.ts",
     "./action-files": "./src/action-files.ts",
     "./actions": "./src/actions.ts",
     "./auth-retry": "./src/auth-retry.ts",
     "./cache": "./src/cache.ts",
     "./ci": "./src/ci.ts",
+    "./connect-completion": "./src/connect-completion.ts",
     "./connect-handshake": "./src/connect-handshake.ts",
     "./connect-nonce": "./src/connect-nonce.ts",
     "./connect-pages": "./src/connect-pages.ts",
@@ -26,6 +31,7 @@
     "./git-upload-pack": "./src/git-upload-pack.ts",
     "./hook-delivery-queue": "./src/hook-delivery-queue.ts",
     "./hook-registry": "./src/hook-registry.ts",
+    "./http": "./src/http.ts",
     "./http-errors": "./src/http-errors.ts",
     "./observers": "./src/observers.ts",
     "./oauth-client": "./src/oauth-client.ts",
@@ -33,8 +39,10 @@
     "./response-body": "./src/response-body.ts",
     "./serial-queue": "./src/serial-queue.ts",
     "./simulation": "./src/simulation.ts",
+    "./simulation-store": "./src/simulation-store.ts",
     "./single-flight": "./src/single-flight.ts",
-    "./subresource-ids": "./src/subresource-ids.ts"
+    "./subresource-ids": "./src/subresource-ids.ts",
+    "./testing": "./src/testing.ts"
   },
   "scripts": {
     "test:run": "vitest run && vitest run -c vitest.worker.config.ts",
@@ -45,15 +53,17 @@
     "@gadgets/observability": "workspace:*",
     "@gadgets/workshop-shared": "workspace:*",
     "diff": "catalog:",
-    "jose": "^6.2.16"
+    "jose": "^6.3.1"
   },
   "devDependencies": {
+    "@cloudflare/forge": "0.4.0",
     "@cloudflare/vitest-plugin": "catalog:",
     "@cloudflare/workers-types": "catalog:",
     "@gadgets/scripts": "workspace:*",
     "fast-check": "catalog:",
     "playwright": "catalog:",
     "typescript": "catalog:",
-    "vitest": "catalog:"
+    "vitest": "catalog:",
+    "yaml": "^2.9.1"
   }
 }

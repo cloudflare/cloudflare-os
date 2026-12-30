@@ -39,19 +39,20 @@ const logger = obsContext.createLogger({ component: "gatekeeper.google.slides", 
 /** What an approved change is written with. */
 export type SlidesHost = { api: GoogleSlidesApi; presentationId: string };
 
-// What a user may let apply without asking: any change but deleting a slide, or a batch that
-// deletes elements, table rows or columns, or makes Google download an image from a URL the agent
-// chose, which would carry whatever it encoded there past the presentation. A batch is tried
-// against the narrow kinds first, and they are never widened, since a rule a user enabled for one
-// covers only what its label says.
+// What a user may let apply without asking: any change but a batch that makes Google download an
+// image from a URL the agent chose, which would carry whatever it encoded there past the
+// presentation. Deletions may, since the presentation's version history undoes them. A batch is
+// tried against the narrow kinds first, and they are never widened, since a rule a user enabled
+// for one covers only what its label says.
 const EDIT_SLIDES_TEXT: ActionKind = { tag: "editSlidesText", label: "Slide text edits" };
 const FORMAT_SLIDES: ActionKind = { tag: "formatSlides", label: "Slide formatting and arrangement" };
 const EDIT_SLIDES: ActionKind = {
   tag: "edit-slides", label: "Slide edits that keep every element, table row and column and download no images",
 };
-const UPDATE_SLIDES: ActionKind = {
-  tag: "update-slides", label: "Slide changes that delete elements, table rows or columns, or download images",
+const DELETE_SLIDE_CONTENT: ActionKind = {
+  tag: "delete-slide-content", label: "Slide changes that delete elements, table rows or columns",
 };
+const UPDATE_SLIDES: ActionKind = { tag: "update-slides", label: "Slide changes that download images" };
 const ARRANGE_SLIDES: ActionKind = { tag: "arrange-slides", label: "Adding, copying and reordering slides" };
 const DELETE_SLIDES: ActionKind = { tag: "delete-slides", label: "Deleting slides" };
 const SKIP_SLIDES: ActionKind = { tag: "skipSlides", label: "Skipping slides" };
@@ -73,18 +74,45 @@ function isFormatting(change: DesignChange): boolean {
   }
 }
 
-// Whether a change deletes content or makes Google download a URL. Exhaustive, so a new change
+// Whether a change makes Google download a URL. Exhaustive, as `deletes` is, so a new change
 // cannot join `edit-slides` without a decision here.
-function deletesOrDownloads(change: DesignChange): boolean {
+function downloads(change: DesignChange): boolean {
   switch (change.op) {
-    case "deleteElement":
-    case "deleteTableRows":
-    case "deleteTableColumns":
     case "insertImage":
     case "replaceImage":
       return true;
     case "setBackground":
       return change.background !== null && typeof change.background === "object";
+    case "deleteElement":
+    case "deleteTableRows":
+    case "deleteTableColumns":
+    case "editText":
+    case "formatText":
+    case "formatParagraphs":
+    case "createShape":
+    case "updateShape":
+    case "setBounds":
+    case "setAltText":
+    case "arrange":
+    case "createTable":
+    case "insertTableRows":
+    case "insertTableColumns":
+    case "setThemeColors":
+    case "formatTableCells":
+      return false;
+  }
+}
+
+// Whether a change deletes content.
+function deletes(change: DesignChange): boolean {
+  switch (change.op) {
+    case "deleteElement":
+    case "deleteTableRows":
+    case "deleteTableColumns":
+      return true;
+    case "insertImage":
+    case "replaceImage":
+    case "setBackground":
     case "editText":
     case "formatText":
     case "formatParagraphs":
@@ -105,10 +133,11 @@ function deletesOrDownloads(change: DesignChange): boolean {
 /** The kind a batch is queued as, so approving a kind approves no more than it says. */
 export function batchKind(
   changes: readonly DesignChange[],
-): "editText" | "formatSlides" | "editSlides" | "updateSlides" {
+): "editText" | "formatSlides" | "editSlides" | "deleteSlideContent" | "updateSlides" {
   if (changes.every(change => change.op === "editText")) return "editText";
   if (changes.every(isFormatting)) return "formatSlides";
-  return changes.some(deletesOrDownloads) ? "updateSlides" : "editSlides";
+  if (changes.some(downloads)) return "updateSlides";
+  return changes.some(deletes) ? "deleteSlideContent" : "editSlides";
 }
 
 // Planning against a fresh read, and resending a batch whose response was lost.
@@ -216,7 +245,10 @@ function pageName({ pageType, id }: DesignPage, themes: Record<string, ThemeLabe
   return `layout ${quoted(label?.name ?? id)}` + (label?.master ? ` of master ${quoted(label.master)}` : "");
 }
 
-/** Names an element: by its ID, as a `noun`, unless the batch describing it creates it. */
+/**
+ * Names an element as a `noun`: by its text, or by its ID without any, unless the batch describing
+ * it creates it.
+ */
 type ElementName = (id: string, noun?: string) => string;
 
 const byId: ElementName = (id, noun = "element") => `${noun} ${codeSpan(id)}`;
@@ -407,11 +439,12 @@ function describeChange(
 
 // One line per change, and the fields to show verbatim after them.
 function describeDesign(
-  { changes, slides, themes }: DesignBatch,
+  { changes, slides, themes, elements = {} }: DesignBatch,
 ): { lines: string[]; fields: [label: string, text: string][] } {
   let created = new Map<string, string>();
   let fields: [string, string][] = [];
-  let element: ElementName = (id, noun) => created.get(id) ?? byId(id, noun);
+  let element: ElementName = (id, noun = "element") => created.get(id) ??
+    (Object.hasOwn(elements, id) ? `${noun} ${quoted(elements[id])}` : byId(id, noun));
   let lines = changes.map((change, i) => {
     let label = changes.length === 1 ? "" : `Change ${i + 1}: `;
     let line = describeChange(change, element, (name, text) => fields.push([`${label}${name}`, text]));
@@ -564,7 +597,8 @@ function designBatch(kind: ActionKind, autoApprovable: boolean): ActionDefinitio
         ? `${lines[0]}.`
         : `Makes ${lines.length} changes, all or none of which are applied:\n\n` +
           lines.map((line, i) => `${i + 1}. ${line}`).join("\n"));
-      for (let [label, text] of fields) builder.verbatim(label, text);
+      // A value one line shows exactly shares it with its label; any other is a block of its own.
+      for (let [label, text] of fields) builder.inline(label, text);
       if (pageCount > 0) {
         builder.prose("Each change to a master or layout reaches every slide made from it.");
       }
@@ -594,7 +628,8 @@ export const SLIDES_DEFINITIONS: { [K in keyof SlidesActions]: ActionDefinition<
   editText: designBatch(EDIT_SLIDES_TEXT, true),
   formatSlides: designBatch(FORMAT_SLIDES, true),
   editSlides: designBatch(EDIT_SLIDES, true),
-  // Deletes content, or has Google download an agent-chosen URL.
+  deleteSlideContent: designBatch(DELETE_SLIDE_CONTENT, true),
+  // Has Google download an agent-chosen URL, which version history cannot take back.
   updateSlides: designBatch(UPDATE_SLIDES, false),
 
   duplicateSlide: {
@@ -622,10 +657,11 @@ export const SLIDES_DEFINITIONS: { [K in keyof SlidesActions]: ActionDefinition<
     }),
   },
 
-  // Deletes the slide's content and notes, and can take its master and layouts with it.
+  // Deletes the slide's content and notes, and can take its master and layouts with it, all of
+  // which the presentation's version history restores.
   deleteSlide: {
     kind: DELETE_SLIDES,
-    autoApprovable: false,
+    autoApprovable: true,
     delivery: "continue-with-simulation",
     claimBeforeApply: true,
     describe: ({ slide }) => ({

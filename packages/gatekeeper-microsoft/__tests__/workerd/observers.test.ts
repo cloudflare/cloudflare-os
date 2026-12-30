@@ -3,13 +3,14 @@
 // the owner's organization only. And what admission still checks, and the history export names,
 // from before reads reported subresources.
 
+import { runInDurableObject } from "cloudflare:test";
 import { generateNonce } from "@gadgets/gatekeeper-kit/connect-nonce";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SHAREPOINT_RESOURCE, scopesFor, type Env } from "../../src/microsoft-env";
 import { calendarSubresourceId, qualifiedSubresourceId, sharePointSubresourceId, tenantSubresourceId } from "../../src/subresources";
 import {
-  BRIEF, DEEP, DRIVE, EMPTY, FakeGraph, MALLORY, NOTES, OTHER_TENANT, PHILLIP, SARAH, SPECS, TENANT,
-  facet, failure, folderProps, hooks, json, props, reconnectAs, ref, seedAccount, storedGrant, unwrap,
+  BRIEF, DEEP, DRIVE, EMPTY, FakeGraph, MALLORY, NOTES, OTHER_TENANT, PHILLIP, READ_SCOPES, SARAH, SPECS, TENANT,
+  accountStub, facet, failure, folderProps, hooks, identityOf, json, props, reconnectAs, ref, seedAccount, storedGrant, unwrap,
 } from "./fake-graph";
 
 afterEach(() => {
@@ -188,6 +189,85 @@ describe("verifyObserverAccess", () => {
     graph.tokens.delete((await storedGrant(sarah))!.refreshToken!);
     expect(failure(await hooks().verifyObserverAccess(facet("dead-new"), binding, { sarah }, [item(NOTES)]))).toMatch(/expired or was revoked/);
     expect(failure(await hooks().verifyObserverAccess(facet("dead-cached"), binding, { sarah }, [item(BRIEF)]))).toMatch(/expired or was revoked/);
+  });
+
+  describe("on the owner's own calendar, shared with the collaborator", () => {
+    const events = calendarSubresourceId({ kind: "calendar", ownerId: PHILLIP.oid, calendarId: "AAMkCalendar=", level: "full" });
+
+    /**
+     * Starts checking Sarah, whose token lasts half an hour, and returns once the owner's read of the
+     * calendar's sharing list is held, until `release`.
+     */
+    async function checkHoldingAclRead() {
+      const graph = new FakeGraph().install();
+      const id = await seedAccount(graph);
+      const sarah = await seedAccount(graph, SARAH, { expiresInMs: 30 * 60_000 });
+      const entered = Promise.withResolvers<void>();
+      const held = Promise.withResolvers<void>();
+      graph.on("GET", /\/calendarPermissions/, async () => {
+        entered.resolve();
+        await held.promise;
+        return json({ value: [{ emailAddress: { address: SARAH.upn }, role: "read", isInsideOrganization: true, isRemovable: true }] });
+      });
+      const checking = hooks().verifyObserverAccess(facet("calendar-acl"), { userObjectId: id, scope: { access: "read", kind: "all" } }, { sarah }, [events]);
+      await entered.promise;
+      return { graph, sarah, checking, release: () => held.resolve() };
+    }
+
+    /** Lets Sarah's token lapse and refreshes it, Entra granting only `READ_SCOPES`: the same connection, narrowed. */
+    async function narrowOnRefresh(graph: FakeGraph, sarah: string): Promise<void> {
+      graph.grantedScopes = READ_SCOPES;
+      vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 45 * 60_000 });
+      unwrap(await hooks().account(sarah, "getCredentials"));
+    }
+
+    it("allows them while their connection holds", async () => {
+      const { checking, release } = await checkHoldingAclRead();
+      release();
+      expect(unwrap(await checking)).toEqual(["sarah"]);
+    });
+
+    it("fails the check when they disconnect meanwhile", async () => {
+      const { sarah, checking, release } = await checkHoldingAclRead();
+      unwrap(await hooks().user(sarah, "revoke"));
+      release();
+      expect(failure(await checking)).toMatch(/expired or was revoked/);
+    });
+
+    it("fails the check when they reconnect meanwhile", async () => {
+      const { graph, sarah, checking, release } = await checkHoldingAclRead();
+      await hooks().installCallback(sarah, generateNonce(), scopesFor({} as Env, [SHAREPOINT_RESOURCE.urlPattern]));
+      const staged = await reconnectAs(graph, sarah, SARAH) as { handoff: { ticket: string } };
+      unwrap(await hooks().account(sarah, "commitReconnect", staged.handoff.ticket));
+      release();
+      expect(failure(await checking)).toMatch(/connection changed while their access was being checked/);
+    });
+
+    it("fails the check when a token refresh narrows their scopes meanwhile", async () => {
+      const { graph, sarah, checking, release } = await checkHoldingAclRead();
+      await narrowOnRefresh(graph, sarah);
+      release();
+      expect(failure(await checking)).toMatch(/connection changed while their access was being checked/);
+    });
+
+    it("fails the check when a token refresh narrows their scopes while their day-old identity is read again", async () => {
+      const { graph, sarah, checking, release } = await checkHoldingAclRead();
+      const reading = Promise.withResolvers<void>();
+      const held = Promise.withResolvers<void>();
+      graph.on("GET", /^\/v1\.0\/me\?/, async () => {
+        reading.resolve();
+        await held.promise;
+        return undefined;
+      });
+      await runInDurableObject(accountStub(sarah), async (_instance, state) => {
+        state.storage.kv.put("identity", identityOf(SARAH, { fetchedAt: Date.now() - 2 * 24 * 60 * 60_000 }));
+      });
+      release();
+      await reading.promise;
+      await narrowOnRefresh(graph, sarah);
+      held.resolve();
+      expect(failure(await checking)).toMatch(/connection changed while its identity was being read/);
+    });
   });
 });
 

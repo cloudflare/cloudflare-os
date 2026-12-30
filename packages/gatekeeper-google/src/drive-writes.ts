@@ -14,9 +14,9 @@ import {
 } from "@gadgets/gatekeeper-kit/actions";
 import type { Logger } from "@gadgets/observability/logger";
 import {
-  DriveApiDisabledError, DriveApiRequestError, driveWriteFailure, isInsufficientScope,
-  type DriveWriteFailure,
-  type DriveApi, type DriveScopeNode,
+  APPROVAL_READ_MAX_MS, DriveApiDisabledError, DriveApiRequestError, driveWriteFailure,
+  isInsufficientScope, type DriveWriteFailure, type DriveApi,
+  type DriveCorpus, type DriveMadeFile, type DriveScopeNode, type TokenProperty,
 } from "./drive-api";
 import { docsLacksScope, type GoogleDocsApi } from "./docs-api";
 import { isDirectChild, readFolderLocation } from "./drive-folder-scope";
@@ -170,7 +170,8 @@ export type WriteAttempt = {
   at: number;
   /**
    * The IDs of what was already there and looks like what this send makes: for a reply, the
-   * account's replies on the comment. A sharing change's and a move's marker notes none.
+   * account's replies on the comment. A sharing change's, a move's and a rename's marker notes
+   * none.
    */
   existing?: string[];
   /** Earlier sends of this write proven to have made nothing, counted for one given a limit. */
@@ -223,7 +224,7 @@ export type DriveWritesHost = {
   api: Pick<DriveApi,
     "getScopeNodes" | "getComment" | "listComments" | "listReplies" | "createComment" |
     "createReply" | "listPermissions" | "createPermission" | "updatePermission" |
-    "deletePermission" | "swapParent">;
+    "deletePermission" | "swapParent" | "renameFile">;
   /** The Docs API, through which comments that quote a Doc and suggested edits are sent. */
   docs: Pick<GoogleDocsApi,
     "getDocumentWithSuggestions" | "getRevisionId" | "insertComment" | "suggest" |
@@ -247,9 +248,21 @@ export type DriveWriteQueue<M extends Record<string, unknown>> = {
    * credentials the account holds at that moment.
    */
   actor(): Promise<DriveActor>;
-  /** Queues one write through `queue`, under `fence` when its definition is fenced. */
+  /**
+   * Replaces the token the binding kept with the one the account stores now, minting nothing
+   * while that is good, so that what is read next is read as the account connected now.
+   */
+  useStoredToken(): Promise<void>;
+  /**
+   * Queues one write through `queue`, under `fence` when its definition is fenced. Given `refuse`,
+   * the write is refused with its answer for the writes still waiting, asked while no other write
+   * can be queued through this queue, so none is queued through it between the answer and this
+   * write. A Doc, Sheet or Slides edit is queued apart, so one can still be.
+   */
   submit<K extends keyof M>(
-    queue: ActionSubmitter, kind: K, payload: M[K], fence?: ActionFence): Promise<number>;
+    queue: ActionSubmitter, kind: K, payload: M[K], fence?: ActionFence,
+    refuse?: (pending: readonly JournalEntry<TaggedAction<M>>[]) => string | undefined,
+  ): Promise<number>;
   /**
    * Runs `read` with the writes awaiting a decision, of every kind, while none is being applied
    * or rejected. These are what a read shows as if made.
@@ -266,22 +279,50 @@ export type DriveWriteQueue<M extends Record<string, unknown>> = {
   waiting<T>(
     read: (pending: readonly JournalEntry<TaggedAction<M>>[]) => Promise<T>,
   ): Promise<T>;
+  /**
+   * The writes `waiting()` reads, read now, without waiting out an approval that is running: its
+   * claim is among them until it settles. For a check that reads nothing from Google alongside,
+   * which has no approval's half-made change to keep out of what it reads.
+   */
+  queued(): readonly JournalEntry<TaggedAction<M>>[];
+  /**
+   * The file native copy or converted upload `actionId` made, once an approval has made it, read
+   * where it was recorded: what `pending:<n>` names from then on.
+   */
+  madeFile(actionId: number): string | undefined;
+  /**
+   * Whether an approval has sent write `actionId`, or begun to, without settling it: its attempt
+   * marker is kept until it does, so a copy or an upload that still waits may have been made.
+   */
+  attempted(actionId: number): boolean;
 };
+
+/** How scope nodes are read: with the name of `nameOf`, and given up on when `signal` aborts. */
+export type ScopeNodeReads = { nameOf?: string; signal?: AbortSignal };
+
+/** The scope nodes of `fileIds`, read as `reads` says; asked with no options when none is set. */
+function readScopeNodes(
+  host: Pick<DriveWritesHost, "api">, fileIds: readonly string[], reads: ScopeNodeReads,
+): Promise<(DriveScopeNode | undefined)[]> {
+  return reads.nameOf === undefined && reads.signal === undefined
+    ? host.api.getScopeNodes(fileIds) : host.api.getScopeNodes(fileIds, reads);
+}
 
 /**
  * A folder binding's saved path as it stands now, with the nodes of `extraIds` read in the same
- * batch. `undefined` unless the binding is a folder's, the path starts at its bound root and every
- * saved link still holds.
+ * batch, read as `options` says: with the name of `nameOf` among them, and given up on when
+ * `signal` aborts. `undefined` unless the binding is a folder's, the path starts at its bound root
+ * and every saved link still holds.
  */
 export async function provePath(
   host: Pick<DriveWritesHost, "api" | "scope">, folderIds: readonly string[] | undefined,
-  extraIds: readonly string[],
+  extraIds: readonly string[], options: ScopeNodeReads = {},
 ): Promise<{ path: DriveScopeNode[]; extras: (DriveScopeNode | undefined)[] } | undefined> {
   let scope = host.scope();
   if (scope.kind !== "folder" || !folderIds?.length || folderIds[0] !== scope.folderId) {
     return undefined;
   }
-  let nodes = await host.api.getScopeNodes([...folderIds, ...extraIds]);
+  let nodes = await readScopeNodes(host, [...folderIds, ...extraIds], options);
   if (nodes.length !== folderIds.length + extraIds.length) return undefined;
   let extras = nodes.splice(folderIds.length);
   // Handed the nodes already read, the location check can only refuse.
@@ -293,22 +334,25 @@ export async function provePath(
  * The target as the binding's scope reaches it at apply, or `undefined` when it is out of scope
  * or invisible. A folder binding re-proves every saved link in one batch, and then that
  * the target is a live direct child of the last folder, or, with `self`, that it is that folder.
+ * With `named`, the target's name is read in that same batch, and no other file's.
  */
 export async function proveTarget(
   host: Pick<DriveWritesHost, "api" | "scope">, payload: DriveWriteTargetPayload,
+  options: { named?: true } = {},
 ): Promise<DriveScopeNode | undefined> {
   let scope = host.scope();
+  let nameOf = options.named ? payload.fileId : undefined;
   if (scope.kind !== "folder") {
     // Only a folder binding is positioned at a folder that can be its own target.
     if (payload.self) return undefined;
     if (scope.kind === "file" && payload.fileId !== scope.fileId) return undefined;
-    return (await host.api.getScopeNodes([payload.fileId]))[0];
+    return (await readScopeNodes(host, [payload.fileId], { nameOf }))[0];
   }
   if (payload.self) {
     if (payload.folderIds?.at(-1) !== payload.fileId) return undefined;
-    return (await provePath(host, payload.folderIds, []))?.path.at(-1);
+    return (await provePath(host, payload.folderIds, [], { nameOf }))?.path.at(-1);
   }
-  let proved = await provePath(host, payload.folderIds, [payload.fileId]);
+  let proved = await provePath(host, payload.folderIds, [payload.fileId], { nameOf });
   let file = proved?.extras[0];
   let parent = proved?.path.at(-1);
   return file && parent && isDirectChild(file, parent) ? file : undefined;
@@ -323,6 +367,20 @@ export function isLiftable(refusal: string): boolean {
 }
 
 /**
+ * Leaves a write pending, under the binding's own refusal, when that is one a later approval can
+ * pass. A token without the Drive scope reads every file as one the account cannot see, so a look
+ * that proved nothing asks this before it takes the file for gone.
+ */
+export async function waitWhileRefused(
+  host: Pick<DriveWritesHost, "writeRefusal">, cause?: unknown,
+): Promise<void> {
+  let refused = await host.writeRefusal();
+  if (refused !== undefined && isLiftable(refused)) {
+    throw new Error(refused, cause === undefined ? undefined : { cause });
+  }
+}
+
+/**
  * Refuses a write whose binding may not make changes when it is applied: retryably for a refusal a
  * later approval can pass, and for good for any other.
  */
@@ -331,6 +389,25 @@ export async function requireWritable(host: Pick<DriveWritesHost, "writeRefusal"
   if (refused === undefined) return;
   throw isLiftable(refused) ? new Error(refused) : new ActionApplyError(refused);
 }
+
+/**
+ * The file made with `token` in app property `property`, as an approval's look searches `corpus`
+ * for it (see DriveApi.findByToken): every corpus and page within one {@link readForApproval}
+ * deadline. A search Drive does not finish by then finds nothing, which, as when it finishes
+ * without finding it, proves nothing.
+ */
+export function lookForToken(
+  api: Pick<DriveApi, "findByToken">, property: TokenProperty, token: string, corpus: DriveCorpus,
+): Promise<DriveMadeFile | undefined> {
+  return readForApproval(signal => api.findByToken(property, token, corpus, signal), () => undefined);
+}
+
+/**
+ * What a send with `markAtCommit` calls immediately before each request that can make the change,
+ * which writes its marker, and `undo`, which drops it once Drive shows that none of those requests
+ * made the change, until the next is about to go.
+ */
+export type SendCommit = { (): void; undo(): void };
 
 /** One kind of write, as {@link sendOnce} drives it. */
 export type WriteStep<Sent> = {
@@ -354,8 +431,20 @@ export type WriteStep<Sent> = {
    * error to leave it pending. Resolves with what the marker should note of what is already there.
    */
   check(): Promise<{ existing?: string[] }>;
-  /** Makes the change at Drive, resolving with what it made. */
-  send(): Promise<Sent>;
+  /**
+   * Makes the change at Drive, resolving with what it made. Throws ActionApplyError only before it
+   * has sent anything, to fail the write for good as a check does. With `markAtCommit`, it calls
+   * `commit` immediately before each request that can make the change.
+   */
+  send(commit: SendCommit): Promise<Sent>;
+  /**
+   * Whether the marker is written only once the send calls `commit`, rather than before it starts:
+   * for an upload, which Drive makes only once its last chunk arrives
+   * (https://developers.google.com/workspace/drive/api/guides/manage-uploads#resumable). A send
+   * that fails, or a gatekeeper that restarts, before then has made nothing, so it leaves no
+   * marker and the write is sent again when approved again.
+   */
+  markAtCommit?: boolean;
   /** Whether Google can be sent this write twice without a second effect. */
   repeatable: boolean;
   /**
@@ -400,20 +489,43 @@ export const CREDENTIALS_NOT_ACCEPTED =
 const RATE_LIMITED =
   "Google Drive is limiting requests from this account. Approve it again in a minute.";
 
+/** Said of an upload that failed before it sent anything that could make its file. */
+const NOT_SENT =
+  "Google Drive did not take the upload, and nothing was made or changed by it. Approve it again " +
+  "to send it once more.";
+
+/**
+ * What `read` reads of Drive for an approval, given a signal that aborts after
+ * {@link APPROVAL_READ_MAX_MS}, since the approval holds the binding's decisions while it waits;
+ * once that signal has cut `read` short, what `late` makes of its error.
+ */
+export async function readForApproval<T>(
+  read: (signal: AbortSignal) => Promise<T>, late: (error: unknown) => T,
+): Promise<T> {
+  let deadline = AbortSignal.timeout(APPROVAL_READ_MAX_MS);
+  return read(deadline).catch((error: unknown) => {
+    if (deadline.aborted) return late(error);
+    throw error;
+  });
+}
+
 /**
  * Makes one approved write, looking first for what an earlier send of it may have made.
  *
- * A marker is written before the send and is never dropped here for a send that worked, that a
- * look found, or that a look could not judge: the gatekeeper drops it once the action's record is
- * settled, and until then a retry must find it and look, never send. It is dropped once the write
- * fails for good with nothing changed: at a check, by Google's refusal, or when the last send its
+ * A marker is written before the send, or for a step with `markAtCommit` as the send commits, and
+ * is never dropped here for a send that worked, that a look found, or that a look could not judge:
+ * the gatekeeper drops it once the action's record is settled, and until then a retry must find it
+ * and look, never send. It is dropped once the write fails for good with nothing changed: at a
+ * check, at the send before it sends anything, by Google's refusal, or when the last send its
  * limit allows is also found to have made nothing. The marker of a send a look proves empty stays
  * until the next send's replaces it, which is what counts the sends. A write that cannot be
- * repeated loses its marker on a rate limit, on a missing scope and on a 401 (which only a Docs
- * send gives such a write), when no send of it is in doubt. A write that can be repeated keeps it
- * through all three, so that its next
- * approval looks first: a change such a send made all the same is then found and bound, where an
- * approval with no marker would take it for someone else's.
+ * repeated loses its marker on a rate limit, on a missing scope and on a 401, when no send of it
+ * is in doubt. A write that can be repeated keeps it through all three, so that its next approval
+ * looks first: a change such a send made all the same is then found and bound, where an approval
+ * with no marker would take it for someone else's. A send with `markAtCommit` that fails before it
+ * commits has no marker, however it failed, nor does one whose commit Drive then showed made
+ * nothing, until it commits again, and one whose outcome Google left open is then sent again when
+ * approved again.
  * @returns What the send made, or what a look found an earlier send had made.
  */
 export async function sendOnce<Sent>(
@@ -449,16 +561,34 @@ export async function sendOnce<Sent>(
     if (error instanceof ActionApplyError) host.attempts.delete(id);
     throw error;
   }
-  host.attempts.put(id, {
-    at: Date.now(), ...(noted.existing?.length ? { existing: noted.existing } : {}),
-    // Counted only for a write with a limit: a repeatable one is sent again as often as approved.
-    ...(step.exhausted && failedSends ? { failedSends } : {}),
+  let marked = false;
+  /** Writes the marker, once, until `undo` drops it. */
+  let mark: SendCommit = Object.assign(() => {
+    if (marked) return;
+    marked = true;
+    host.attempts.put(id, {
+      at: Date.now(), ...(noted.existing?.length ? { existing: noted.existing } : {}),
+      // Counted only for a write with a limit: a repeatable one is sent again as often as approved.
+      ...(step.exhausted && failedSends ? { failedSends } : {}),
+    });
+  }, {
+    undo: () => {
+      if (!marked) return;
+      marked = false;
+      host.attempts.delete(id);
+    },
   });
+  if (!step.markAtCommit) mark();
 
   let sent: Sent;
   try {
-    sent = await step.send();
+    sent = await step.send(mark);
   } catch (error) {
+    // Nothing was made by a send that failed with no commit standing. A marker a look proved
+    // empty goes too: nothing is left to look for.
+    let unsent = !marked;
+    if (unsent || error instanceof ActionApplyError) host.attempts.delete(id);
+    if (error instanceof ActionApplyError) throw error;
     let failure = step.failure?.(error) ?? driveWriteFailure(error, { repeatable: step.repeatable });
     log.warn("Drive write send failed", {
       event: `${events}.send.failed`, outcome: failure, error,
@@ -467,7 +597,9 @@ export async function sendOnce<Sent>(
         : error instanceof GoogleApiError && error.providerReasons.length
           ? { providerReasons: [...error.providerReasons] } : {}),
     });
-    if (failure === "unknown") throw new Error(step.unconfirmed, { cause: error });
+    if (failure === "unknown") {
+      throw new Error(unsent ? NOT_SENT : step.unconfirmed, { cause: error });
+    }
     // The approval's one token was not accepted, which the next approval's, loaded afresh, may be.
     // The token lacks the scope, which allowing changes again lifts, as when the account says so.
     let later = failure === "unauthorized" ? CREDENTIALS_NOT_ACCEPTED

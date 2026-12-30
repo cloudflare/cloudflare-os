@@ -18,6 +18,19 @@ export type DecisionRequest = {
 
   /** The questions, keyed by ids made of letters, digits, `_`, `.` and `-`. */
   questions: Record<string, DecisionQuestion>;
+
+  /**
+   * Optional PNG, JPEG, or WebP images judged together with `state`. Images are presented in
+   * order before `state` — refer to them by position in `instructions` (e.g. "the first image"),
+   * not by placeholder tags.
+   *
+   * Count limits depend on the model (4 for Clef / Clef Flash, 32 for Clef 2), total decoded
+   * image bytes are capped at 8 MiB per call, and Clef / Clef Flash additionally enforce a 4 MiB
+   * and 16-megapixel per-image limit on Workers AI. Images travel through the binding's normal
+   * inference and AI Gateway logging route. If passing a subarray of a much larger buffer, pass a
+   * tightly sized copy (e.g. `bytes.slice()`) so RPC does not serialize the full backing buffer.
+   */
+  images?: Uint8Array[];
 };
 
 export type DecisionQuestion =

@@ -341,7 +341,13 @@ export function sanitizePastedHtml(html: string, pc: PasteContext): string {
   // flattened, short rows padded, and a header row kept only if it was one.
   // Centred and right-aligned cells keep their alignment.
   function cleanTable(src: HTMLTableElement, ctx: InlineFormat) {
-    const rows = Array.from(src.rows || []);
+    // Collect rows in HTMLTableElement.rows order (thead, tbody/tr, tfoot) without triggering
+    // live HTMLCollection construction (and jsdom's internal spread on >125k rows).
+    const rows: HTMLTableRowElement[] = [];
+    const pushRows = (parent: Element) => { for (let c = parent.firstElementChild; c; c = c.nextElementSibling) if (c.tagName === "TR") rows.push(c as HTMLTableRowElement); };
+    for (let c = src.firstElementChild; c; c = c.nextElementSibling) if (c.tagName === "THEAD") pushRows(c);
+    for (let c = src.firstElementChild; c; c = c.nextElementSibling) if (c.tagName === "TBODY") pushRows(c); else if (c.tagName === "TR") rows.push(c as HTMLTableRowElement);
+    for (let c = src.firstElementChild; c; c = c.nextElementSibling) if (c.tagName === "TFOOT") pushRows(c);
     if (!rows.length) return null;
     const first = rows[0];
     const header = first.parentElement?.tagName === "THEAD" || first.cells.length > 0 && Array.from(first.cells).every((c) => c.tagName === "TH");
@@ -352,7 +358,9 @@ export function sanitizePastedHtml(html: string, pc: PasteContext): string {
     const grid = rows.map((row, i) => {
       const out: (HTMLElement | null)[] = [];
       const skipCovered = () => { while (covered[out.length]! > 0) out.push(null); };
-      for (const cell of row.cells) {
+      for (let c = row.firstElementChild; c; c = c.nextElementSibling) {
+        if (c.tagName !== "TD" && c.tagName !== "TH") continue;
+        const cell = c as HTMLTableCellElement;
         skipCovered();
         const at = out.length;
         const n = document.createElement(tagOf(i));
@@ -371,7 +379,9 @@ export function sanitizePastedHtml(html: string, pc: PasteContext): string {
     });
     // A column no cell starts in only carries a span (Excel's colspan="100"
     // title above a narrow table): it is dropped.
-    const columns = Array.from({ length: Math.max(...grid.map((r) => r.length)) }, (_, k) => k).filter((k) => grid.some((r) => r[k]));
+    let maxCols = 0;
+    for (const r of grid) if (r.length > maxCols) maxCols = r.length;
+    const columns = Array.from({ length: maxCols }, (_, k) => k).filter((k) => grid.some((r) => r[k]));
     if (!columns.length) return null;
     const table = document.createElement("table");
     const body = document.createElement("tbody");
@@ -383,7 +393,7 @@ export function sanitizePastedHtml(html: string, pc: PasteContext): string {
       if (header && i === 0) { const thead = document.createElement("thead"); thead.appendChild(tr); table.appendChild(thead); }
       else body.appendChild(tr);
     });
-    if (!body.rows.length) {
+    if (!body.firstElementChild) {
       const tr = document.createElement("tr");
       for (let c = 0; c < columns.length; c++) tr.appendChild(document.createElement("td")).appendChild(document.createElement("br"));
       body.appendChild(tr);
@@ -534,7 +544,8 @@ type Align = "center" | "right" | null;
 const alignOf = (cell: string): Align => /^:-+:$/.test(cell) ? "center" : /^-+:$/.test(cell) ? "right" : null;
 // Cells are inline Markdown, or ready HTML when `raw`.
 function tableHtmlFrom(head: string[] | null, body: string[][], raw = false, aligns: Align[] = []): string {
-  const cols = Math.max(head?.length || 0, ...body.map((r) => r.length), 1);
+  let cols = Math.max(head?.length || 0, 1);
+  for (const r of body) if (r.length > cols) cols = r.length;
   const html = (s: string | undefined) => raw ? String(s ?? "") : inlineMarkdown(s ?? "").replace(/&lt;br\s*\/?&gt;/gi, "<br>");
   const open = (tag: string, i: number) => aligns[i] ? `<${tag} style="text-align: ${aligns[i]};">` : `<${tag}>`;
   const row = (cells: string[], tag: string) => "<tr>" + Array.from({ length: cols }, (_, i) => `${open(tag, i)}${html(cells[i]).trim() ? html(cells[i]) : "<br>"}</${tag}>`).join("") + "</tr>";

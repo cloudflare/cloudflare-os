@@ -20,6 +20,7 @@ const SERVICE_BY_HOST = new Map([
   ["bigquery.googleapis.com", "google-bigquery"],
   ["workspaceevents.googleapis.com", "google-events"],
   ["oauth2.googleapis.com", "google-oauth"],
+  ["tasks.googleapis.com", "google-tasks"],
 ]);
 
 // www.googleapis.com serves several APIs, each under its own first path segment.

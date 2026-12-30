@@ -103,4 +103,36 @@ describe("submitAction refusals", () => {
       expect(impl.storage.nextActionId.get()).toBe(nextActionId);
     });
   });
+
+  it("returns null from renderActionCard when a gatekeeper lacks the optional method, but rethrows real errors", async () => {
+    let stub = env.TEST_OVERSEER.getByName("render-action-card-missing-method");
+    await runInDurableObject(stub, async (instance: OverseerDurableObject) => {
+      let impl = getImpl(instance);
+      seedGatekeeper(impl, 1);
+      impl.storage.actions.put({
+        id: 1,
+        gatekeeperId: 1,
+        action: 10,
+        caller: CALLER,
+        createdAt: new Date(),
+        state: "pending",
+        type: "action",
+        description: POKE,
+      });
+
+      impl.getGatekeeperFacet = async () => ({
+        renderActionCard: async () => {
+          throw new TypeError("The RPC receiver does not implement the method \"renderActionCard\".");
+        },
+      });
+      expect(await impl.renderActionCard(1)).toBeNull();
+
+      impl.getGatekeeperFacet = async () => ({
+        renderActionCard: async () => {
+          throw new Error("temporary renderer outage");
+        },
+      });
+      await expect(impl.renderActionCard(1)).rejects.toThrow("temporary renderer outage");
+    });
+  });
 });

@@ -8,6 +8,7 @@ import {
   isConnectionSuperseded,
   isCredentialsChanged,
   isCredentialsExpired,
+  scopeAuthority,
   type CredentialCoordinatorOptions,
   type CredentialsKv,
   type CredentialSourceOptions,
@@ -2311,5 +2312,88 @@ describe("CredentialSource over a CredentialCoordinator", () => {
     expect(result).toBe("minted");
     expect(grants.stored()).toMatchObject({ token: "minted", refreshSecret: "keep-me" });
     for (const creds of handed) expect(creds).not.toHaveProperty("refreshSecret");
+  });
+});
+
+describe("scopeAuthority and authority projection", () => {
+  type ScopedCreds = Creds & { scopes: string[] };
+
+  it("canonicalizes scope sets independently of order or duplicates without delimiter collisions", () => {
+    expect(scopeAuthority(undefined)).toBe(scopeAuthority([]));
+    expect(scopeAuthority(["b", "a", "a"])).toBe(scopeAuthority(["a", "b"]));
+    expect(scopeAuthority(["a b"])).not.toBe(scopeAuthority(["a", "b"]));
+  });
+
+  it("moves snapshot().generation, and not the connection generation, when a refresh changes the authority", async () => {
+    const kv = fakeKv();
+    const coord = new CredentialCoordinator<ScopedCreds>(kv, {
+      expiresAt: c => c.expiresAt,
+      authority: c => scopeAuthority(c.scopes),
+    });
+    coord.connect({ token: "t1", expiresAt: Date.now() - 1000, scopes: ["read", "write"] });
+    const connection = coord.connectionGeneration();
+
+    // A refresh granting the same scopes, in whatever order, stays in its partition.
+    const same = await coord.snapshot(async current => ({ ...current, token: "t2", scopes: ["write", "read"] }));
+    const narrowed = await coord.snapshot(async current => ({ ...current, token: "t3", scopes: ["read"] }));
+    expect(narrowed.generation).not.toBe(same.generation);
+
+    // The connection is the one a reconnect started under, so its fence still passes.
+    expect(coord.connectionGeneration()).toBe(connection);
+    coord.connect({ token: "t4", expiresAt: Date.now() - 1000, scopes: ["read"] }, { ifGeneration: connection });
+    expect((await coord.snapshot(async current => current)).generation).not.toBe(narrowed.generation);
+  });
+
+  it("propagates authority through CredentialSource and refuses to replay across narrowed scopes", async () => {
+    const kv = fakeKv();
+    const coord = new CredentialCoordinator<ScopedCreds>(kv, {
+      expiresAt: c => c.expiresAt,
+      authority: c => scopeAuthority(c.scopes),
+    });
+    coord.connect({ token: "stale", expiresAt: Date.now() + 60 * 60 * 1000, scopes: ["read", "write"] });
+
+    const source = new CredentialSource<ScopedCreds>({
+      account: () => ({
+        getCredentials: () => coord.snapshot(async current => current),
+        reportCredentialsRejected: identity => coord.adjudicateRejection(identity, {
+          refresh: async current => ({ ...current, token: "narrowed", scopes: ["read"] }),
+          notify: async () => {},
+        }),
+      }),
+      isAuthError: error => error instanceof Error && error.message === "401",
+      expiredMessage: "Reconnect.",
+    });
+
+    const firstAuthority = await source.cacheAuthority();
+    const op = vi.fn(async (creds: ScopedCreds) => {
+      if (creds.token === "stale") throw new Error("401");
+      return creds.token;
+    });
+    await expect(source.run(op, { replayable: true })).rejects.toThrow(CredentialsChangedError);
+    expect(op).toHaveBeenCalledOnce();
+    expect(await source.cacheAuthority()).not.toBe(firstAuthority);
+  });
+
+  it("isCurrentConnection and connect({ ifGeneration }) never write into a wiped DO", async () => {
+    const kv = fakeKv();
+    const coord = coordinator(kv, () => undefined);
+    coord.connect(live);
+    const gen = coord.connectionGeneration();
+
+    expect(coord.isCurrentConnection(gen)).toBe(true);
+
+    // Connected-but-expired grant is still the same connection lifecycle (reconnects must proceed).
+    await coord.adjudicateRejection(coord.identity(), notifyless);
+    expect(coord.isCurrentConnection(gen)).toBe(true);
+
+    // Simulate ctx.storage.deleteAll() wiping the DO.
+    for (const key of kv.keys()) kv.delete(key);
+    expect(kv.keys()).toEqual([]);
+
+    expect(coord.isCurrentConnection(gen)).toBe(false);
+    expect(coord.stored()).toBeUndefined();
+    expect(() => coord.connect({ token: "late", expiresAt: Date.now() + 1000 }, { ifGeneration: gen }))
+      .toThrow(ConnectionSupersededError);
+    expect(kv.keys()).toEqual([]);
   });
 });

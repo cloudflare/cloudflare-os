@@ -365,4 +365,13 @@ describe("Markdown round trip", () => {
       expect(specsFrom({ markdown: htmlToMarkdown(html) }).map(specHtml).join("")).toBe(html);
     }
   });
+
+  it("imports a 140,000-row Markdown table without overflowing the call stack", () => {
+    const md = "| A | B |\n| --- | --- |\n" + "| 1 | 2 |\n".repeat(140_000);
+    const specs = specsFrom({ markdown: md });
+    expect(specs).toHaveLength(1);
+    const html = specHtml(specs[0] as never);
+    expect(html.startsWith("<table><thead><tr><th>A</th><th>B</th></tr></thead><tbody><tr><td>1</td><td>2</td></tr>")).toBe(true);
+    expect(html.endsWith("<tr><td>1</td><td>2</td></tr></tbody></table>")).toBe(true);
+  }, 20_000);
 });

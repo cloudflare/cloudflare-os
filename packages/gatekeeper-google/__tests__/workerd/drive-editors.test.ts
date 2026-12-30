@@ -16,6 +16,12 @@ import { serveFakes, SlidesProvider, type ProviderFake } from "../slides-provide
 const ROOT = "folder-root";
 const GRANTED = [GOOGLE_DRIVE_RESOURCE.urlPattern, DRIVE_WRITES_GRANT];
 const COMMENTS = { tag: "driveComments", label: "Drive comments" };
+const RENAMES = { tag: "driveRenames", label: "Drive renames" };
+const FILE_KINDS = [
+  { tag: "driveCopies", label: "Drive copies" },
+  { tag: "driveExportCopies", label: "Drive exported copies" },
+  { tag: "driveUploads", label: "Drive uploads" },
+];
 
 const OUT_OF_SCOPE = "That file is no longer in this connection's scope.";
 const IN_TRASH = "That file is in the trash, so it cannot be changed.";
@@ -32,6 +38,9 @@ const DEPLOYMENT_READ_ONLY =
   "This deployment keeps Google Drive read-only, so no Google Drive connection can make " +
   "changes, and none can be connected with read and write access. Only the deployment's " +
   "administrator can change that.";
+const COPY_EDITS_WAITING =
+  "That file has changes waiting for approval, which a copy would leave out: Google Drive copies " +
+  "the file as it is on Drive. Copy it once they are decided.";
 
 function hooks() {
   return env.TEST_HOOKS.getByName("drive-editors");
@@ -84,7 +93,8 @@ function connection(binding: Binding, facet = `drive-editors-${++facetCount}`) {
     outline: async (fileId: string) =>
       (await hooks().callDriveNative(facet, binding, "openGoogleSlides", fileId, "getPresentation", []))
         .value as PresentationInfo,
-    drive: (method: "comment", ...args: unknown[]) => hooks().callDrive(facet, binding, method, args),
+    drive: (method: "comment" | "copyFile", ...args: unknown[]) =>
+      hooks().callDrive(facet, binding, method, args),
     apply: (actionId: number) => hooks().applyDrive(facet, binding, actionId),
     reject: (actionId: number) => hooks().rejectDriveEdit(facet, binding, actionId),
     queuedIds: () => hooks().driveQueued(facet, binding),
@@ -194,7 +204,17 @@ describe("Slides edits through a read and write Drive binding", () => {
       createSlide: ["layout-title"],
       setSlidesSkipped: [["s2"], true],
     };
-    // Every write method has its call here, so a new one cannot be left out.
+    // What a preview reads is offered by the session that writes, and refused as a read is.
+    let reads: Record<string, unknown[]> = {
+      getPendingChanges: [],
+      readSlideDrawings: [["s2"]],
+      readPicture: ["picture-1", "s2"],
+      listFonts: [],
+      readFont: ["Roboto", 400, false],
+    };
+    // Declarations, the same for every presentation: answered whatever has become of this one.
+    Object.assign(args, reads, { getRenderingTypes: [] });
+    // Every method of the writing session has its call here, so a new one cannot be left out.
     expect(writes.toSorted()).toEqual(Object.keys(args).toSorted());
 
     for (let method of writes) {
@@ -203,7 +223,9 @@ describe("Slides edits through a read and write Drive binding", () => {
         folder.facet, FOLDER, "openGoogleSlides", "deck-1", method, args[method], [],
         async () => { drive.files.get("deck-1")!.parents = ["elsewhere"]; });
       drive.files.get("deck-1")!.parents = [ROOT];
-      expect(refused.error, method).toBe(OUT_OF_SCOPE);
+      expect(refused.error, method)
+        .toBe(method === "getRenderingTypes" ? undefined
+          : method in reads ? "The requested file is outside this Drive binding." : OUT_OF_SCOPE);
       expect(refused.actionId, method).toBeUndefined();
       expect(slidesRequests.requests, method).toEqual([]);
     }
@@ -246,6 +268,23 @@ describe("Slides edits through a read and write Drive binding", () => {
     expect(refused.error).toBe(NOT_ALLOWED);
     expect(refused.actionId).toBeUndefined();
     expect(slidesRequests.requests).toEqual([]);
+  });
+
+  // Drive copies the file as Google has it, so a copy with changes still waiting would leave out
+  // what the binding's own reads show.
+  it("refuses to copy a presentation with changes waiting, and copies it once they are decided", async () => {
+    let account = connection(ACCOUNT);
+    let skip = await account.queued("deck-1", "setSlidesSkipped", ["s1"], true);
+
+    let refused = await account.drive("copyFile", "deck-1");
+    expect(refused.error).toBe(COPY_EDITS_WAITING);
+    expect(refused.actionId).toBeUndefined();
+    expect(await account.queuedIds()).toEqual([skip]);
+
+    expect(await account.reject(skip)).toBeNull();
+    let copied = await account.drive("copyFile", "deck-1");
+    expect(copied.error).toBeUndefined();
+    expect(await account.queuedIds()).toEqual([copied.actionId]);
   });
 
   it("fails a change claimed by an activation that died as of unknown outcome, without sending it again", async () => {
@@ -314,21 +353,21 @@ describe("Slides edits through a read and write Drive binding", () => {
     expect(deck1.deck.slides!.map(({ objectId }) => objectId)).toEqual(["s1", "s2"]);
   });
 
-  it("lists the presentations' kinds where the binding can edit them", async () => {
+  it("lists renames, and the presentations' kinds where the binding can edit them", async () => {
     expect(await connection(ACCOUNT).autoApprovable())
-      .toEqual([COMMENTS, ...DRIVE_SLIDES_KINDS, ...DRIVE_SHEETS_KINDS, ...DRIVE_DOCS_KINDS]);
+      .toEqual([COMMENTS, RENAMES, ...FILE_KINDS, ...DRIVE_SLIDES_KINDS, ...DRIVE_SHEETS_KINDS, ...DRIVE_DOCS_KINDS]);
     expect(await connection(FOLDER).autoApprovable())
-      .toEqual([COMMENTS, ...DRIVE_SLIDES_KINDS, ...DRIVE_SHEETS_KINDS, ...DRIVE_DOCS_KINDS]);
+      .toEqual([COMMENTS, RENAMES, ...FILE_KINDS, ...DRIVE_SLIDES_KINDS, ...DRIVE_SHEETS_KINDS, ...DRIVE_DOCS_KINDS]);
 
     // An exact-file binding lists its own file's editor alone, once it has described the file.
     let doc = connection(fileBinding("doc-1"));
-    expect(await doc.autoApprovable()).toEqual([COMMENTS]);
+    expect(await doc.autoApprovable()).toEqual([COMMENTS, RENAMES]);
     await doc.describe();
-    expect(await doc.autoApprovable()).toEqual([COMMENTS, ...DRIVE_DOCS_KINDS]);
+    expect(await doc.autoApprovable()).toEqual([COMMENTS, RENAMES, ...DRIVE_DOCS_KINDS]);
 
     let presentationFile = connection(fileBinding("deck-1"));
-    expect(await presentationFile.autoApprovable()).toEqual([COMMENTS]);
+    expect(await presentationFile.autoApprovable()).toEqual([COMMENTS, RENAMES]);
     await presentationFile.describe();
-    expect(await presentationFile.autoApprovable()).toEqual([COMMENTS, ...DRIVE_SLIDES_KINDS]);
+    expect(await presentationFile.autoApprovable()).toEqual([COMMENTS, RENAMES, ...DRIVE_SLIDES_KINDS]);
   });
 });

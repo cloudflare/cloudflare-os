@@ -190,6 +190,8 @@ describe("restarting sessions when verification scope widens", () => {
     await expect(client.getGatekeeperById(id)).rejects.toThrow(/restarting/);
     // ...and the session chokepoint itself, which binding loopbacks also pass through.
     await expect(added.openSession()).rejects.toThrow(/restarting/);
+    // ...and its UI's code, refused before the facet, which here has none, is asked for it.
+    await expect(added.getUiBundle()).rejects.toThrow(/restarting/);
   }));
 
   it("with nobody to sever, the added connection is immediately usable",
@@ -225,6 +227,33 @@ describe("restarting sessions when verification scope widens", () => {
     });
 
     expect(restarts).toEqual([]);
+  }));
+
+  it("adding the admin connection restarts a connected build collaborator and blocks it",
+      () => withImpl(async (impl, restarts) => {
+    joinSession(impl);
+    stubFacets(impl);
+
+    // It verifies each collaborator as themselves (observerVerifierSource() is "kernel"), so it
+    // is in every "build" collaborator's scope as an account-requiring connection is.
+    let id = await (await impl.addGatekeeper({} as any, { type: "admin" })).getId();
+
+    expect(restarts).toHaveLength(1);
+    expect(() => impl.assertGatekeeperUsable(id)).toThrow(/restarting/);
+  }));
+
+  it("binding the admin connection into a gadget restarts a connected use collaborator",
+      () => withImpl(async (impl, restarts) => {
+    joinSession(impl, 100);
+    impl.storage.gatekeepers.put({
+      id: 1, resourceTitle: "Deployment admin", class: {} as any, creationSpec: { type: "admin" },
+    });
+    seedGadget(impl, 100);
+
+    impl.bindWorkpiece(100, "ADMIN", 1);
+
+    expect(restarts).toHaveLength(1);
+    expect(() => impl.assertGatekeeperUsable(1)).toThrow(/restarting/);
   }));
 
   it("binding a connection into a gadget restarts a connected use collaborator holding it",
@@ -311,7 +340,7 @@ describe("restarting sessions when verification scope widens", () => {
     seedVendorlessGatekeeper(impl, 1);
     seedGadget(impl, 100);
     impl.storage.chatMeta.put(
-        { id: 1, title: "Chat", started: new Date(0), lastActive: new Date(0) });
+        { id: 1, title: "Chat", mode: "auto", started: new Date(0), lastActive: new Date(0) });
 
     impl.bindWorkpiece(100, "MODEL", 1, 1);
     await impl.commitAgentStep(1, AGENT, [{ type: "message", message: "bound a model" }], {
@@ -441,7 +470,7 @@ describe("restarting sessions when verification scope widens", () => {
     joinSession(impl);
     seedGatekeeper(impl, 1);
     impl.storage.observers.put(
-        { profileId: "alice", observerId: "obs-1", accountChoices: { 1: 10 } });
+        { profileId: "alice", observerId: "obs-1", accountChoices: { 1: { accountId: 10 } } });
     impl.getGatekeeperFacet = () => ({
       addObserver: async () => { throw new Error("access revoked upstream"); },
       removeObserver: async () => {},
@@ -458,52 +487,8 @@ describe("restarting sessions when verification scope widens", () => {
     // Only this open is denied. Nothing widened, so Alice's other sessions keep the access their
     // own opens verified until they next re-open (lazy revocation), and her record still holds the
     // choice she made -- it records that choice, not a verification result.
-    expect(impl.storage.observers.get("alice").accountChoices).toEqual({ 1: 10 });
+    expect(impl.storage.observers.get("alice").accountChoices).toEqual({ 1: { accountId: 10 } });
     expect(restarts).toEqual([]);
-  }));
-
-  // A pre-creationSpec record, which observerVendorId() refuses to classify: nobody can be
-  // verified against it, so sharing anything that reaches it requires the owner to remove it first.
-  function seedLegacyGatekeeper(impl: any, id: number): void {
-    impl.storage.gatekeepers.put({ id, resourceTitle: `Legacy ${id}`, class: {} as any });
-  }
-
-  it("an unrelated legacy connection does not block a use collaborator",
-      () => withImpl(async (impl) => {
-    seedLegacyGatekeeper(impl, 1);
-    seedGadget(impl, 100);
-
-    // Nothing binds the legacy record and no hook feeds it, so a session holding the gadget can't
-    // reach it: the scope filter must drop it before the legacy check throws, or one stale record
-    // would block every gadget open in the workspace.
-    expect(impl.listObserverRequirements({ gadgetId: 100 })).toEqual([]);
-    let fakeClientUser = { listProvidedAccounts: async () => [] } as any;
-    await expect(impl.ensureObserver("alice", fakeClientUser, { gadgetId: 100 }))
-        .resolves.toBeUndefined();
-  }));
-
-  it("...but a legacy connection still blocks a build collaborator",
-      () => withImpl(async (impl) => {
-    seedLegacyGatekeeper(impl, 1);
-
-    // "Build" scope is everything, so the record is in scope and the intended fail-closed error
-    // still fires: the owner must remove it before the workspace can be shared at that level.
-    expect(() => impl.listObserverRequirements("workspace")).toThrow(/cannot verify collaborators/);
-  }));
-
-  it("...and still blocks opening the gadget that binds it, and only that one",
-      () => withImpl(async (impl) => {
-    seedLegacyGatekeeper(impl, 1);
-    seedGadget(impl, 100);
-    seedGadget(impl, 101);
-
-    // Bound, the record is genuinely in gadget 100's scope, and verification can't proceed without
-    // knowing what to verify against -- same fail-closed refusal as "build". Gadget 101 can't reach
-    // it, so opening that one is unaffected.
-    impl.bindWorkpiece(100, "DB", 1);
-    expect(() => impl.listObserverRequirements({ gadgetId: 100 }))
-        .toThrow(/cannot verify collaborators/);
-    expect(impl.listObserverRequirements({ gadgetId: 101 })).toEqual([]);
   }));
 
   it("lists no requirements for a gadget that can't be opened",
@@ -519,22 +504,318 @@ describe("restarting sessions when verification scope widens", () => {
     expect(() => impl.listObserverRequirements({ gadgetId: 100 })).toThrow(/No such gadget/);
     expect(() => impl.listObserverRequirements({ gadgetId: 999 })).toThrow(/No such gadget/);
   }));
+});
 
-  it("binding a legacy connection restarts a connected use collaborator and quarantines it",
-      () => withImpl(async (impl, restarts) => {
-    joinSession(impl, 100);
-    seedLegacyGatekeeper(impl, 1);
+// A binding pointed at another gatekeeper in one step (GadgetClient.rebind): refused unless it
+// still points where the caller read it did, keeping the rest of the edge, and restarting only
+// where the new target widens what the gadget reaches, as binding it would.
+describe("rebinding a binding", () => {
+  const ANNOTATION = { title: "Writer", description: "Writes the summary" };
+
+  function seedBound(impl: Parameters<Parameters<typeof withImpl>[0]>[0]): void {
     seedGadget(impl, 100);
+    seedVendorlessGatekeeper(impl, 1);
+    seedVendorlessGatekeeper(impl, 2);
+    seedGatekeeper(impl, 3);
+    let gadget = impl.storage.gadgets.get(100);
+    gadget.bindings.LLM = { target: 1, blueprintAnnotation: ANNOTATION };
+    impl.storage.gadgets.put(gadget);
+  }
 
-    // A legacy record has no vendor, so nobody CAN be verified against it -- but that must make
-    // it count on the widening diff, not vanish from both sides of it: binding it is still the
-    // moment live use sessions gain a route to it. The restart severs them and the quarantine
-    // holds until the reset; fresh use opens then fail closed (/cannot verify collaborators/,
-    // above).
-    impl.bindWorkpiece(100, "DB", 1);
+  it("refuses a binding pointed elsewhere since it was read, changing nothing",
+      () => withImpl(async (impl, restarts) => {
+    seedBound(impl);
+    joinSession(impl, 100);
 
+    expect(() => impl.rebindWorkpiece(100, "LLM", 2, 3)).toThrow(/changed since it was read/);
+    expect(impl.storage.gadgets.get(100).bindings.LLM)
+        .toEqual({ target: 1, blueprintAnnotation: ANNOTATION });
+    expect(restarts).toEqual([]);
+  }));
+
+  it("points it at another model, keeping its annotation and every session",
+      () => withImpl(async (impl, restarts) => {
+    seedBound(impl);
+    joinSession(impl, 100);
+
+    impl.rebindWorkpiece(100, "LLM", 1, 2);
+    expect(impl.storage.gadgets.get(100).bindings.LLM)
+        .toEqual({ target: 2, blueprintAnnotation: ANNOTATION });
+    // A model is vendorless, so nobody is verified against it and nobody's scope widened.
+    expect(restarts).toEqual([]);
+  }));
+
+  it("restarts a use collaborator when the new target widens the gadget's reach",
+      () => withImpl(async (impl, restarts) => {
+    seedBound(impl);
+    joinSession(impl, 100);
+
+    impl.rebindWorkpiece(100, "LLM", 1, 3);
     expect(restarts).toHaveLength(1);
-    expect(() => impl.assertGatekeeperUsable(1)).toThrow(/restarting/);
+  }));
+
+  it("refuses a binding a chat proposes, and a target that is no gatekeeper",
+      () => withImpl(async impl => {
+    seedBound(impl);
+    seedGadget(impl, 101);
+    let gadget = impl.storage.gadgets.get(100);
+    gadget.bindings.PROPOSED = { target: 1, pending: { chatId: 7 } };
+    impl.storage.gadgets.put(gadget);
+
+    expect(() => impl.rebindWorkpiece(100, "PROPOSED", 1, 2)).toThrow(/No such binding/);
+    expect(() => impl.rebindWorkpiece(100, "LLM", 1, 101)).toThrow(/Gadget-to-gadget/);
+    expect(() => impl.rebindWorkpiece(100, "LLM", 1, 99)).toThrow(/No such gatekeeper/);
+    expect(impl.storage.gadgets.get(100).bindings.LLM.target).toBe(1);
+  }));
+
+  it("refuses replacing an AI model binding with a model of a different kind",
+      () => withImpl(async impl => {
+    seedGadget(impl, 100);
+    impl.storage.gatekeepers.put({
+      id: 1,
+      class: {} as any,
+      creationSpec: { type: "aiModel", modelId: "m1", provider: "anthropic", modelName: "claude-sonnet" },
+    });
+    impl.storage.gatekeepers.put({
+      id: 2,
+      class: {} as any,
+      creationSpec: { type: "aiModel", modelId: "m2", provider: "cloudflare", modelName: "@cf/cloudflare/clef" },
+    });
+    let gadget = impl.storage.gadgets.get(100);
+    gadget.bindings.LLM = { target: 1 };
+    impl.storage.gadgets.put(gadget);
+
+    expect(() => impl.rebindWorkpiece(100, "LLM", 1, 2)).toThrow(/different kind/);
+    expect(impl.storage.gadgets.get(100).bindings.LLM.target).toBe(1);
+  }));
+
+  it("atomically rebinds and renames a binding, preserving its annotation",
+      () => withImpl(async impl => {
+    seedBound(impl);
+    impl.rebindWorkpiece(100, "LLM", 1, 2, "CHAT_LLM");
+
+    let bindings = impl.storage.gadgets.get(100).bindings;
+    expect(bindings.LLM).toBeUndefined();
+    expect(bindings.CHAT_LLM).toEqual({
+      target: 2,
+      blueprintAnnotation: { title: "Writer", description: "Writes the summary" },
+    });
+  }));
+
+  it("renames in place without changing target when target === expectedTarget",
+      () => withImpl(async (impl, restarts) => {
+    seedBound(impl);
+    joinSession(impl, "build");
+    impl.rebindWorkpiece(100, "LLM", 1, 1, "CHAT_LLM");
+
+    let bindings = impl.storage.gadgets.get(100).bindings;
+    expect(bindings.LLM).toBeUndefined();
+    expect(bindings.CHAT_LLM).toEqual({
+      target: 1,
+      blueprintAnnotation: { title: "Writer", description: "Writes the summary" },
+    });
+    expect(restarts).toEqual([]);
+  }));
+
+  it("rejects atomic rebind+rename when newName collides with a pending chat binding, changing nothing",
+      () => withImpl(async (impl, restarts) => {
+    seedBound(impl);
+    let gadget = impl.storage.gadgets.get(100);
+    gadget.bindings.TAKEN = { target: 3, pending: 42 };
+    impl.storage.gadgets.put(gadget);
+
+    expect(() => impl.assertCanRebind(100, "LLM", 1, "TAKEN")).toThrow(/already a binding named "TAKEN"/);
+    expect(() => impl.rebindWorkpiece(100, "LLM", 1, 2, "TAKEN")).toThrow(/already a binding named "TAKEN"/);
+    expect(() => impl.rebindWorkpiece(100, "LLM", 1, 2, "GADGET")).toThrow(/reserved/);
+
+    let after = impl.storage.gadgets.get(100).bindings;
+    expect(after.LLM.target).toBe(1);
+    expect(after.TAKEN).toEqual({ target: 3, pending: 42 });
+    expect(restarts).toEqual([]);
+  }));
+
+  it("leaves hooks on the old target untouched when rebinding, matching unbind()",
+      () => withImpl(async impl => {
+    seedBound(impl);
+    let disabled: number[] = [];
+    let hooks = new Map<number, any>();
+    impl.storage.boundHooks = {
+      get: (id: number) => hooks.get(id),
+      put: (r: any) => hooks.set(r.id, r),
+      delete: (id: number) => hooks.delete(id),
+      list: () => hooks.values(),
+    };
+    hooks.set(1, {
+      id: 1, actionId: 901, gatekeeperId: 1, gadgetId: 100, vendorId: "testvendor",
+      controller: { disable: async () => { disabled.push(1); } },
+      callback: {},
+      description: { title: "Hook 1", description: "" },
+      enabled: true,
+    });
+
+    impl.rebindWorkpiece(100, "LLM", 1, 2);
+    expect(hooks.get(1)).toBeDefined();
+    expect(disabled).toEqual([]);
+  }));
+
+  it("rolls back addGatekeeperRecord when afterPublish throws, leaving no orphan or restart",
+      () => withImpl(async (impl, restarts) => {
+    seedBound(impl);
+    stubFacets(impl);
+    joinSession(impl, "build");
+
+    let countBefore = Array.from(impl.storage.gatekeepers.list()).length;
+    await expect(impl.addGatekeeperRecord({} as any, CONNECTION_SPEC, {
+      creatorUserId: "user-a",
+      createdAccountId: 42,
+      afterPublish: (id: number) => impl.rebindWorkpiece(100, "LLM", 999, id),
+    })).rejects.toThrow(/changed since it was read/);
+
+    expect(Array.from(impl.storage.gatekeepers.list())).toHaveLength(countBefore);
+    expect(restarts).toEqual([]);
+  }));
+
+  it("exposes createdAccountId only to the user who created the gatekeeper",
+      () => withImpl(async impl => {
+    stubFacets(impl);
+    let clientA = await impl.addGatekeeper(
+        {} as any, CONNECTION_SPEC, "user-a", undefined, undefined, undefined,
+        { userId: "user-a", accountId: 42 });
+    let id = await clientA.getId();
+    expect(await clientA.getCreatedAccountId()).toBe(42);
+    expect(impl.storage.gatekeepers.get(id).creatorUserId).toBe("user-a");
+    expect(impl.storage.gatekeepers.get(id).createdAccountId).toBe(42);
+
+    // Simulate a collaborator reading the same gatekeeper via GatekeeperClientImpl.
+    let record = impl.storage.gatekeepers.get(id);
+    record.creatorUserId = "user-other";
+    impl.storage.gatekeepers.put(record);
+    expect(await clientA.getCreatedAccountId()).toBeNull();
+  }));
+});
+
+describe("updating an agent spawner in place", () => {
+  function seedSpawner(impl: any, id: number, opts: {
+    displayName?: string;
+    modelId?: string | null;
+    creatorUserId?: string;
+    bindings?: Record<string, any>;
+  } = {}): void {
+    impl.storage.gatekeepers.put({
+      id,
+      resourceTitle: opts.displayName ?? "Old Agent",
+      class: {} as any,
+      ...(opts.creatorUserId !== undefined ? { creatorUserId: opts.creatorUserId } : {}),
+      creationSpec: {
+        type: "agentSpawner",
+        config: { displayName: opts.displayName ?? "Old Agent", modelId: opts.modelId ?? "m1" },
+        modelProvider: "anthropic",
+        modelName: "claude-old",
+      },
+      bindings: opts.bindings ?? {},
+    });
+  }
+
+  it("updates config and env in place, preserves pending edges, and restarts when scope widens",
+      () => withImpl(async (impl, restarts) => {
+    seedGadget(impl, 100);
+    seedGatekeeper(impl, 3);
+    seedVendorlessGatekeeper(impl, 2);
+    seedSpawner(impl, 10, {
+      creatorUserId: "alice",
+      bindings: {
+        OLD: { target: 2 },
+        DRAFT: { target: 2, pending: { chatId: 7 } },
+      },
+    });
+    let gadget = impl.storage.gadgets.get(100);
+    gadget.bindings.AGENT = { target: 10 };
+    impl.storage.gadgets.put(gadget);
+    joinSession(impl, 100);
+
+    // Colliding with a pending chat edge is refused without modifying the spawner.
+    expect(() => impl.updateAgentSpawner(10, { displayName: "New", modelId: "m1" },
+        { DRAFT: 2 }, { modelChanged: false, modelProvider: "anthropic", modelName: "claude-old", actorUserId: "bob" }))
+        .toThrow(/proposed in a chat/);
+
+    // Updating display name + vendorless env without changing model keeps original creatorUserId
+    // and widens no collaborator scope.
+    impl.updateAgentSpawner(10, { displayName: "Renamed", modelId: "m1" },
+        { MODEL: 2 }, { modelChanged: false, modelProvider: "anthropic", modelName: "claude-old", actorUserId: "bob" });
+    let afterRename = impl.storage.gatekeepers.get(10);
+    expect(afterRename.id).toBe(10);
+    expect(afterRename.resourceTitle).toBe("Renamed");
+    expect(afterRename.creatorUserId).toBe("alice");
+    expect(afterRename.bindings).toEqual({
+      DRAFT: { target: 2, pending: { chatId: 7 } },
+      MODEL: { target: 2 },
+    });
+    expect(restarts).toEqual([]);
+
+    // Adding a vendor connection to env and changing model updates creatorUserId and restarts the
+    // gadget's live "use" collaborator.
+    impl.updateAgentSpawner(10, { displayName: "Renamed", modelId: "m2" },
+        { MODEL: 2, REPO: 3 }, { modelChanged: true, modelProvider: "anthropic", modelName: "claude-new", actorUserId: "bob" });
+    let afterWiden = impl.storage.gatekeepers.get(10);
+    expect(afterWiden.creatorUserId).toBe("bob");
+    expect(afterWiden.creationSpec).toEqual({
+      type: "agentSpawner",
+      config: { displayName: "Renamed", modelId: "m2" },
+      modelProvider: "anthropic",
+      modelName: "claude-new",
+    });
+    expect(restarts).toHaveLength(1);
+  }));
+
+  it("rejects non-spawner workpieces", () => withImpl(async impl => {
+    seedVendorlessGatekeeper(impl, 2);
+    expect(() => impl.updateAgentSpawner(2, { displayName: "X", modelId: null }, {},
+        { modelChanged: false, actorUserId: "alice" })).toThrow(/No such agent spawner/);
+  }));
+
+  it("uses the updated display name in describeGatekeeper for legacy spawners without creatorUserId",
+      () => withImpl(async impl => {
+    seedSpawner(impl, 10, { displayName: "Old Agent", modelId: "m1" });
+    impl.getGatekeeperFacet = async () => ({
+      describe: async () => ({ title: "Old Agent", tsType: "AgentSpawnerBinding" }),
+      getTypeScriptTypes: async () => "interface AgentSpawnerBinding {}",
+    });
+
+    impl.updateAgentSpawner(10, { displayName: "New Agent", modelId: "m1" }, {},
+        { modelChanged: false, modelProvider: "anthropic", modelName: "claude-old", actorUserId: "bob" });
+
+    let record = impl.storage.gatekeepers.get(10);
+    let described = await impl.describeGatekeeper("AGENT", record, 1);
+    expect(described).toContain("Title: New Agent\n");
+  }));
+
+  it("is a no-op without bumping bound gadget versions when config and accepted env are unchanged",
+      () => withImpl(async impl => {
+    seedVendorlessGatekeeper(impl, 2);
+    seedGadget(impl, 100);
+    seedSpawner(impl, 10, {
+      displayName: "Agent",
+      modelId: "m1",
+      creatorUserId: "alice",
+      bindings: {
+        DRAFT: { target: 2, pending: { chatId: 7 } },
+        MODEL: { target: 2 },
+      },
+    });
+    let gadget = impl.storage.gadgets.get(100);
+    gadget.bindings.AGENT = { target: 10 };
+    impl.storage.gadgets.put(gadget);
+
+    let bumped: WorkpieceId[][] = [];
+    impl.bumpVersion = (ids: WorkpieceId[]) => { bumped.push(ids); };
+    let aborted: string[] = [];
+    impl.ctx.facets.abort = (name: string) => { aborted.push(name); };
+
+    impl.updateAgentSpawner(10, { displayName: "Agent", modelId: "m1" },
+        { MODEL: 2 }, { modelChanged: false, modelProvider: "anthropic", modelName: "claude-old", actorUserId: "bob" });
+
+    expect(bumped).toEqual([]);
+    expect(aborted).toEqual([]);
   }));
 });
 
@@ -593,7 +874,7 @@ describe("hooks widen the scope of the gadget they wake", () => {
     seedPendingGadget(impl, 100, 1);
     seedHook(impl, { gadgetId: 100 });
     impl.storage.chatMeta.put(
-        { id: 1, title: "Chat", started: new Date(0), lastActive: new Date(0) });
+        { id: 1, title: "Chat", mode: "auto", started: new Date(0), lastActive: new Date(0) });
 
     impl.enableHookRecord(impl.storage.boundHooks.get(5));
     expect(restarts).toEqual([]);
@@ -895,7 +1176,7 @@ describe("agent spawner envs widen the binding gadget's scope", () => {
     joinSession(impl, 100);
     seedGatekeeper(impl, 1);
     impl.storage.chatMeta.put(
-        { id: 1, title: "Chat", started: new Date(0), lastActive: new Date(0) });
+        { id: 1, title: "Chat", mode: "auto", started: new Date(0), lastActive: new Date(0) });
 
     // Proposed: no agent the spawner starts gets the binding yet.
     impl.addGadgetBinding(2, "DB", 1, 1);
@@ -992,7 +1273,7 @@ describe("agent spawner envs widen the binding gadget's scope", () => {
         getChatContext: async () => ({ profile: USER_META.profile }),
         // Best-effort bookkeeping the bind triggers for the owner.
         setGadgetLastActive: async () => {},
-        syncWorkspaceOutputs: async () => {},
+        syncWorkspaceListing: () => {},
       }),
     };
     // The queue the spawner's facet would wrap, minted while the spawner was still usable.
@@ -1013,7 +1294,7 @@ describe("agent spawner envs widen the binding gadget's scope", () => {
     seedGadget(impl, 100);
     seedSpawner(impl, 2, { DESK: 100 });
     impl.storage.chatMeta.put(
-        { id: 1, title: "Chat", started: new Date(0), lastActive: new Date(0) });
+        { id: 1, title: "Chat", mode: "auto", started: new Date(0), lastActive: new Date(0) });
     let spawner = impl.storage.gatekeepers.get(2);
     spawner.bindings.AGAIN = { target: 100, pending: { chatId: 1 } };
     impl.storage.gatekeepers.put(spawner);
@@ -1090,7 +1371,7 @@ describe("subscriptions count as sessions", () => {
         description: { title: "Create", description: "Create", implementsRevert: false },
       };
       impl.storage.actions.put(record);
-      await impl.applyPendingAction(record, { type: "user", id: "owner", name: "Owner" }, false,
+      await impl.applyPendingAction(record, { type: "user", id: "owner", name: "Owner" },
           { creator: {}, configuration: null });
     };
     (client as any)[Symbol.dispose]();
@@ -1186,16 +1467,23 @@ describe("gadget facet stubs count as sessions", () => {
 // scheduled in the same synchronous step as the sharing mutation, never behind the best-effort
 // cross-DO cleanup, which can stall or hang.
 describe("revocation restart ordering", () => {
-  it.each(["removeCollaborator", "revokeShareLink"] as const)("%s acknowledges before cleanup can stall the restart", async method => {
+  let affected = [{
+    profile: { type: "user", id: "carol", name: "Carol" }, addedBy: [],
+    oldAccess: { role: "use", gadgetIds: [100] }, newAccess: null,
+  }];
+  let changed = { key: "key", linkId: "new-link", affected };
+  // Each RPC that revokes access, with what its SharingManager method returns.
+  it.each([
+    ["removeCollaborator", affected, (client: Overseer) => client.removeCollaborator("carol", [])],
+    ["revokeShareLink", affected, (client: Overseer) => client.revokeShareLink("link", [])],
+    ["changeDefaultShareLink", changed,
+      (client: Overseer) => client.changeDefaultShareLink("link", { gadgetId: 100 }, [])],
+  ] as const)("%s acknowledges before cleanup can stall the restart", async (method, result, call) => {
     let restarts: string[] = [];
     let cleanup = Promise.withResolvers<void>();
     let background: Promise<unknown>[] = [];
-    let affected = [{
-      profile: { type: "user", id: "carol", name: "Carol" }, addedBy: [],
-      oldAccess: { role: "use", gadgetIds: [100] }, newAccess: null,
-    }];
     let client = await openFakeOverseer({}, { impl: {
-      getSharingManager: async () => ({[method]: () => affected}),
+      getSharingManager: async () => ({[method]: () => result}),
       ctx: {waitUntil: (work: Promise<unknown>) => { background.push(work); }},
       // Neither gatekeeper teardown nor User DO delivery can hold up the response.
       tearDownLostObservers: () => cleanup.promise,
@@ -1207,7 +1495,7 @@ describe("revocation restart ordering", () => {
     } });
 
     try {
-      expect(await client[method]("carol", [])).toEqual(affected);
+      expect(await call(client)).toEqual(result);
       expect(restarts).toHaveLength(1);
       expect(background).toHaveLength(1);
     } finally {
@@ -1241,7 +1529,7 @@ describe("connections blocked pending restart", () => {
     let added = await impl.addGatekeeper({} as any, CONNECTION_SPEC);
     let id = await added.getId();
     impl.storage.chatMeta.put(
-        { id: 1, title: "Chat", started: new Date(0), lastActive: new Date(0) });
+        { id: 1, title: "Chat", mode: "auto", started: new Date(0), lastActive: new Date(0) });
 
     // The id is client-supplied: without the gate this would read the connection and mint an
     // observation on behalf of a session the reset is about to sever.
@@ -1304,7 +1592,7 @@ describe("connections blocked pending restart", () => {
         usable.class, { type: "ambient", vendorId: "v2" });
     let blockedId = await added.getId();
     impl.storage.chatMeta.put(
-        { id: 1, title: "Chat", started: new Date(0), lastActive: new Date(0) });
+        { id: 1, title: "Chat", mode: "auto", started: new Date(0), lastActive: new Date(0) });
 
     let prepare = (): Promise<SeedBindingInfo[]> => impl.prepareChatBindings(1, []);
     let failed = await prepare();
@@ -1341,7 +1629,7 @@ describe("ambient catalogs", () => {
     }
     for (let chatId of [1, 2]) {
       impl.storage.chatMeta.put(
-          { id: chatId, title: "Chat", started: new Date(0), lastActive: new Date(chatId) });
+          { id: chatId, title: "Chat", mode: "auto", started: new Date(0), lastActive: new Date(chatId) });
     }
 
     await impl.prepareChatBindings(1, []);
@@ -1372,7 +1660,7 @@ describe("ambient resources a chat gains", () => {
     addAmbient(1);
     for (let chatId of [1, 2]) {
       impl.storage.chatMeta.put(
-          { id: chatId, title: "Chat", started: new Date(0), lastActive: new Date(chatId) });
+          { id: chatId, title: "Chat", mode: "auto", started: new Date(0), lastActive: new Date(chatId) });
     }
     impl.storage.chatContext.put({
       chatId: 2, spawnerConfig: { displayName: "Spawner", modelId: "m", env: {} }, bindings: {},
@@ -1503,7 +1791,7 @@ async function replayOwnerSteps(steps: Step[], from = 0): Promise<void> {
     impl.ownerId = user.id;
     impl.users = { idFromString: (id: string) => id, get: () => user };
     impl.ensureAmbientCapsules = async () => {};
-    impl.markOutputsDirty = () => {};
+    impl.markListingDirty = () => {};
     impl.getGatekeeperFacet = () => ({
       describe: async () =>
           ({ title: "Test", url: "https://example.com/new", suggestedBindingName: "RES" }),
@@ -1521,7 +1809,7 @@ async function replayOwnerSteps(steps: Step[], from = 0): Promise<void> {
     for (let id of GADGETS) seedGadget(impl, id);
     for (let id of CHATS) {
       impl.storage.chatMeta.put(
-          { id, title: "Chat", started: new Date(0), lastActive: new Date(id) });
+          { id, title: "Chat", mode: "auto", started: new Date(0), lastActive: new Date(id) });
     }
     using notifyClosed = new NativeRpcStub<() => void>(() => {});
     // (The interface open() returns is disposable, which the Overseer type does not say.)

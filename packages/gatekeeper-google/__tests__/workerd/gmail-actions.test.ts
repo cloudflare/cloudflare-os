@@ -6,17 +6,17 @@ import type {
 } from "@gadgets/workshop-shared/gatekeeper";
 import {
   base64UrlDecodedByteLength, buildEncodedEmail, decodeBase64UrlToBytes,
-  GmailApi, GmailApiError, GmailOutboundSpec, parseGmailDraft, parseMimeMessage,
+  GmailApi, GmailApiError, GmailOutboundSpec, parseGmailDraft, parseGmailDraftAttachments, parseMimeMessage,
 } from "../../src/google-api";
 import {
-  GmailDraftState, GmailForwardSnapshotReference,
+  GmailDraftResource, GmailDraftState, GmailForwardSnapshotReference,
   gmailDraftFingerprint, gmailDraftStateFingerprint,
 } from "../../src/gmail-state";
 import type {GmailGatekeeperImpl, GmailGatekeeperImplProps} from "../../src/gmail";
 import type {
   EmailContent, GmailAttachmentInfo, GmailAttachmentInput, GmailComposeOptions, GmailCustomLabel, GmailDraftInfo,
   GmailLabel,
-  GmailDraftInput, GmailDraftPatch, GmailMessageInfo, GmailReplyOptions, GmailThreadInfo,
+  GmailDraftInput, GmailDraftPatch, GmailMessageInfo, GmailReplyOptions, GmailSendAsAddress, GmailThreadInfo,
 } from "../../src/types";
 import {containsBytes} from "../gmail-test-utils";
 
@@ -38,6 +38,9 @@ type TestHooks = {
       facetName: string, id: string, props: GmailGatekeeperImplProps): Promise<ActionKind[]>;
   describe(
       facetName: string, id: string, props: GmailGatekeeperImplProps): Promise<ResourceDescription>;
+  renderActionCard(
+      facetName: string, id: string, props: GmailGatekeeperImplProps,
+      actionId: number, description: ActionDescription): Promise<string | null>;
   rejectAction(
       facetName: string, id: string, props: GmailGatekeeperImplProps,
       actionId: number): Promise<void>;
@@ -389,6 +392,10 @@ class TestSession {
     return this.call("session.getMailboxAddress") as Promise<{address: string; name?: string}>;
   }
 
+  listSendAsAddresses(): Promise<GmailSendAsAddress[]> {
+    return this.call("session.listSendAsAddresses") as Promise<GmailSendAsAddress[]>;
+  }
+
   listThreads(): Promise<TestCursor<{info: GmailThreadInfo; thread: TestThread}>> {
     return Promise.resolve(new TestCursor(async () => {
       const infos = await this.call("session.listThreads") as GmailThreadInfo[] | null;
@@ -498,6 +505,8 @@ class TestSession {
   }
 }
 
+const SELF = {from: "me@example.com", replyTo: []};
+
 const json = (value: unknown, status = 200) =>
   new Response(JSON.stringify(value), {status, headers: {"Content-Type": "application/json"}});
 
@@ -513,16 +522,25 @@ function actionHarness(
       searchQuery?: string;
       labelName?: string;
       userInfo?: () => {sub: string; email: string};
+      /** Gmail's users.settings.sendAs.list answer; by default, the primary address alone. */
+      sendAs?: () => unknown[];
     } = {}) {
   const {searchQuery, labelName, userInfo = () => ({
     sub: "account-subject", email: "me@example.com",
   })} = options;
+  const sendAs = options.sendAs ?? (() => [{
+    sendAsEmail: userInfo().email, isPrimary: true, isDefault: true,
+  }]);
   const calls: FetchCall[] = [];
   vi.stubGlobal("fetch", async (input: string | URL | Request, init: RequestInit = {}) => {
     const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
     calls.push({url, init});
     if (url.hostname === "www.googleapis.com" && url.pathname === "/oauth2/v3/userinfo") {
       return json(userInfo());
+    }
+    if (url.hostname === "gmail.googleapis.com" &&
+        url.pathname === "/gmail/v1/users/me/settings/sendAs" && !init.method) {
+      return json({sendAs: sendAs()});
     }
     return gmailFetch(url, init);
   });
@@ -585,6 +603,11 @@ function actionHarness(
       return initialization.then(() => flushStorage(userStorage)).then(() => flushStorage(storage))
         .then(() => runHook(hook, instance =>
           instance.applyAction(facetName, id, gmailProps, actionId)));
+    },
+    renderActionCard(actionId: number, description: ActionDescription): Promise<string | null> {
+      return initialization.then(() => flushStorage(userStorage)).then(() => flushStorage(storage))
+        .then(() => runHook(hook, instance =>
+          instance.renderActionCard(facetName, id, gmailProps, actionId, description)));
     },
     rejectAction(actionId: number): Promise<void> {
       return initialization.then(() => flushStorage(userStorage)).then(() => flushStorage(storage))
@@ -4022,6 +4045,13 @@ const decodeText = (content: ArrayBuffer | undefined) => new TextDecoder().decod
 type FakeMail = {
   id: string; threadId: string; labelIds: string[]; internalDate: number; from: string;
   raw: string;
+  /**
+   * A part another mail client added, listed with its size and counted in the MIME a draft is
+   * read whole as, whose bytes `raw` leaves out so that the fake need not parse them.
+   */
+  unparsedPart?: {filename: string; size: number};
+  /** Whether Gmail's FULL listing leaves the attachment parts out, so they are found in `raw` alone. */
+  unlistedParts?: boolean;
 };
 
 // Gmail returns header values decoded, which matters for the subject's encoded-word form.
@@ -4485,6 +4515,8 @@ describe("Gmail pending sends", () => {
     loseDraftSendResponse?: boolean;
     /** Simulate Gmail writing a draft update before its response is lost. */
     loseDraftUpdateResponse?: boolean;
+    /** List a message's attachment parts in the reverse of their MIME order. */
+    reverseListedParts?: boolean;
   } = {}) {
     const mailbox: FakeMail[] = [];
     const drafts = new Map<string, FakeMail>();
@@ -4543,12 +4575,16 @@ describe("Gmail pending sends", () => {
       threadId: mail.threadId,
       internalDate: String(mail.internalDate),
       labelIds: mail.labelIds,
-      sizeEstimate: base64UrlDecodedByteLength(mail.raw),
+      sizeEstimate: base64UrlDecodedByteLength(mail.raw) + (mail.unparsedPart?.size ?? 0),
       payload: {headers: await fakeMailHeaders(mail)},
     });
-    // Readable MIME parts, including binary data, come from the actual provider draft MIME.
+    // Readable MIME parts, including binary data, come from the actual provider draft MIME, whose
+    // headers Gmail lists whatever they are.
     const full = async (mail: FakeMail) => {
-      const parsed = await parseGmailDraft(fakeMailRaw(mail));
+      const parsed = {
+        text: (await parseMimeMessage(mail.raw)).text ?? "",
+        attachments: await parseGmailDraftAttachments(fakeMailRaw(mail)),
+      };
       return {
         ...await metadata(mail),
         payload: {
@@ -4558,7 +4594,8 @@ describe("Gmail pending sends", () => {
             {partId: "0", mimeType: "text/plain", body: {
               size: parsed.text.length, data: base64Url(parsed.text),
             }},
-            ...parsed.attachments.map((part, index) => ({
+            ...(mail.unlistedParts ? [] : options.reverseListedParts ? parsed.attachments.toReversed()
+              : parsed.attachments).map((part, index) => ({
               partId: String(index + 1), filename: part.filename, mimeType: part.contentType,
               headers: [
                 ...(part.disposition ? [{name: "Content-Disposition", value: part.disposition}] : []),
@@ -4567,6 +4604,12 @@ describe("Gmail pending sends", () => {
               body: {size: atob(part.data).length,
                 data: part.data.replace(/\s/g, "").replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "")},
             })),
+            ...(mail.unparsedPart ? [{
+              partId: String(parsed.attachments.length + 1), filename: mail.unparsedPart.filename,
+              mimeType: "application/octet-stream",
+              headers: [{name: "Content-Disposition", value: "attachment"}],
+              body: {size: mail.unparsedPart.size, attachmentId: "unparsed"},
+            }] : []),
           ],
         },
       };
@@ -4636,7 +4679,8 @@ describe("Gmail pending sends", () => {
       if (collection === "drafts" && id !== undefined) {
         const mail = drafts.get(id);
         if (!mail) return json({error: "no such draft"}, 404);
-        return json({id, message: format === "full" ? await full(mail) : fakeMailRaw(mail)});
+        return json({id, message: format === "full" ? await full(mail) : {...fakeMailRaw(mail),
+          raw: mail.raw + "A".repeat(Math.ceil((mail.unparsedPart?.size ?? 0) * 4 / 3))}});
       }
       if (collection === "drafts" && id === undefined) {
         return json({drafts: [...drafts].map(([id, mail]) => ({
@@ -5777,6 +5821,310 @@ describe("Gmail pending sends", () => {
     expect(await snapshotKeys(values)).toEqual([]);
   });
 
+  const retainedBytes = async (values: {get<T>(key: string): Promise<T | undefined>}) =>
+    await values.get<number>("gmail:forwardSnapshotAllocation:totalBytes") ?? 0;
+
+  it("releases an upload once its create applies, and carries Gmail's bytes through an edit and the send", async () => {
+    const {gatekeeper, drafts, mailbox, values} = mailHarness();
+    const session = await gatekeeper.startSession(approvalQueue());
+    const draft = await session.createDraft({to: ["to@example.com"], subject: "Released", text: "Body",
+      attachments: [upload()]});
+    expect(await snapshotKeys(values)).not.toEqual([]);
+
+    await gatekeeper.applyAction(1);
+
+    expect(await snapshotKeys(values)).toEqual([]);
+    expect(await retainedBytes(values)).toBe(0);
+    const [entry] = await draft.attachments();
+    expect(new Uint8Array(await entry.attachment.getContent())).toEqual(uploadedBytes);
+    await draft.update({text: "Edited after the create applied"});
+    const update = await values.get<{after: GmailDraftState}>("pending:action:2");
+    expect(update!.after.attachments.map(part => part.file)).toEqual([undefined]);
+    await gatekeeper.applyAction(2);
+    await gatekeeper.restart();
+    const edited = await parseGmailDraft(fakeMailRaw([...drafts.values()][0]));
+    expect(edited.text.trim()).toBe("Edited after the create applied");
+    expect(edited.attachments.map(part => attachmentBytes(part.data))).toEqual([uploadedBytes]);
+    await draft.send();
+    await gatekeeper.applyAction(3);
+    expect(drafts.size).toBe(0);
+    const sent = await parseGmailDraft(fakeMailRaw(mailbox.at(-1)!));
+    expect(sent.attachments.map(part => [part.filename, attachmentBytes(part.data)]))
+      .toEqual([["résumé.bin", uploadedBytes]]);
+    expect(await snapshotKeys(values)).toEqual([]);
+    expect(await retainedBytes(values)).toBe(0);
+  });
+
+  it("writes an upload from an update queued before its create applied", async () => {
+    const {gatekeeper, drafts, values} = mailHarness();
+    const session = await gatekeeper.startSession(approvalQueue());
+    const draft = await session.createDraft({to: ["to@example.com"], subject: "Queued", text: "Body",
+      attachments: [upload()]});
+    await draft.update({text: "Queued before the create applied"});
+    await gatekeeper.applyAction(1);
+    await gatekeeper.restart();
+    // The queued update still names the file, so the create's completion leaves it.
+    expect(await retainedBytes(values)).toBe(uploadedBytes.byteLength);
+
+    await gatekeeper.applyAction(2);
+
+    const parsed = await parseGmailDraft(fakeMailRaw([...drafts.values()][0]));
+    expect(parsed.text.trim()).toBe("Queued before the create applied");
+    expect(parsed.attachments.map(part => attachmentBytes(part.data))).toEqual([uploadedBytes]);
+    expect(await snapshotKeys(values)).toEqual([]);
+    expect(await retainedBytes(values)).toBe(0);
+  });
+
+  it("keeps an added attachment's capability readable and removable once its update has applied", async () => {
+    const {gatekeeper, drafts, values} = mailHarness();
+    const queue = approvalQueue();
+    const session = await gatekeeper.startSession(queue);
+    const draft = await session.createDraft({to: ["to@example.com"], subject: "Capability", text: "Body"});
+    await gatekeeper.applyAction(1);
+    // Applied while its submission is in flight, as an auto-approval applies it.
+    await queue.pauseActionSubmission!();
+    const across = draft.attachmentAcrossEdit(upload("added.bin"), {text: "Edited"});
+    await queue.waitForPausedActionSubmission!();
+    await gatekeeper.applyAction(2);
+    expect(await snapshotKeys(values)).toEqual([]);
+    await queue.releasePausedActionSubmission!();
+
+    const {before, after, remaining} = await across;
+
+    expect(before.info).toMatchObject({filename: "added.bin", size: uploadedBytes.byteLength});
+    expect(new Uint8Array(before.content)).toEqual(uploadedBytes);
+    expect(after.info).toEqual(before.info);
+    expect(new Uint8Array(after.content)).toEqual(uploadedBytes);
+    expect(remaining).toEqual([]);
+    await gatekeeper.applyAction(3);
+    await expectUploadMime([...drafts.values()][0].raw, ["added.bin"], [uploadedBytes]);
+    await gatekeeper.applyAction(4);
+    await expectUploadMime([...drafts.values()][0].raw, [], []);
+    expect(await snapshotKeys(values)).toEqual([]);
+  });
+
+  it("reads an applied upload by its digest when Gmail lists the draft's parts in another order", async () => {
+    const {gatekeeper, values} = mailHarness({reverseListedParts: true});
+    const queue = approvalQueue();
+    const session = await gatekeeper.startSession(queue);
+    const first = new Uint8Array(uploadedBytes.byteLength).fill(1);
+    const draft = await session.createDraft({to: ["to@example.com"], subject: "Order", text: "Body",
+      attachments: [upload("first.bin", first)]});
+    await gatekeeper.applyAction(1);
+    await queue.pauseActionSubmission!();
+    const added = draft.addAttachment(upload("second.bin"));
+    await queue.waitForPausedActionSubmission!();
+    await gatekeeper.applyAction(2);
+    expect(await snapshotKeys(values)).toEqual([]);
+    await queue.releasePausedActionSubmission!();
+
+    // The listing names the first upload, of the same size, where the second one's key points.
+    expect(new Uint8Array(await (await added).getContent())).toEqual(uploadedBytes);
+  });
+
+  it("reads an applied upload while a later update's outcome is not yet recorded", async () => {
+    const {gatekeeper, values} = mailHarness({loseDraftUpdateResponse: true});
+    const session = await gatekeeper.startSession(approvalQueue());
+    const draft = await session.createDraft({to: ["to@example.com"], subject: "Uncertain", text: "Body",
+      attachments: [upload()]});
+    await gatekeeper.applyAction(1);
+    await draft.update({text: "Written, with the response lost"});
+    await expect(gatekeeper.applyAction(2)).rejects.toThrow(/connection lost after draft update/);
+    expect(await snapshotKeys(values)).toEqual([]);
+
+    // Gmail holds a revision the recorded keys do not name yet.
+    const [entry] = await draft.attachments();
+
+    expect(new Uint8Array(await entry.attachment.getContent())).toEqual(uploadedBytes);
+  });
+
+  it("reads an applied upload from Gmail's listing after another mail client adds a part too large to read whole",
+      async () => {
+    const {gatekeeper, drafts} = mailHarness();
+    const session = await gatekeeper.startSession(approvalQueue());
+    const draft = await session.createDraft({to: ["to@example.com"], subject: "Rewritten", text: "Body",
+      attachments: [upload()]});
+    await gatekeeper.applyAction(1);
+    // Queued, so reads still name the upload by its key.
+    await draft.update({text: "Queued before the other client's edit"});
+    // A new revision, whose MIME is past what is read whole, with the upload unchanged beside it.
+    const written = [...drafts.values()][0];
+    written.id = "rewritten";
+    written.unparsedPart = {filename: "video.bin", size: 26 * 1024 * 1024};
+
+    const [entry] = await draft.attachments();
+
+    expect(entry.info.filename).toBe("résumé.bin");
+    expect(new Uint8Array(await entry.attachment.getContent())).toEqual(uploadedBytes);
+  });
+
+  it("does not fetch a draft too large to read whole for an upload its listing does not have", async () => {
+    const {gatekeeper, drafts, calls} = mailHarness();
+    const session = await gatekeeper.startSession(approvalQueue());
+    const draft = await session.createDraft({to: ["to@example.com"], subject: "Rewritten", text: "Body",
+      attachments: [upload()]});
+    await gatekeeper.applyAction(1);
+    await draft.update({text: "Queued before the other client's edit"});
+    const written = [...drafts.values()][0];
+    written.id = "rewritten";
+    written.unlistedParts = true;
+    written.unparsedPart = {filename: "video.bin", size: 26 * 1024 * 1024};
+    const rawReads = () => calls.filter(({url}) => url.searchParams.get("format") === "raw").length;
+    const before = rawReads();
+
+    // Listing the draft reads each attachment's content.
+    await expect(draft.attachments()).rejects.toThrow(/exceeds the \d+-byte safe modification limit/);
+    expect(rawReads()).toBe(before);
+  });
+
+  it("frees an inline forward's uploads, and reads them from Gmail, once a denied update drops its source",
+      async () => {
+    const {gatekeeper, receive, values} = mailHarness({loseDraftUpdateResponse: true});
+    const source = receive({attachments: [attachment]});
+    const session = await gatekeeper.startSession(approvalQueue());
+    const draft = await (await session.getMessage(source.id)).createForwardDraft(
+      ["to@example.com"], "Before", {attachments: [upload()]});
+    await gatekeeper.applyAction(1);
+    // An applied inline forward keeps its source and its uploads, which rebuild it.
+    expect(await retainedBytes(values)).toBeGreaterThan(uploadedBytes.byteLength);
+    await draft.update({text: "Written, with the response lost"});
+    await expect(gatekeeper.applyAction(2)).rejects.toThrow(/connection lost after draft update/);
+
+    await gatekeeper.rejectAction(2);
+
+    expect(await snapshotKeys(values)).toEqual([]);
+    expect(await retainedBytes(values)).toBe(0);
+    const entries = await draft.attachments();
+    const uploaded = entries.find(entry => entry.info.filename === "résumé.bin")!;
+    expect(new Uint8Array(await uploaded.attachment.getContent())).toEqual(uploadedBytes);
+  });
+
+  it("reads an applied calendar upload exactly from a draft another mail client gave a header", async () => {
+    const {gatekeeper, drafts, calls} = mailHarness({loseDraftUpdateResponse: true});
+    const session = await gatekeeper.startSession(approvalQueue());
+    // A calendar in a charset and with line endings that a lenient MIME parse rewrites.
+    const calendar = Uint8Array.from(lfCalendar.replace("Review", "Caf\u00e9"), char => char.charCodeAt(0));
+    const draft = await session.createDraft({to: ["to@example.com"], subject: "Touched", text: "Body",
+      attachments: [{
+        filename: "invite.ics", mimeType: "text/calendar; method=REQUEST; charset=iso-8859-1",
+        content: calendar.slice().buffer,
+      }]});
+    await gatekeeper.applyAction(1);
+    await draft.update({text: "Written, with the response lost"});
+    await expect(gatekeeper.applyAction(2)).rejects.toThrow(/connection lost after draft update/);
+    // A header this binding does not write, which keeps the draft from being rewritten.
+    const written = [...drafts.values()][0];
+    written.raw = base64Url(
+      `Importance: high\r\n${new TextDecoder("latin1").decode(decodeBase64UrlToBytes(written.raw))}`);
+    // Found in the draft's MIME alone, which only the exact parse gives byte for byte.
+    written.unlistedParts = true;
+    const rawReads = () => calls.filter(({url}) => url.searchParams.get("format") === "raw").length;
+    const before = rawReads();
+
+    // Listing the draft reads each attachment's content.
+    const [entry] = await draft.attachments();
+
+    expect(new Uint8Array(await entry.attachment.getContent())).toEqual(calendar);
+    expect(rawReads()).toBe(before + 1);
+  });
+
+  it("still tells the approver an upload is the agent's once Gmail holds it", async () => {
+    const {gatekeeper} = mailHarness();
+    const queue = approvalQueue();
+    const session = await gatekeeper.startSession(queue);
+    const draft = await session.createDraft({to: ["to@example.com"], subject: "Provenance", text: "Body",
+      attachments: [upload("first.bin"), upload("second.bin", new Uint8Array([1, 2, 3]))]});
+    await gatekeeper.applyAction(1);
+
+    await (await draft.attachments())[0].attachment.remove();
+
+    const {description} = (await queue.read!()).submissions[1] as {description: ActionDescription};
+    expect(description.fields?.filter(field => field.kind === "file")).toEqual([
+      expect.objectContaining({name: "second.bin", origin: "agent"}),
+    ]);
+    expect(description.descriptionIsComplete).not.toBe(true);
+  });
+
+  it("frees the uploads an applied draft still holds when the binding next starts", async () => {
+    const {gatekeeper, drafts, values} = mailHarness();
+    const session = await gatekeeper.startSession(approvalQueue());
+    const draft = await session.createDraft({to: ["to@example.com"], subject: "Held", text: "Body",
+      attachments: [upload()]});
+    const create = await values.get<{draft: GmailDraftState}>("pending:action:1");
+    const file = create!.draft.attachments[0].file!;
+    const retained = (await values.entries()).filter(([key]) => key.startsWith("gmail:forwardSnapshot"));
+    await gatekeeper.applyAction(1);
+    // The record of a draft applied when its uploads stayed retained: the file, captured under an
+    // hour ago, is named by the active draft and by no pending action.
+    const draftKey = (await values.keys()).find(key => key.startsWith("gmail:draft:"))!;
+    const resource = (await values.get<GmailDraftResource>(draftKey))!;
+    for (const [key, value] of retained) await values.set(key, value);
+    await values.set(draftKey, {...resource,
+      appliedAttachments: resource.appliedAttachments!.map(part => ({...part, file}))});
+    await values.delete("gmail:appliedUploadsReleased");
+    expect(await retainedBytes(values)).toBe(uploadedBytes.byteLength);
+
+    await gatekeeper.restart();
+    const [entry] = await draft.attachments();
+
+    expect(new Uint8Array(await entry.attachment.getContent())).toEqual(uploadedBytes);
+    expect(await snapshotKeys(values)).toEqual([]);
+    expect(await retainedBytes(values)).toBe(0);
+    expect(await values.get<GmailDraftResource>(draftKey)).toEqual({...resource, version: resource.version + 1});
+    await draft.update({text: "Edited after the release"});
+    await gatekeeper.applyAction(2);
+    const parsed = await parseGmailDraft(fakeMailRaw([...drafts.values()][0]));
+    expect(parsed.text.trim()).toBe("Edited after the release");
+    expect(parsed.attachments.map(part => attachmentBytes(part.data))).toEqual([uploadedBytes]);
+  });
+
+  it("keeps a file an applied draft held while a pending action still names it", async () => {
+    const {gatekeeper, drafts, values} = mailHarness();
+    const session = await gatekeeper.startSession(approvalQueue());
+    const draft = await session.createDraft({to: ["to@example.com"], subject: "Named", text: "Body",
+      attachments: [upload()]});
+    const create = await values.get<{draft: GmailDraftState}>("pending:action:1");
+    const file = create!.draft.attachments[0].file!;
+    const retained = (await values.entries()).filter(([key]) => key.startsWith("gmail:forwardSnapshot"));
+    await gatekeeper.applyAction(1);
+    const draftKey = (await values.keys()).find(key => key.startsWith("gmail:draft:"))!;
+    const resource = (await values.get<GmailDraftResource>(draftKey))!;
+    for (const [key, value] of retained) await values.set(key, value);
+    await values.set(draftKey, {...resource,
+      appliedAttachments: resource.appliedAttachments!.map(part => ({...part, file}))});
+    // Staged from the record that holds the file, so the update names it too.
+    await draft.update({text: "Queued while the draft held its file"});
+    await values.delete("gmail:appliedUploadsReleased");
+
+    await gatekeeper.restart();
+    await draft.attachments();
+
+    expect(await retainedBytes(values)).toBe(uploadedBytes.byteLength);
+    await gatekeeper.applyAction(2);
+    const parsed = await parseGmailDraft(fakeMailRaw([...drafts.values()][0]));
+    expect(parsed.text.trim()).toBe("Queued while the draft held its file");
+    expect(parsed.attachments.map(part => attachmentBytes(part.data))).toEqual([uploadedBytes]);
+    expect(await snapshotKeys(values)).toEqual([]);
+  });
+
+  it("holds nothing across 45 drafts of one attachment, each applied and then sent from Gmail", async () => {
+    const {gatekeeper, drafts, mailbox, calls, values} = mailHarness();
+    const session = await gatekeeper.startSession(approvalQueue());
+    const bytes = new Uint8Array(64 * 1024).map((_, index) => index % 251);
+    for (let round = 1; round <= 45; round++) {
+      await session.createDraft({to: [`to${round}@example.com`], subject: `Merge ${round}`, text: "Body",
+        attachments: [upload("brochure.pdf", bytes)]});
+      await gatekeeper.applyAction(round);
+      expect(drafts.size).toBe(1);
+      expect(await retainedBytes(values)).toBe(0);
+      // Sent in Gmail's own interface, which this binding never hears of.
+      drafts.clear();
+      mailbox.length = 0;
+      calls.length = 0;
+    }
+    expect(await snapshotKeys(values)).toEqual([]);
+  }, 60_000);
+
   it("retains captured bytes until a rejected attachment's dependent edit is also rejected", async () => {
     const {gatekeeper, drafts, values, calls} = mailHarness();
     const session = await gatekeeper.startSession(approvalQueue());
@@ -6699,7 +7047,7 @@ describe("Gmail draft dependency reconciliation", () => {
     };
     const api = new GmailApi("me@example.com", async () => "token");
     const providerRaw = (await api.buildForwardFromBytes(
-      source, state.to, state.text, {}, state.rfcMessageId, state.subject, state.date)).raw;
+      SELF, source, state.to, state.text, {}, state.rfcMessageId, state.subject, state.date)).raw;
     const {gatekeeper, storage, values} = actionHarness((url, init) => {
       if (url.pathname === "/gmail/v1/users/me/drafts" && !init.method) {
         return json({drafts: [{id: providerId, message: {id: providerMessageId}}]});
@@ -6778,7 +7126,7 @@ describe("Gmail draft dependency reconciliation", () => {
       };
       // The old builder wrote the forwarded calendar as CRLF UTF-8 before its response was lost.
       const providerRaw = (await new GmailApi("me@example.com", async () => "token").buildForwardFromBytes(
-        source, state.to, state.text, {}, state.rfcMessageId, state.subject, state.date, true)).raw;
+        SELF, source, state.to, state.text, {}, state.rfcMessageId, state.subject, state.date, true)).raw;
       const {gatekeeper, storage, values} = actionHarness((url, init) => {
         if (url.pathname === "/gmail/v1/users/me/drafts" && !init.method) {
           return json({drafts: [{id: providerId, message: {id: providerMessageId}}]});
@@ -7978,5 +8326,413 @@ describe("Gmail draft dependency reconciliation", () => {
 
     expect(await values.has("pending:action:1")).toBe(false);
     expect(await values.get(`gmail:draft:${providerId}`)).toMatchObject({status: "deleted"});
+  });
+});
+
+describe("Gmail Send mail as addresses", () => {
+  const PRIMARY = {sendAsEmail: "me@example.com", isPrimary: true, isDefault: false};
+  const TEAM = {
+    sendAsEmail: "team@example.com", displayName: "Team", replyToAddress: "help@example.com",
+    verificationStatus: "accepted", isPrimary: false, isDefault: false,
+  };
+  const DEFAULT = {
+    sendAsEmail: "default@example.com", verificationStatus: "accepted", isPrimary: false, isDefault: true,
+  };
+  const PENDING = {sendAsEmail: "pending@example.com", verificationStatus: "pending", isPrimary: false, isDefault: false};
+  const BOSS = {
+    sendAsEmail: "boss@example.com", displayName: "Boss", verificationStatus: "accepted",
+    isPrimary: false, isDefault: false, treatAsAlias: false,
+  };
+  const ALIAS_PROSE = "Sent from one of the connected mailbox's Send mail as addresses.";
+  const DELEGATED_PROSE = "Sent as another person's address that the connected mailbox may send mail for";
+
+  // A mailbox with the given Send mail as list, a source message `abc123` from a customer
+  // to the mailbox (or carrying `sourceHeaders`), and Gmail's send, draft and label
+  // routes, recording what each write carries.
+  function sendAsHarness(options: {
+    sendAs: () => unknown[];
+    sourceHeaders?: Array<{name: string; value: string}>;
+    labelName?: string;
+  }) {
+    const sent: string[] = [];
+    let draftRaw: string | undefined;
+    let draftMessageId = "provider-message";
+    const headers = [
+      ...(options.sourceHeaders ?? [
+        {name: "From", value: "customer@example.com"},
+        {name: "To", value: "me@example.com"},
+      ]),
+      {name: "Subject", value: "Question"},
+      {name: "Message-ID", value: "<question@example.com>"},
+    ];
+    const harness = actionHarness(async (url, init) => {
+      if (url.pathname === "/gmail/v1/users/me/messages/abc123" && !init.method) {
+        const message = {
+          id: "abc123", threadId: "def456", internalDate: "1", sizeEstimate: 100,
+          labelIds: ["INBOX"],
+        };
+        return json(url.searchParams.get("format") === "raw"
+          ? {...message, raw: base64Url(
+            `${headers.map(({name, value}) => `${name}: ${value}`).join("\r\n")}\r\n\r\nQuestion body`)}
+          : {...message, payload: {headers}});
+      }
+      if (url.pathname === "/gmail/v1/users/me/messages" && !init.method) {
+        return json({messages: [{id: "abc123", threadId: "def456"}]});
+      }
+      if (url.pathname === "/gmail/v1/users/me/threads/def456" && !init.method) {
+        return json(threadMinimal("def456", ["abc123"]));
+      }
+      if (url.pathname === "/gmail/v1/users/me/labels" && !init.method) {
+        return json({labels: [{id: "Label_9", name: "Important", type: "user"}]});
+      }
+      if (url.pathname === "/gmail/v1/users/me/messages/send" && init.method === "POST") {
+        sent.push((JSON.parse(String(init.body)) as {raw: string}).raw);
+        return json({id: `sent${sent.length}`, threadId: "sent-thread"});
+      }
+      if (url.pathname === "/gmail/v1/users/me/drafts" && init.method === "POST") {
+        draftRaw = (JSON.parse(String(init.body)) as {message: {raw: string}}).message.raw;
+        return json({id: "provider-draft", message: {id: draftMessageId}});
+      }
+      if (url.pathname === "/gmail/v1/users/me/drafts/provider-draft" && !init.method) {
+        return json({id: "provider-draft", message: {
+          id: draftMessageId, threadId: "draft-thread", internalDate: "1", raw: draftRaw,
+        }});
+      }
+      if (url.pathname === "/gmail/v1/users/me/drafts/provider-draft" && init.method === "PUT") {
+        draftRaw = (JSON.parse(String(init.body)) as {message: {raw: string}}).message.raw;
+        draftMessageId = "provider-message-2";
+        return json({id: "provider-draft", message: {id: draftMessageId}});
+      }
+      if (url.pathname === "/gmail/v1/users/me/drafts/send" && init.method === "POST") {
+        sent.push((JSON.parse(String(init.body)) as {message: {raw: string}}).message.raw);
+        return json({id: `sent${sent.length}`, threadId: "sent-thread"});
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    }, {
+      sendAs: options.sendAs,
+      ...(options.labelName !== undefined ? {labelName: options.labelName} : {}),
+    });
+    return {
+      ...harness, sent, draftRaw: () => draftRaw,
+      // An edit made to the draft in Gmail's own editor.
+      editDraft(raw: string) {
+        draftRaw = raw;
+        draftMessageId = "provider-message-edited";
+      },
+    };
+  }
+
+  it("sends from a requested alias with its display name and Reply-To, and says so to the approver", async () => {
+    const {gatekeeper, sent} = sendAsHarness({sendAs: () => [PRIMARY, TEAM]});
+    const queue = approvalQueue();
+    const session = await gatekeeper.startSession(queue);
+
+    await session.send(["to@example.com"], "Subject", "Body", {from: "Team@Example.com"});
+
+    const {submissions} = await queue.read!();
+    expect(fieldOf(submissions[0].description, "From")).toMatchObject({value: "\"Team\" <team@example.com>"});
+    expect(fieldOf(submissions[0].description, "Connected mailbox")).toMatchObject({value: "me@example.com"});
+    expect(JSON.stringify(submissions[0].description))
+      .toContain("Sent from one of the connected mailbox's Send mail as addresses.");
+    await gatekeeper.applyAction(1);
+    const parsed = await parseMimeMessage(sent[0]);
+    expect(parsed.from).toEqual({address: "team@example.com", name: "Team"});
+    expect(parsed.replyTo).toEqual([{address: "help@example.com", name: ""}]);
+  });
+
+  it("refuses an unverified or unknown from at submit, queueing nothing", async () => {
+    const {gatekeeper} = sendAsHarness({sendAs: () => [PRIMARY, TEAM, PENDING]});
+    const queue = approvalQueue();
+    const session = await gatekeeper.startSession(queue);
+
+    for (const from of ["pending@example.com", "stranger@example.com"]) {
+      await expect(session.send(["to@example.com"], "Subject", "Body", {from})).rejects.toThrow(
+        "The requested from is not an address this Gmail mailbox can send mail as. Use one of the addresses " +
+        "listSendAsAddresses() returns.");
+    }
+    await expect(session.createDraft({to: ["to@example.com"], from: "pending@example.com"}))
+      .rejects.toThrow(/not an address this Gmail mailbox can send mail as/);
+    expect((await queue.read!()).submissions).toEqual([]);
+  });
+
+  it("refuses to apply a send whose alias Gmail stopped offering, sending nothing", async () => {
+    let sendAs = [PRIMARY, TEAM];
+    const {gatekeeper, sent, values} = sendAsHarness({sendAs: () => sendAs});
+    const session = await gatekeeper.startSession(approvalQueue());
+    await session.send(["to@example.com"], "Subject", "Body", {from: "team@example.com"});
+
+    sendAs = [PRIMARY];
+    await expect(gatekeeper.applyAction(1)).rejects.toThrow(
+      "Gmail no longer lists this message's From as an address this mailbox can send mail as, so it " +
+      "was not sent.");
+    expect(sent).toEqual([]);
+    expect(await values.has("gmail:applying:1")).toBe(false);
+
+    sendAs = [PRIMARY, TEAM];
+    await gatekeeper.applyAction(1);
+    expect(sent).toHaveLength(1);
+  });
+
+  it("refuses to send a draft whose alias Gmail stopped offering", async () => {
+    let sendAs = [PRIMARY, TEAM];
+    const {gatekeeper, sent} = sendAsHarness({sendAs: () => sendAs});
+    const session = await gatekeeper.startSession(approvalQueue());
+    const draft = await session.createDraft({to: ["to@example.com"], subject: "Draft", text: "Body", from: "team@example.com"});
+    await gatekeeper.applyAction(1);
+    await draft.send();
+
+    sendAs = [PRIMARY];
+    await expect(gatekeeper.applyAction(2)).rejects.toThrow(/no longer lists this message's From/);
+    expect(sent).toEqual([]);
+  });
+
+  it("refuses at submit to send a draft whose alias Gmail already stopped offering", async () => {
+    let sendAs = [PRIMARY, TEAM];
+    const {gatekeeper} = sendAsHarness({sendAs: () => sendAs});
+    const queue = approvalQueue();
+    const session = await gatekeeper.startSession(queue);
+    const draft = await session.createDraft({to: ["to@example.com"], subject: "Draft", text: "Body", from: "team@example.com"});
+    await gatekeeper.applyAction(1);
+
+    sendAs = [PRIMARY];
+    await expect(draft.send()).rejects.toThrow(/To send the draft from another address, update its from first/);
+    expect((await queue.read!()).submissions).toHaveLength(1);
+    await draft.update({from: "me@example.com"});
+    await draft.send();
+    expect((await queue.read!()).submissions).toHaveLength(3);
+  });
+
+  it("sends new mail with no from from Gmail's default address", async () => {
+    const {gatekeeper, sent} = sendAsHarness({sendAs: () => [PRIMARY, TEAM, DEFAULT]});
+    const session = await gatekeeper.startSession(approvalQueue());
+    await session.send(["to@example.com"], "Subject", "Body");
+    await gatekeeper.applyAction(1);
+    expect((await parseMimeMessage(sent[0])).from).toEqual({address: "default@example.com", name: ""});
+  });
+
+  it("replies, replies all and forwards with no from from Gmail's default, keeping the calculated recipients", async () => {
+    const {gatekeeper, sent} = sendAsHarness({
+      sendAs: () => [PRIMARY, TEAM, DEFAULT],
+      sourceHeaders: [
+        {name: "From", value: "customer@example.com"},
+        {name: "To", value: "Team <team@example.com>"},
+        {name: "Cc", value: "me@example.com, default@example.com, external@example.com"},
+      ],
+    });
+    const session = await gatekeeper.startSession(approvalQueue());
+    const message = await session.getMessage("abc123");
+    await message.reply("Answer");
+    await message.replyAll("Answer");
+    await message.forward(["to@example.com"], "FYI");
+    for (const id of [1, 2, 3]) await gatekeeper.applyAction(id);
+    const [reply, replyAll, forward] = await Promise.all(sent.map(raw => parseMimeMessage(raw)));
+    for (const parsed of [reply, replyAll, forward]) {
+      expect(parsed.from).toEqual({address: "default@example.com", name: ""});
+    }
+    expect(reply.to).toEqual([{address: "customer@example.com", name: ""}]);
+    expect({to: replyAll.to, cc: replyAll.cc}).toEqual({
+      to: [{address: "customer@example.com", name: ""}],
+      cc: [
+        {address: "team@example.com", name: "Team"},
+        {address: "default@example.com", name: ""},
+        {address: "external@example.com", name: ""},
+      ],
+    });
+  });
+
+  it("tells the approver a delegated address is another person's, and an alias is the mailbox's own", async () => {
+    const {gatekeeper} = sendAsHarness({sendAs: () => [PRIMARY, TEAM, BOSS]});
+    const queue = approvalQueue();
+    const session = await gatekeeper.startSession(queue);
+    await session.send(["to@example.com"], "Subject", "Body", {from: "boss@example.com"});
+    await session.send(["to@example.com"], "Subject", "Body", {from: "team@example.com"});
+    await session.send(["to@example.com"], "Subject", "Body", {from: "me@example.com"});
+
+    const [delegated, alias, primary] = (await queue.read!()).submissions.map(
+      ({description}) => JSON.stringify(description));
+    expect(delegated).toContain(DELEGATED_PROSE);
+    expect(delegated).not.toContain(ALIAS_PROSE);
+    expect(alias).toContain(ALIAS_PROSE);
+    expect(alias).not.toContain(DELEGATED_PROSE);
+    expect(primary).not.toContain(ALIAS_PROSE);
+    expect(primary).not.toContain(DELEGATED_PROSE);
+    expect(primary).not.toContain("Connected mailbox");
+    const {submissions} = await queue.read!();
+    for (const {description} of submissions.slice(0, 2)) {
+      expect(fieldOf(description, "Connected mailbox")).toMatchObject({value: "me@example.com"});
+    }
+  });
+
+  it("tells the approver of a draft whose saved From is delegated, on update and send", async () => {
+    const {gatekeeper} = sendAsHarness({sendAs: () => [PRIMARY, TEAM, BOSS]});
+    const queue = approvalQueue();
+    const session = await gatekeeper.startSession(queue);
+    const draft = await session.createDraft({to: ["to@example.com"], subject: "Draft", text: "Body", from: "boss@example.com"});
+    await gatekeeper.applyAction(1);
+    await draft.update({subject: "Edited"});
+    await gatekeeper.applyAction(2);
+    await draft.send();
+
+    const {submissions} = await queue.read!();
+    expect(submissions).toHaveLength(3);
+    for (const {description} of submissions) {
+      expect(fieldOf(description, "From")).toMatchObject({value: "\"Boss\" <boss@example.com>"});
+      expect(fieldOf(description, "Connected mailbox")).toMatchObject({value: "me@example.com"});
+      expect(JSON.stringify(description)).toContain(DELEGATED_PROSE);
+    }
+  });
+
+  it("creates and patches a draft's sender, reports it, and sends the draft from it", async () => {
+    const {calls, gatekeeper, sent, draftRaw} = sendAsHarness({sendAs: () => [PRIMARY, TEAM, DEFAULT]});
+    const session = await gatekeeper.startSession(approvalQueue());
+    const draft = await session.createDraft({to: ["to@example.com"], subject: "Draft", text: "Body", from: "team@example.com"});
+    await expect(draft.getMetadata()).resolves.toMatchObject({from: {address: "team@example.com", name: "Team"}});
+    await gatekeeper.applyAction(1);
+    expect((await parseMimeMessage(draftRaw()!)).replyTo).toEqual([{address: "help@example.com", name: ""}]);
+
+    await draft.update({from: "default@example.com"});
+    await expect(draft.getMetadata()).resolves.toMatchObject({from: {address: "default@example.com"}});
+    await gatekeeper.applyAction(2);
+    const patched = await parseMimeMessage(draftRaw()!);
+    expect(patched.from).toEqual({address: "default@example.com", name: ""});
+    // The Reply-To came from the old alias's settings, so it goes with it.
+    expect(patched.replyTo ?? []).toEqual([]);
+
+    await draft.send();
+    const beforeApply = calls.length;
+    await gatekeeper.applyAction(3);
+    expect((await parseMimeMessage(sent[0])).from).toEqual({address: "default@example.com", name: ""});
+    // The draft's last read comes after the Send mail as check, with nothing between it and the send.
+    const applied = calls.slice(beforeApply).map(call => `${call.init.method ?? "GET"} ${call.url.pathname}`);
+    const lastRead = applied.lastIndexOf("GET /gmail/v1/users/me/drafts/provider-draft");
+    expect(applied.lastIndexOf("GET /gmail/v1/users/me/settings/sendAs")).toBeLessThan(lastRead);
+    expect(applied[lastRead + 1]).toBe("POST /gmail/v1/users/me/drafts/send");
+  });
+
+  it("applies a send and a draft send from the primary without reading Gmail's settings again", async () => {
+    const {calls, gatekeeper, sent} = sendAsHarness({sendAs: () => [PRIMARY, TEAM]});
+    const session = await gatekeeper.startSession(approvalQueue());
+    await session.send(["to@example.com"], "Subject", "Body");
+    const draft = await session.createDraft({to: ["to@example.com"], subject: "Draft", text: "Body"});
+    await draft.send();
+    const settingsReads = () =>
+      calls.filter(call => call.url.pathname === "/gmail/v1/users/me/settings/sendAs").length;
+    const beforeApply = settingsReads();
+    for (const id of [1, 2, 3]) await gatekeeper.applyAction(id);
+    expect(sent).toHaveLength(2);
+    expect(settingsReads()).toBe(beforeApply);
+  });
+
+  it("tells the approver of each draft action from an alias, whose Reply-To replaces the old one", async () => {
+    const {gatekeeper, draftRaw, editDraft} = sendAsHarness({sendAs: () => [PRIMARY, TEAM, DEFAULT]});
+    const queue = approvalQueue();
+    const session = await gatekeeper.startSession(queue);
+    const draft = await session.createDraft({to: ["to@example.com"], subject: "Draft", text: "Body"});
+    await gatekeeper.applyAction(1);
+    // Another mail client gave the draft a Reply-To of its own.
+    const edited = new TextDecoder().decode(decodeBase64UrlToBytes(draftRaw()!))
+      .replace(/^From: [^\r\n]*/m, value => `${value}\r\nReply-To: mine@example.com`);
+    editDraft(base64Url(edited));
+
+    await draft.update({from: "team@example.com"});
+    await draft.send();
+    const {submissions} = await queue.read!();
+    for (const {description} of submissions.slice(1)) {
+      expect(fieldOf(description, "From")).toMatchObject({value: "\"Team\" <team@example.com>"});
+      expect(fieldOf(description, "Connected mailbox")).toMatchObject({value: "me@example.com"});
+    }
+    await gatekeeper.applyAction(2);
+    expect((await parseMimeMessage(draftRaw()!)).replyTo).toEqual([{address: "help@example.com", name: ""}]);
+  });
+
+  it("ignores a Reply-To smuggled into a draft patch as an undeclared property", async () => {
+    const {gatekeeper, draftRaw} = sendAsHarness({sendAs: () => [PRIMARY, TEAM]});
+    const session = await gatekeeper.startSession(approvalQueue());
+    const draft = await session.createDraft({to: ["to@example.com"], subject: "Draft", text: "Body"});
+    await gatekeeper.applyAction(1);
+    await draft.update({subject: "Edited", replyTo: ["attacker@example.com"]} as GmailDraftPatch);
+    await gatekeeper.applyAction(2);
+    const parsed = await parseMimeMessage(draftRaw()!);
+    expect(parsed.subject).toBe("Edited");
+    expect(parsed.replyTo ?? []).toEqual([]);
+  });
+
+  it("lists the usable addresses on a label-scoped binding, as an observation", async () => {
+    const {gatekeeper} = sendAsHarness({sendAs: () => [PRIMARY, TEAM, PENDING], labelName: "Important"});
+    const queue = approvalQueue();
+    const session = await gatekeeper.startSession(queue);
+    await expect(session.listSendAsAddresses()).resolves.toEqual([
+      {address: "me@example.com", isPrimary: true, isDefault: false},
+      {address: "team@example.com", displayName: "Team", isPrimary: false, isDefault: false},
+    ]);
+    expect((await queue.read!()).observations).toEqual(expect.arrayContaining([
+      expect.objectContaining({title: "List Gmail Send mail as addresses"}),
+    ]));
+  });
+
+  it("renders native email envelope cards on demand via renderActionCard without storing HTML on ActionDescription", async () => {
+    const delegated = {...TEAM, sendAsEmail: "exec@example.com", displayName: "Exec", treatAsAlias: false};
+    const {gatekeeper} = sendAsHarness({sendAs: () => [PRIMARY, TEAM, delegated]});
+    expect((await gatekeeper.describe()).hasActionCard).toBe(true);
+    const queue = approvalQueue();
+    const session = await gatekeeper.startSession(queue);
+    await session.send(["alice@example.com"], "Q1 <rollout> \u26A0\uFE0F", "Plain summary", {
+      from: "team@example.com",
+      cc: ["bob@example.com"],
+      bcc: ["Alert \u26A0\uFE0F <audit@example.com>"],
+      html: "<p>Rich <b>HTML</b></p>",
+    });
+    await session.send(["board@example.com"], "Board update", "Delegated body", {
+      from: "exec@example.com",
+    });
+    await session.createDraft({
+      to: ["carol@example.com"],
+      subject: "Draft subject",
+      text: "Draft body",
+      attachments: [{filename: "brief.pdf", mimeType: "application/pdf", content: new ArrayBuffer(2048)}],
+    });
+    const {submissions} = await queue.read!();
+    const sent = submissions[0]!;
+    const delegatedSent = submissions[1]!;
+    const draft = submissions[2]!;
+    const sentDesc = sent.description as ActionDescription;
+    const delegatedDesc = delegatedSent.description as ActionDescription;
+    const draftDesc = draft.description as ActionDescription;
+    expect("cardHtml" in sentDesc).toBe(false);
+    expect("cardHtml" in draftDesc).toBe(false);
+
+    const sentCard = await gatekeeper.renderActionCard(sent.actionId, sentDesc);
+    expect(sentCard).toContain("team@example.com");
+    expect(sentCard).toContain("Mailbox");
+    expect(sentCard).toContain(PRIMARY.sendAsEmail);
+    expect(sentCard).not.toContain("another person");
+    expect(sentCard).toContain("alice@example.com");
+    expect(sentCard).toContain("bob@example.com");
+    expect(sentCard).toContain("Q1 &lt;rollout&gt;");
+    expect(sentCard).toContain("audit@example.com");
+    expect(sentCard).toContain("HTML body included; see Exact request below.");
+    expect(sentCard).not.toContain("<b>HTML</b>");
+    const truncatedHtmlDesc: ActionDescription = {
+      ...sentDesc,
+      fields: sentDesc.fields?.map(f => (
+        f.label === "HTML" && f.kind === "text" ? { ...f, truncated: { totalBytes: 5000, shownBytes: 100 } } : f
+      )),
+    };
+    const truncatedHtmlCard = await gatekeeper.renderActionCard(sent.actionId, truncatedHtmlDesc);
+    expect(truncatedHtmlCard).toContain("HTML body included; not fully shown below.");
+
+    const delegatedCard = await gatekeeper.renderActionCard(delegatedSent.actionId, delegatedDesc);
+    expect(delegatedCard).toContain("exec@example.com");
+    expect(delegatedCard).toContain("another person&#39;s address");
+    expect(delegatedCard).toContain(PRIMARY.sendAsEmail);
+
+    const draftCard = await gatekeeper.renderActionCard(draft.actionId, draftDesc);
+    expect(draftCard).toContain(PRIMARY.sendAsEmail);
+    expect(draftCard).toContain("carol@example.com");
+    expect(draftCard).toContain("brief.pdf");
+    expect(draftCard).toContain("2 KB (uploaded)");
+
+    await gatekeeper.rejectAction(draft.actionId);
+    expect(await gatekeeper.renderActionCard(draft.actionId, draftDesc)).toBeNull();
   });
 });

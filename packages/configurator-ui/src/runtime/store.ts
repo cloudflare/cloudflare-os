@@ -1,7 +1,11 @@
 import type { ConfiguratorUIValues } from "../index.ts";
 
-/** Where the frame sits in the host's viewport, as the host last reported it. */
-export type ParentViewport = { iframeTop: number; viewportHeight: number };
+/**
+ * Where the frame sits in the host's viewport, as the host last reported it, and the edges there past
+ * which the host clips it: `viewportHeight` below, 0 until reported, and `visibleTop` above,
+ * undefined when the host does not say, as older ones do not.
+ */
+export type ParentViewport = { iframeTop: number; viewportHeight: number; visibleTop?: number };
 
 /** Everything the runtime renders from. Replaced, never mutated, on every change. */
 export type ConfiguratorState = Readonly<{
@@ -11,6 +15,12 @@ export type ConfiguratorState = Readonly<{
    * become a value, and so `clearFields` can drop it without touching the value.
    */
   queries: Readonly<Record<string, string>>;
+  /**
+   * How often each field has been cleared by `clearFields`, by field name: a signal for a field
+   * that keeps its search text itself (MultiAutocomplete), which `queries` would not be. A map, as
+   * any string names a field, "__proto__" too.
+   */
+  clears: ReadonlyMap<string, number>;
   /**
    * The text typed into each CheckboxList's filter, by list name. Kept for the life of the frame, as
    * the old runtime kept it, so a list shown again under a name it had before keeps its filter.
@@ -35,7 +45,7 @@ export type ConfiguratorStore = {
   /** Places a hold on collection for `name`, giving its reason, or with `null` releases it. */
   setHold(name: string, reason: string | null): void;
   setViewport(viewport: ParentViewport): void;
-  /** Closes any open popup: the host window resized, or focus left the frame. */
+  /** Closes any open popup, as focus left the frame. */
   requestPopupClose(): void;
   onPopupClose(listener: () => void): () => void;
 };
@@ -47,6 +57,7 @@ export const createConfiguratorStore = (
   let state: ConfiguratorState = {
     values: { ...initialValues },
     queries: { ...initialQueries },
+    clears: new Map(),
     filters: {},
     holds: new Map(),
     viewport: { iframeTop: 0, viewportHeight: 0 },
@@ -69,8 +80,12 @@ export const createConfiguratorStore = (
     setValues: patch => update({ values: { ...state.values, ...patch } }),
     clearFields(...names) {
       const queries = { ...state.queries };
-      for (const name of names.flat()) delete queries[name];
-      update({ queries });
+      const clears = new Map(state.clears);
+      for (const name of names.flat()) {
+        delete queries[name];
+        clears.set(name, (clears.get(name) ?? 0) + 1);
+      }
+      update({ queries, clears });
     },
     setQuery(name, query) {
       if (state.queries[name] === query) return;

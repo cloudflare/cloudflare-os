@@ -13,7 +13,7 @@ const FocusTooltip = ({ heading, context }: { heading: string; context: string |
         <span className="block break-words">{heading}</span>
         {/* No `block` here: it would outrank the `-webkit-box` that line-clamp needs. The explicit
             leading keeps the clamp's reserved height a whole number of rendered lines. */}
-        <span className="mt-1 line-clamp-6 whitespace-pre-line break-words leading-[18px] text-kumo-subtle">
+        <span className="mt-1 line-clamp-6 whitespace-pre-wrap [tab-size:4] break-words leading-[18px] text-kumo-subtle">
           {context}
         </span>
       </span>
@@ -82,7 +82,7 @@ export const FocusChip = (props: { focus: TitledFocus } & (
           </Popover.Title>
           {/* Scrolled rather than clamped, since this is where the user checks what will be sent. */}
           {context && (
-            <Popover.Description className="mt-1 max-h-[min(40vh,15rem)] overflow-y-auto whitespace-pre-line break-words text-[12px] leading-[18px] text-kumo-subtle">
+            <Popover.Description className="mt-1 max-h-[min(40vh,15rem)] overflow-y-auto whitespace-pre-wrap [tab-size:4] break-words text-[12px] leading-[18px] text-kumo-subtle">
               {context}
             </Popover.Description>
           )}
