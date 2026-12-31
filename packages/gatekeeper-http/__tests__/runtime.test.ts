@@ -1370,6 +1370,52 @@ it("takes null for a nullable choice, also one whose list leaves it out", () => 
   expect(bodyProblem(schema, { reason: "other" }, {})).toBeDefined();
 });
 
+describe("what ends a session", () => {
+  const rules = { reads: { "GET /a": everything }, writes: { "POST /a": change } };
+  const routes = { "GET /a": {}, "POST /a": {} };
+
+  it("starts nothing past its deadline or once it is aborted", async () => {
+    const fetch = vi.fn(async () => Response.json({}));
+    const { gate, queue } = await over(rules, routes, { fetch });
+    const stop = new AbortController();
+    stop.abort();
+    for (const until of [{ deadline: Date.now() - 1 }, { deadline: NaN }, { signal: stop.signal }]) {
+      const session = await gate.open(queue.stub(), MAIN, until);
+      for (const route of ["GET /a", "POST /a"]) await expect(session.request({ route })).rejects.toThrow("this session has ended");
+      expect(() => session.pending()).toThrow("this session has ended");
+    }
+    expect([fetch.mock.calls.length, queue.submitted.length]).toEqual([0, 0]);
+  });
+
+  it.each(["deadline", "signal"])("submits nothing when its %s comes during the last question to the Workshop", async by => {
+    const { gate, queue } = await over(rules, routes);
+    const stop = new AbortController();
+    const until = by === "signal" ? { signal: stop.signal } : { deadline: Date.now() + 60_000 };
+    const clock = vi.spyOn(Date, "now");
+    try {
+      const session = await gate.open(queue.stub(), MAIN, until);
+      queue.requireLive = async () => { if (by === "signal") stop.abort(); else clock.mockReturnValue(until.deadline! + 1); };
+      await expect(session.request({ route: "POST /a" })).rejects.toThrow("this session has ended");
+    } finally {
+      clock.mockRestore();
+    }
+    expect(queue.submitted).toEqual([]);
+    expect(gate.journal.listUnsettled()).toEqual([]);
+  });
+
+  it("stays with the sign-in it was started under", async () => {
+    let generation = "1";
+    const { gate, queue } = await over(rules, routes, { connect: async () => ({ ...connection, generation }) });
+    const bound = await gate.open(queue.stub(), MAIN, { generation: "1" });
+    const free = await gate.open(queue.stub());
+    await bound.request({ route: "GET /a" });
+    generation = "2";
+    for (const route of ["GET /a", "POST /a"]) await expect(bound.request({ route })).rejects.toThrow("disconnected or reconnected");
+    await expect(bound.submit(() => undefined)).rejects.toThrow("disconnected or reconnected");
+    await free.request({ route: "GET /a" });
+  });
+});
+
 describe("an answer that is refused", () => {
   const route = "GET /a";
   it("comes without the headers a rule passes on for the item", async () => {

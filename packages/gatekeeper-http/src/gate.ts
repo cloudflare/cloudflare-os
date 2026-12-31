@@ -129,9 +129,18 @@ type Report = (description: ObservationDescription) => Promise<void>;
 /** What a generated session class calls: a session, or the `GateHost` a custom action's handler is given. */
 export type GateCaller = Pick<GateSession, "binding" | "request"> & Partial<Pick<GateSession, "previewChange"> & Disposable>;
 
+/** What ends a session before it is disposed. Then it starts nothing, shows nothing and queues nothing. */
+export type SessionEnd = {
+  /** In milliseconds since 1970. Known ahead, so it holds even where word of the end would come late. */
+  deadline?: number;
+  signal?: AbortSignal;
+  /** The sign-in it was started under, so that two reads of one session never come from two accounts. */
+  generation?: string;
+};
+
 export type HttpGate<M extends Record<string, unknown> = {}> = {
   /** Starts a session. Takes ownership of `queue`: pass `approvalQueue.dup()`. */
-  open(queue: RpcStub<ApprovalQueue>, branch?: BranchView): Promise<GateSession<M>>;
+  open(queue: RpcStub<ApprovalQueue>, branch?: BranchView, until?: SessionEnd): Promise<GateSession<M>>;
   /** `gitCache` reaches a custom action as `ctx.gitCache`. */
   applyActions(branch: BranchView, actions: number[], gitCache?: RpcStub<GitCache>): Promise<ApplyActionsResult>;
   stageActions(branch: BranchView, actions: number[]): Promise<void>;
@@ -191,7 +200,7 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
   ].find(([, { bind }]) => bindSources(bind).some(([, source]) => typeof source === "string" && source.startsWith("response:")));
   // Nothing reads those answers for the binding, so the rule would hold in name only.
   if (answered) throw new Error(`"${answered[0]}" cannot be limited by its answer. Use { read, from } in its bind.`);
-  const { policy, routes, binding, connect } = deps;
+  const { policy, routes, binding } = deps;
   /** Those a rule passes on, by the same names that hide a field of the body. */
   const shownHeaders = (headers: Headers, { waive = {} }: ReadRule<unknown, unknown>, names?: readonly string[]) =>
     redact(passedHeaders(headers, names), (policy.redact ?? []).map(name => name.toLowerCase()), Object.keys(waive).map(name => name.toLowerCase())) as Record<string, string>;
@@ -231,10 +240,18 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
     return { ...write, query: write?.query ?? [] };
   };
 
-  async function open(queue: RpcStub<ApprovalQueue>, branch?: BranchView): Promise<GateSession<M>> {
-    let ended = false;
-    const live = (): void => { if (ended) throw new NotSent("this session has ended"); };
+  async function open(queue: RpcStub<ApprovalQueue>, branch?: BranchView, until: SessionEnd = {}): Promise<GateSession<M>> {
+    let disposed = false;
+    const ended = (): boolean => disposed || until.signal?.aborted === true || !(Date.now() < (until.deadline ?? Infinity));
+    const live = (): void => { if (ended()) throw new NotSent("this session has ended"); };
     const sending: Fetch = async request => { live(); return deps.fetch(request); };
+    const connect = async (): Promise<Connection> => {
+      const connection = await deps.connect();
+      if (until.generation !== undefined && connection.generation !== until.generation) {
+        throw new NotSent(`the ${policy.provider} account was disconnected or reconnected while this ran`);
+      }
+      return connection;
+    };
     const authorize: Report = async description => {
       live();
       await queue.authorizeObservation({ ...description, subresources: [...new Set(description.subresources)] });
@@ -242,7 +259,7 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
     };
     let session: Awaited<ReturnType<typeof writes.session>>;
     try {
-      session = await writes.session(whileAsked(queue, () => ended), branch);
+      session = await writes.session(whileAsked(queue, ended), branch);
     } catch (error) {
       queue[Symbol.dispose]();
       throw error;
@@ -552,7 +569,7 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
         return preview;
       },
       [Symbol.dispose]() {
-        ended = true;
+        disposed = true;
         queue[Symbol.dispose]();
       },
     };
