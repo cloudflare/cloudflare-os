@@ -1295,25 +1295,51 @@ describe("defineActions", () => {
 
   describe("with a recover hook", () => {
     type Recover = NonNullable<ActionDefinition<Sql, Host>["recover"]>;
-    const withRecover = (recover: Recover, options: { claims?: boolean; retains?: boolean } = {}) => {
+    const withRecover = (
+      recover: Recover,
+      options: { claims?: boolean; retains?: boolean; format?: string } = {},
+    ) => {
       const host: Host = { ran: [] };
       const outcomes: ResolveOutcome[] = [];
       const journal = new ActionJournal<TaggedAction<{ execute: Sql }>>(makeKv(), { namespace: "pending" });
       const actions = defineActions<Host, { execute: Sql }>({ execute: {
         kind: { tag: "sql", label: "Run SQL" }, autoApprovable: true, delivery: "await-decision",
         claimBeforeApply: options.claims ?? true, describe: () => presentation, recover,
+          ...(options.format !== undefined && { recoveryFormat: options.format }),
         apply: async (payload, target) => void target.ran.push(payload.sql),
       } }, {
         fence: "authority", retainApplied: options.retains ?? false,
         afterResolve: (_host, outcome) => void outcomes.push(outcome),
       }).bind(journal, host);
-      const orphan = (recoverable = true): number => {
+      const orphan = (recoverable: boolean | string = true): number => {
         const id = journal.allocate({ kind: "execute", payload: { sql: "one" } }, { generation: "g1" });
-        journal.markClaimed(id, recoverable ? { recoverable: true } : undefined);
+        journal.markClaimed(id, recoverable ? { recoverable } : undefined);
         return id;
       };
       return { host, journal, outcomes, actions, orphan };
     };
+
+    it.each<[string, string | undefined, string | boolean, boolean]>([
+      ["the format it was written in", "v1", "v1", true],
+      ["another format", "v2", "v1", false],
+      ["a format it does not name", undefined, "v1", false],
+      ["a format, of a claim that names none", "v2", true, false],
+    ])("asks about a claim only in %s", async (_, format, claimed, asked) => {
+      const recover = vi.fn<Recover>(async () => ({ outcome: "not-applied" }));
+      const { host, actions, orphan } = withRecover(recover, { format });
+      const applying = actions.apply(orphan(claimed), { generation: "g1" });
+      if (asked) await applying;
+      else await expect(applying).rejects.toThrow(APPLY_OUTCOME_UNKNOWN_MESSAGE);
+      expect([recover.mock.calls.length, host.ran.length]).toEqual(asked ? [1, 1] : [0, 0]);
+    });
+
+    it("names the format in the claim it writes", async () => {
+      const { journal, actions } = withRecover(async () => ({ outcome: "unknown" }), { format: "v1" });
+      const claims = vi.spyOn(journal, "markClaimed");
+      const id = journal.allocate({ kind: "execute", payload: { sql: "one" } }, { generation: "g1" });
+      await actions.apply(id, { generation: "g1" });
+      expect(claims).toHaveBeenCalledWith(id, { recoverable: "v1" });
+    });
 
     it("keeps what it found for a revert, and does not run the handler", async () => {
       const { host, journal, outcomes, actions, orphan } =

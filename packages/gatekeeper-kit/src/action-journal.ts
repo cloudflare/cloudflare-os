@@ -85,8 +85,10 @@ export type JournalRecord<A> =
      * Set when the claim came from a single-action dispatch that `recover` may probe after a crash.
      * Absent on batch claims (whose single-action handler never ran) and records written before
      * this field existed, which stay outcome-unknown on crash.
+     * A string is the `recoveryFormat` of the definition that claimed it, and no other format's
+     * `recover` can answer for it.
      */
-    recoverable?: true;
+    recoverable?: true | string;
     error?: never; undispatched?: never; outcome?: never;
   }
   | {
@@ -325,14 +327,14 @@ export class ActionJournal<A> {
    * @param options `recoverable` when a single-action dispatch may be probed by `recover` if cut
    * short; omit for batch dispatches and non-recoverable claims.
    */
-  markClaimed(id: number, options?: { recoverable?: boolean }): void {
+  markClaimed(id: number, options?: { recoverable?: boolean | string }): void {
     const record = this.#transitionable(id, ["staged", "pending"]);
     if (!record) return;
     this.#write(this.#pendingKey(id), {
       state: "claimed",
       action: record.action,
       ...carried(record),
-      ...(options?.recoverable ? { recoverable: true } as const : {}),
+      ...(options?.recoverable ? { recoverable: options.recoverable } : {}),
     });
   }
 
@@ -858,7 +860,7 @@ export class ActionJournal<A> {
       if (state === "claimed") {
         return {
           state, action, ...kept,
-          ...(recoverable ? { recoverable: true } as const : {}),
+          ...(recoverable ? { recoverable } : {}),
         };
       }
       return { state, action, ...kept };

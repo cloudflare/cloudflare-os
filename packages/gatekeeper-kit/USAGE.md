@@ -677,6 +677,8 @@ pruned, and holds a slot until the user rejects it, so the "check the provider" 
 It strands no dependent until then; rejecting it retires those whose references it never bound.
 A definition with a `recover` hook is asked first: it can settle the action as applied or return it
 to pending, and only its `unknown` answer is terminal.
+A claim outlives a deploy. If a release changes where `recover` looks, change the definition's
+`recoveryFormat` with it: the hook is then not asked about claims written before.
 
 `claimBeforeApply` produces that same outcome when an activation dies mid-dispatch. Neither
 substitutes for a provider idempotency key derived from the stable `ActionContext.id`, which is

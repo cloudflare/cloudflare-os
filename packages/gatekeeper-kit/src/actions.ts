@@ -321,6 +321,13 @@ export type ActionDefinition<Payload, Host> = {
    * @param ctx Durable action context, as `apply` had it.
    */
   recover?(payload: Payload, host: Host, ctx: ActionContext): Promise<ActionRecovery<Payload>>;
+  /**
+   * Names what `apply` leaves at the provider for `recover` to look for, such as where a receipt is
+   * kept. Give it a new value in the release that changes that: a claim outlives a deploy, and a
+   * hook that looks in the wrong place would answer `not-applied` for a change that was made. A
+   * claim written under another value is outcome-unknown, and `recover` is not asked.
+   */
+  recoveryFormat?: string;
 };
 
 /** What `recover` found of an apply that was cut short. */
@@ -541,6 +548,14 @@ export type BoundActionSet<M extends Record<string, unknown>> = {
    * @param actions The actions to stage.
    */
   stageList(branch: BranchView, actions: readonly number[]): Promise<void>;
+  /**
+   * Records that the Workshop holds these actions, and resolves none of them. For an apply that is
+   * turned away before `applyList`: naming an action proves the Workshop has it, so one whose
+   * `submitAction()` reply was lost has to stop being invisible to reads.
+   * @param actions The actions a Workshop callback named.
+   */
+  acknowledgeList(actions: readonly number[]): Promise<void>;
+
   /**
    * Rejects an action and reports what that did: what `Gatekeeper.rejectAction()` delegates to
    * once the gatekeeper implements `applyActions()`. Unlike `reject`, it also rejects every
@@ -868,6 +883,10 @@ export function defineActions<Host, M extends Record<string, unknown>>(
         throw new ActionOutcomeUnknownError(APPLY_OUTCOME_UNKNOWN_MESSAGE);
       };
 
+      // What a claim says of who can look for its effect later: see `recoveryFormat`.
+      const claimMark = (definition?: { recover?: unknown; recoveryFormat?: string }): boolean | string =>
+        definition?.recover !== undefined && (definition.recoveryFormat || true);
+
       // What became of an apply that reached its handler and has no known end. An authority other
       // than the one it ran under sees another provider state, which would prove nothing.
       const recover = async (
@@ -938,7 +957,9 @@ export function defineActions<Host, M extends Record<string, unknown>>(
         if (record.state === "claimed" && !claimedHere.has(id)) {
           // Only claims written by a single-action dispatch may run `recover`; interrupted batch
           // claims (whose single-action handler never ran) and legacy claims stay outcome-unknown.
-          if (!record.recoverable) return failOrphanedClaim(id);
+          if (!record.recoverable || record.recoverable !== claimMark(definitionFor(record.action))) {
+            return failOrphanedClaim(id);
+          }
           // Its own copy: a hook that changes what it was handed must not change what is sent below.
           const found = await recover(id, journal.get(id) ?? record, context);
           if (found.outcome === "applied") return settleApplied(id, record, found.action);
@@ -990,7 +1011,7 @@ export function defineActions<Host, M extends Record<string, unknown>>(
             if (definition.claimBeforeApply) {
               // Only a dispatch that could be asked about later: a handler without `recover` may have
               // left no trace for one a later deploy adds, which would read that as "not-applied".
-              journal.markClaimed(id, { recoverable: definition.recover !== undefined });
+              journal.markClaimed(id, { recoverable: claimMark(definition) });
               claimedHere.add(id);
             }
             result = await definition.apply(action.payload, host, {
@@ -1439,6 +1460,8 @@ export function defineActions<Host, M extends Record<string, unknown>>(
             // Naming a record confirms it, one with no view to change included.
             for (const id of actions) { confirm(id); journal.restage(id); }
           }),
+
+        acknowledgeList: actions => resolutionQueue.run(() => { actions.forEach(confirm); }),
 
         rejectAction: id => resolutionQueue.run(() => rejectRecord(id, true)),
 
