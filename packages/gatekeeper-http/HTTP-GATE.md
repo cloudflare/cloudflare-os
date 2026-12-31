@@ -138,7 +138,7 @@ A method takes path, query and body fields as one object, by the API's own names
 ```ts
 import { test } from "vitest";
 import { createGateSecurityTests } from "@gadgets/gatekeeper-http/testing";
-import { policy } from "@gadgets/gatekeeper-kit/policy";
+import { policy } from "../src/policy";
 import { routes } from "../src/generated/routes";
 import { testing } from "../src/generated/testing";
 
@@ -257,6 +257,8 @@ A read shows `[hidden]` for a withheld value, and `waiting-for-approval-N` for t
 - The gate sees a request that a handler left without `await`, but not one inside a helper, or a `Promise.all`, that nobody awaits. Await each of them. One left behind with `then(done, failed)` looks awaited, so its late failure counts: use `catch`.
 - `Retry` is taken at its word about answers the handler could have seen. After requests sent together, wait with `Promise.allSettled` and undo what landed before throwing it.
 - A comparison hides fields by the read they came from. What `compare` writes out in its own words is not searched.
+- A read shows a waiting change even once its `state` has changed, though the change would then be refused. The preview says so.
+- An API version header that `connect` supplies is not part of what was approved. Give the sign-in a new `generation` when it changes, so that waiting changes are asked for again.
 - A change too large for Durable Object storage is refused before it is submitted, with a general message.
 - Where a number the policy binds is its schema's maximum, the generated tests need a sample.
 

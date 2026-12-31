@@ -770,3 +770,62 @@ describe("generated cases on requests of every shape", () => {
     await expect(cases.find(({ name }) => name.includes("compares only"))!.run()).rejects.toThrow("cannot be compared");
   });
 });
+
+describe("what the generated cases take for granted", () => {
+  const make = (paths: object, rules: object, options: object = {}) => {
+    const { policy, compiled, problems } = build(paths, rules);
+    expect(problems).toEqual([]);
+    return createGateSecurityTests({ policy, routes: compiled.routes, testing: compiled.testing, binding: { account: "a" }, ...options });
+  };
+  const run = async (cases: ReturnType<typeof make>) => { for (const { name, run } of cases) await run().catch(error => { throw new Error(`${name}: ${error.message}`); }); };
+  const query = (name: string, extra: object) => ({ name, in: "query", ...extra });
+
+  it("notices a body sent where none was approved", async () => {
+    const cases = make({ "/a": { post: { requestBody: { content: { "application/json": { schema: { type: "object", properties: { note: text } } } } }, ...json() } } },
+      { writes: { "POST /a": write } }, { samples: { "POST /a": { body: undefined } } });
+    await run(cases);
+    // As a gate would that wrote an empty body for one left out.
+    const own = globalThis.Request;
+    vi.stubGlobal("Request", class extends own {
+      constructor(input: RequestInfo | URL, init?: RequestInit) { super(input, init?.method === "POST" && String(input).endsWith("/a") && init.body == null && init.redirect === "manual" ? { ...init, body: "{}" } : init); }
+    });
+    try {
+      await expect(cases.find(({ name }) => name.includes("sends an approved change once"))!.run()).rejects.toThrow("none was approved");
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it("answers with null where the answer is itself the ID that is missing", async () => {
+    await run(make({ "/me": { get: json({ type: "string", nullable: true }) } }, { reads: { "GET /me": { ...read, subresources: [{ person: "response:?" }] } } }));
+  });
+
+  it("reads a sample's text as the form's field takes it", async () => {
+    const schema = { type: "object", required: ["count"], properties: { count: { type: "integer" }, note: text } };
+    await run(make({ "/a": { post: { requestBody: { required: true, content: { "multipart/form-data": { schema } } }, ...json() } } },
+      { writes: { "POST /a": write } }, { samples: { "POST /a": { body: { count: "7", note: "7" } } } }));
+  });
+
+  it("leaves out a list a sample gives as empty", async () => {
+    await run(make({ "/a": { get: { parameters: [query("tags", { explode: false, schema: { type: "array", items: { type: "integer" } } })], ...json() } } },
+      { reads: { "GET /a": { ...read, query: ["tags"] } } }, { samples: { "GET /a": { query: { tags: [] } } } }));
+  });
+
+  it("finds the gate's own fields on a card that has some of the same name", async () => {
+    const card = () => ({ title: "T", fields: [{ label: "Request body", text: "mine" }, { label: "Exact request, sent once", text: "mine" }] });
+    await run(make({ "/a": { post: { ...body({ note: text }), ...json() } } }, { writes: { "POST /a": { ...write, card } } }));
+  });
+
+  it("asks for a change in the state it was approved in, though what the read shows differs", async () => {
+    const paths = { "/n/{n}": { get: { parameters: [path("n")], ...json({ type: "object", properties: { note: text, state: text } }) }, put: { parameters: [path("n")], ...body({ note: text }), ...json() } } };
+    await run(make(paths, { reads: { "GET /n/{n}": { ...read } }, writes: { "PUT /n/{n}": { ...write, subresources: [],
+      check: async ({ path: { n } }: any, look: any) => (await look(`/n/${n}`)).state === "draft" ? undefined : { refuse: "It is published", subresources: [] },
+      overlay: { "GET /n/{n}": (live: any, { input }: any) => ({ ...live, ...input.body }) } } } },
+      { respond: (_: string, changed: boolean) => ({ note: "old", state: changed ? "published" : "draft" }) }));
+  });
+
+  it("tries no report under a change of another item than it was given for", async () => {
+    const paths = { "/n/{n}": { get: { parameters: [path("n")], ...json({ type: "object", properties: { note: text } }) }, put: { parameters: [path("n")], ...body({ note: text }), ...json() } } };
+    await run(make(paths, { reads: { "GET /n/{n}": { ...read, subresources: [({ path: { n } }: any) => [`note/${n}`]] } },
+      writes: { "PUT /n/{n}": { ...write, subresources: [], overlay: { "GET /n/{n}": (live: any, { input }: any) => ({ ...live, ...input.body }) } } } },
+      { reports: { "GET /n/{n}": [{ call: { path: { n: "77" } }, answer: { note: "x" }, ids: ["note/77"] }] } }));
+  });
+});

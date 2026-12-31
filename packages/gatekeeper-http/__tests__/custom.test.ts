@@ -444,3 +444,53 @@ describe("what a policy fixes or withholds", () => {
     await run({ outside: { "GET /pages/{id}": [{ path: { id: "other" } }] } });
   });
 });
+
+describe("a custom action that waits while things change", () => {
+  const strict = { ...append, autoApprovable: false };
+  it.each([
+    ["is refused once a release wants a person for it", append, strict, 0],
+    ["is applied where the release asks no more than it did", append, append, 1],
+    ["is applied where a person was wanted all along", strict, strict, 1],
+    ["is applied where a person was wanted, and is no longer", strict, append, 1],
+  ])("%s", async (_, asked, now, sent) => {
+    const storage = memoryStorage();
+    const id = (await (await start({ append: asked }, undefined, { storage })).session.submit(add("b")))!;
+    const { gate, writes } = await start({ append: now }, undefined, { storage });
+    const result = await gate.applyActions(MAIN, [id]);
+    expect(writes()).toBe(sent);
+    if (sent > 0) return expect(result).toEqual({ applied: [id] });
+    expect(result).toMatchObject({ applied: [], failed: { retryable: false, message: expect.stringContaining("wants a person to approve") } });
+  });
+
+  const switched = () => {
+    const at = { up: true };
+    return { at, connect: async () => at.up ? { generation: "one", headers: {}, secrets: [] } : null };
+  };
+  it("is acknowledged as applied when the account is disconnected by the time it is asked again", async () => {
+    const { at, connect } = switched();
+    const { gate, session, writes } = await start({ append }, undefined, { connect });
+    const [first, second] = [await session.submit(add("b")), await session.submit(add("c"))] as [number, number];
+    expect(await gate.applyActions(MAIN, [first])).toEqual({ applied: [first] });
+    at.up = false;
+    expect(await gate.applyActions(MAIN, [first])).toEqual({ applied: [first] });
+    expect(await gate.applyActions(MAIN, [first, second])).toMatchObject(
+      { applied: [first], failed: { action: second, retryable: true, message: expect.stringContaining("Not sent. the V account is disconnected") } });
+    at.up = true;
+    expect(await gate.applyActions(MAIN, [first, second])).toEqual({ applied: [first, second] });
+    expect(writes()).toBe(2);
+  });
+  it("stays of unknown outcome while no one can ask, and is settled once connected", async () => {
+    const { at, connect } = switched();
+    const { gate, session } = await start({ append: { ...once(async () => { at.up = false; throw new ActionOutcomeUnknownError("No answer."); }).append,
+      recover: async (_: unknown, host: any) => { await host.read("/pages/1"); return { outcome: "applied" as const }; } } }, undefined, { connect });
+    const id = (await session.submit(add("b")))!;
+    const unsure = await gate.applyActions(MAIN, [id]);
+    expect(unsure.applied).toEqual([]);
+    expect(unsure.failed?.message).not.toContain("Not sent");
+    const again = await gate.applyActions(MAIN, [id]);
+    expect(again).toMatchObject({ applied: [], failed: { outcomeUnknown: true } });
+    expect(again.failed?.message).not.toContain("Not sent");
+    at.up = true;
+    expect(await gate.applyActions(MAIN, [id])).toEqual({ applied: [id] });
+  });
+});
