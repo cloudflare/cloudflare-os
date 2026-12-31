@@ -53,7 +53,7 @@ export function world(
     asked: [] as { method: string; path: string; headers: Headers; body: string }[],
     changes: () => w.asked.filter(({ method }) => method !== "GET").length,
     files: () =>
-      [...w.storage.kv.list({ prefix: "change-file-allocation:" })].filter(([key]) => !key.endsWith(":totalBytes")).length,
+      [...w.storage.kv.list({ prefix: "http-gate-file-allocation:" })].filter(([key]) => !key.endsWith(":totalBytes")).length,
     start() {
       const gate = createWorkersGate({
         storage: w.storage,

@@ -22,14 +22,15 @@ import { errorsOf } from "./answers";
 import type { Json, ReadCloudflare } from "./change";
 import {
   changeActions,
-  changeFiles,
   CHANGES,
   identityOf,
   nameReconnected,
+  fileId,
   resultsOf,
+  storedIds,
   type Changes,
+  type FileId,
   type SavedChange,
-  type SavedFile,
   type SavedWrite,
   type WorkersHttpGate,
 } from "./changes";
@@ -43,6 +44,7 @@ import {
   CONTENT,
   CREATE_DEPLOYMENT,
   CREATE_VERSION,
+  MAX_UPLOAD_FILES,
   MAX_UPLOAD_BYTES,
   ONLY_AS_ACTION,
   policy,
@@ -181,7 +183,6 @@ export function createWorkersGate(options: WorkersGateOptions) {
     return response;
   }
 
-  const files = changeFiles(storage, () => http.journal);
   const http: WorkersHttpGate = createHttpGate<Changes>({
     policy: worker === undefined ? policy : workerPolicy,
     routes,
@@ -200,8 +201,8 @@ export function createWorkersGate(options: WorkersGateOptions) {
       return { generation, headers: { authorization: `Bearer ${token}`, [SIGN_IN]: generation }, secrets: [token] };
     },
     fetch: send,
-    limits: { maxBodyBytes: MAX_SENT_BYTES },
-    actions: changeActions(files, options.isSignIn),
+    limits: { maxBodyBytes: MAX_SENT_BYTES, maxFiles: MAX_UPLOAD_FILES, maxActionBytes: MAX_UPLOAD_BYTES },
+    actions: changeActions(options.isSignIn),
   });
 
   /** Asks the gate, and also gives what Cloudflare answered, if it was asked. */
@@ -393,7 +394,7 @@ export function createWorkersGate(options: WorkersGateOptions) {
         let failure: Response | undefined;
         if (own) {
           try {
-            data = await readWaiting(own, query, ({ payload }) => files.load(payload));
+            data = await readWaiting(own, query, () => http.files(own.id));
           } catch {
             failure = notDone(502, "The files of this waiting change could not be read. Try again.");
           }
@@ -520,7 +521,6 @@ export function createWorkersGate(options: WorkersGateOptions) {
     const { title: titleOf, quotes, complete } = CHANGES[kind];
     const title = titleOf(name);
     const queuedAt = new Date().toISOString();
-    const stored: SavedFile[] = [];
     let refusal: string | undefined;
     let repeated: number | undefined;
     /**
@@ -566,7 +566,6 @@ export function createWorkersGate(options: WorkersGateOptions) {
           asked: JSON.stringify(asked),
           queuedAt,
           state,
-          ...(uploaded && { files: stored }),
         };
         return {
           report: {
@@ -584,16 +583,12 @@ export function createWorkersGate(options: WorkersGateOptions) {
         session.submit(async (read) => {
           const made = await prepare(resultsOf(read));
           if (!made) return undefined;
-          for (const { name, type, bytes } of uploaded ?? []) {
-            stored.push({ name, type, file: await files.capture(bytes) });
-          }
-          repeated = await alreadyWaiting(session, made);
+          repeated = await alreadyWaiting(session, made, await Promise.all((uploaded ?? []).map(fileId)));
           if (repeated !== undefined) return undefined;
-          return made;
+          return { ...made, files: uploaded };
         }),
       );
     } catch (error) {
-      files.release(stored);
       // The gate's own "not found": its pin no longer holds.
       if (error instanceof Refused && error.status === 404) return refused(replaced(name));
       return explained(error) ?? refused(
@@ -601,7 +596,6 @@ export function createWorkersGate(options: WorkersGateOptions) {
           "not be queued. Check that the Worker exists, and any version you named.",
       );
     }
-    if (id === undefined) files.release(stored);
     if (refusal !== undefined) return refused(refusal);
     // `cf` fails on `success: false`, but `curl -f` only on the status. A 2xx
     // would let its script go on as if this had happened.
@@ -614,12 +608,20 @@ export function createWorkersGate(options: WorkersGateOptions) {
   }
 
   /** The same request, if it is already waiting for a decision. */
-  async function alreadyWaiting(session: GateSession<Changes>, { kind, payload }: SavedChange) {
+  async function alreadyWaiting(
+    session: GateSession<Changes>,
+    { kind, payload }: SavedChange,
+    files: FileId[],
+  ) {
     // Against another state, the waiting one would no longer be sent.
-    const waiting = session.pending().find(({ action }) => {
+    const waiting = session.pending().find(({ action, files: held }) => {
       const { asked, state } = action.payload;
       if (action.kind !== kind || !isDeepStrictEqual(state.facts, payload.state.facts)) return false;
-      return asked === undefined || isDeepStrictEqual(identityOf(action.payload), identityOf(payload));
+      if (asked === undefined) return true;
+      return isDeepStrictEqual(
+        [identityOf(action.payload), storedIds(held)],
+        [identityOf(payload), files],
+      );
     });
     if (!waiting) return undefined;
     if (waiting.action.payload.asked === undefined) {
@@ -653,8 +655,10 @@ export function createWorkersGate(options: WorkersGateOptions) {
       waiting: http.journal
         .listOutstanding()
         .filter(({ record }) => record.state === "pending")
-        .map(({ record }) => ({
+        .map(({ id, record }) => ({
+          id,
           change: record.action as SavedChange,
+          files: storedIds(record.files),
           generation: record.fence?.generation,
         })),
       generation: async () => {
@@ -662,7 +666,7 @@ export function createWorkersGate(options: WorkersGateOptions) {
         if (!signIn) throw new Lapsed();
         return signIn.generation;
       },
-      loadFiles: files.load,
+      loadFiles: http.files,
       readVia,
     });
   }

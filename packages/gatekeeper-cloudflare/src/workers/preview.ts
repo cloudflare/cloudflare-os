@@ -3,7 +3,7 @@
 
 import { NotSent, type GateCaller, type GateSession } from "@gadgets/gatekeeper-http";
 import type { Json, ReadCloudflare } from "./change";
-import { anchorOf, CHANGES, type Changes, type SavedChange, type SavedWrite } from "./changes";
+import { anchorOf, CHANGES, type Changes, type FileId, type SavedChange } from "./changes";
 import type { Comparison } from "./compare";
 import { liveState } from "./deployments";
 import type { UploadedFile } from "./form";
@@ -29,16 +29,17 @@ export type PreviewOptions = {
   session: GateSession<Changes>;
   binding: PinnedBinding;
   /** Every change waiting for a decision, whichever chat asked for it, and its sign-in. */
-  waiting: { change: SavedChange; generation: string | undefined }[];
+  waiting: { id: number; change: SavedChange; files: FileId[]; generation: string | undefined }[];
   /** The sign-in the account has now. */
   generation(): Promise<string>;
-  loadFiles(write: SavedWrite): Promise<UploadedFile[]>;
+  loadFiles(id: number): Promise<UploadedFile[]>;
   readVia(gate: GateCaller): ReadCloudflare;
 };
 
 const unavailable = (reason: string): ChangePreview => ({ state: "unavailable", reason });
 
 async function compare(
+  id: number,
   { kind, payload: write }: SavedChange,
   read: ReadCloudflare,
   loadFiles: PreviewOptions["loadFiles"],
@@ -57,7 +58,7 @@ async function compare(
   const comparison = await CHANGES[kind].compare!({
     url,
     body: JSON.parse(write.body) as Json,
-    files: await loadFiles(write),
+    files: await loadFiles(id),
     live: now.live,
     read,
   });
@@ -70,7 +71,7 @@ export async function previewChange(anchor: string, options: PreviewOptions): Pr
   let found: PreviewOptions["waiting"][number] | undefined;
   for (const one of options.waiting) {
     const { kind, payload } = one.change;
-    if (CHANGES[kind].compare && (await anchorOf(payload)) === anchor) found = one;
+    if (CHANGES[kind].compare && (await anchorOf(payload, one.files)) === anchor) found = one;
   }
   if (!found) return { state: "settled" };
   const { change, generation } = found;
@@ -85,7 +86,7 @@ export async function previewChange(anchor: string, options: PreviewOptions): Pr
       );
     }
     return await options.session.readTogether(async (gate) => {
-      const answer = await compare(change, options.readVia(gate), options.loadFiles);
+      const answer = await compare(found.id, change, options.readVia(gate), options.loadFiles);
       compared = true;
       return {
         report: {

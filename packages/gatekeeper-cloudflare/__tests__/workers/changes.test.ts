@@ -36,13 +36,77 @@ test.each([
   expect(w.files()).toBe(kept);
 });
 
+/** Changes what storage holds under every key with this prefix. */
+function rewrite({ storage: { kv } }: World, prefix: string, to: (value: never) => unknown) {
+  const held = [...kv.list({ prefix })];
+  for (const [key, value] of held) {
+    const next = to(value as never);
+    if (next === undefined) kv.delete(key);
+    else kv.put(key, next);
+  }
+  expect(held.length).toBeGreaterThan(0);
+}
+
+test("an upload approved after a restart sends the files that were asked for", async () => {
+  const w = world();
+  await w.start().ask(upload("a.js", "b.js"));
+  expect(await w.start().approve(1)).toEqual({ applied: [1] });
+  const sent = JSON.parse(w.asked.find(({ method }) => method === "POST")!.body) as object;
+  const content_base64 = Buffer.from("x").toString("base64");
+  expect(sent).toMatchObject({
+    modules: ["a.js", "b.js"].map((name) => ({ name, content_base64 })),
+  });
+  expect(w.files()).toBe(0);
+});
+
+test.each([
+  ["altered", (value: unknown) => (value instanceof Uint8Array ? new Uint8Array([89]) : value)],
+  ["missing", () => undefined],
+])("an upload whose stored files are %s is not sent, and can still be denied", async (_, to) => {
+  const w = world();
+  const { gate, ask, approve } = w.start();
+  await ask(upload("index.js"));
+  rewrite(w, "http-gate-file:", to);
+  const { applied, failed } = await approve(1);
+  expect(applied).toEqual([]);
+  expect(failed!.message).toMatch(/^Not sent/);
+  expect(failed).not.toHaveProperty("outcomeUnknown");
+  expect(w.changes()).toBe(0);
+  await gate.rejectAction(1);
+  expect(w.files()).toBe(0);
+  expect(await ask(upload("index.js"))).toContain("Queued for approval as action 2,");
+});
+
+test("an upload saved before the gate kept its files is not sent without them", async () => {
+  const w = world();
+  const { ask, approve } = w.start();
+  await ask(upload("index.js"));
+  rewrite(w, "", (value: { files?: unknown }) => {
+    if (value?.files) delete value.files;
+    return value;
+  });
+  const { failed } = await approve(1);
+  expect(failed).toMatchObject({ action: 1, retryable: false });
+  expect(failed!.message).toContain("its files are gone");
+  expect(w.changes()).toBe(0);
+});
+
+test("a denied upload keeps no files", async () => {
+  const w = world();
+  const { gate, ask } = w.start();
+  await ask(upload("a.js", "b.js"));
+  expect(w.files()).toBe(2);
+  await gate.rejectAction(1);
+  expect(w.files()).toBe(0);
+});
+
 test("a change that was sent stays done when its files cannot be deleted", async () => {
   const w = world();
   const { ask, approve } = w.start();
   await ask(upload("index.js"));
   const { delete: remove } = w.storage.kv;
   w.storage.kv.delete = (key) => {
-    if (key.startsWith("change-file")) throw new Error("storage unavailable");
+    if (key.startsWith("http-gate-file")) throw new Error("storage unavailable");
     return remove(key);
   };
   for (let attempt = 0; attempt < 2; attempt++) expect(await approve(1)).toEqual({ applied: [1] });
@@ -240,7 +304,7 @@ test.each([
   }
   if (what.startsWith("the card")) {
     w.storage.kv.get = <T>(key: string) => {
-      if (key.startsWith("change-file:")) throw new Error("cannot be read");
+      if (key.startsWith("http-gate-file:")) throw new Error("cannot be read");
       return get<T>(key);
     };
   }

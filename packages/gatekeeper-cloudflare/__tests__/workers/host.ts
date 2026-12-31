@@ -107,7 +107,7 @@ export class Connection extends DurableObject<Env> {
     // A read can outlast its script, and must be seen to record nothing.
     await Promise.allSettled(answers);
     // Stored files, so a test can tell they are gone.
-    const keys = [...this.ctx.storage.kv.list({ prefix: "change-file-allocation:" })];
+    const keys = [...this.ctx.storage.kv.list({ prefix: "http-gate-file-allocation:" })];
     const files = keys.filter(([key]) => !key.endsWith(":totalBytes")).length;
     return { ...result, observations: queue.observations, submitted: this.#submitted, files, gateCalls, deadlines, atOnce };
   }

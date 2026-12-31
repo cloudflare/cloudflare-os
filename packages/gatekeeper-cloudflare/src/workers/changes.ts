@@ -3,13 +3,9 @@
 // routes cannot do: look at what is live before queuing one, and again right before sending it.
 
 import { sanitizeTitle } from "@gadgets/gatekeeper-kit/action-description";
+import type { ActionFile } from "@gadgets/gatekeeper-kit/action-files";
 import { ActionApplyError, ActionOutcomeUnknownError } from "@gadgets/gatekeeper-kit/actions";
-import {
-  ActionFileStore,
-  type ActionFileReference,
-  type ActionFileStorage,
-} from "@gadgets/gatekeeper-kit/action-files";
-import { SendFailed, type GateAction, type HttpGate } from "@gadgets/gatekeeper-http";
+import { SendFailed, type GateAction, type GateHost, type HttpGate } from "@gadgets/gatekeeper-http";
 import type { Read } from "@gadgets/gatekeeper-http/policy";
 import type { ApplyActionsResult } from "@gadgets/workshop-shared/gatekeeper";
 import { errorsOf } from "./answers";
@@ -18,14 +14,14 @@ import type { Change, Json, ReadCloudflare, State } from "./change";
 import { deployment, liveState } from "./deployments";
 import type { UploadedFile } from "./form";
 import { matchRoute } from "./paths";
-import { API_BASE_PATH, MAX_UPLOAD_BYTES } from "./policy";
+import { API_BASE_PATH } from "./policy";
 import { scope } from "./scope";
 import { upload } from "./upload";
 
 export const CHANGES: Record<"deploy" | "upload", Change> = { deploy: deployment, upload };
 
-/** A file as it was uploaded, kept outside the action because of its size. */
-export type SavedFile = { name: string; type: string; file: ActionFileReference };
+/** What tells an uploaded file from another. `digest` is the SHA-256 of its bytes. */
+export type FileId = { name: string; type: string; digest: string };
 
 /** A change as it was checked, which is exactly what approving it sends. */
 export type SavedWrite = {
@@ -43,8 +39,6 @@ export type SavedWrite = {
   queuedAt: string;
   /** What it was prepared against, which must still hold when it is sent. */
   state: State;
-  /** For an upload. `encode` puts them into `body` when it is sent. */
-  files?: SavedFile[];
 };
 
 export type Changes = { deploy: SavedWrite; upload: SavedWrite };
@@ -56,62 +50,25 @@ type Journal = WorkersHttpGate["journal"];
 export const resultsOf = (read: Read): ReadCloudflare => async (pathname) =>
   ((await read(pathname.slice(API_BASE_PATH.length))) as { result?: unknown }).result;
 
-/** How long a stored file may go without a change that needs it, such as while one is queued. */
-const FILE_GRACE_MS = 60 * 60 * 1000;
+export const fileId = async ({ name, type, bytes }: UploadedFile): Promise<FileId> => ({
+  name,
+  type,
+  digest: Buffer.from(await crypto.subtle.digest("SHA-256", bytes as BufferSource)).toString("hex"),
+});
 
-export type ChangeFiles = ReturnType<typeof changeFiles>;
-
-/** Files of changes no one has decided on, in the gatekeeper's own storage. */
-export function changeFiles(storage: ActionFileStorage, journal: () => Journal) {
-  const store = new ActionFileStore(storage, {
-    filePrefix: "change-file:",
-    allocationPrefix: "change-file-allocation:",
-    maxFileBytes: MAX_UPLOAD_BYTES,
-    maxTotalBytes: 10 * MAX_UPLOAD_BYTES,
-  });
-  // Unsettled changes include one whose submission got no answer. The Workshop may hold it, and
-  // then sending it needs the files.
-  const needed = () => {
-    const changes = [
-      ...journal().listUnsettled(),
-      ...journal().listOutstanding().map(({ record }) => record),
-    ];
-    const files = changes.flatMap(({ action }) => (action.payload as SavedWrite).files ?? []);
-    return new Set(files.map(({ file }) => file.handle));
-  };
-  return {
-    capture(bytes: Uint8Array) {
-      store.pruneUnreferenced(needed(), Date.now() - FILE_GRACE_MS);
-      return store.capture(bytes);
-    },
-    /** Deletes files unless a change still needs them. */
-    release(files: readonly SavedFile[]) {
-      const kept = needed();
-      for (const { file } of files) if (!kept.has(file.handle)) store.delete(file);
-    },
-    /** For a change that is decided. A failure must not read as one of the send that came before. */
-    drop({ files }: SavedWrite) {
-      for (const { file } of files ?? []) {
-        try {
-          store.delete(file);
-        } catch {
-          // Left for `capture`, which prunes files that no change needs.
-        }
-      }
-    },
-    load: ({ files }: SavedWrite): Promise<UploadedFile[]> =>
-      Promise.all(
-        (files ?? []).map(async ({ name, type, file }) => ({ name, type, bytes: await store.read(file) })),
-      ),
-  };
-}
+/** The same for the files the gate keeps for a change. */
+export const storedIds = (files: readonly ActionFile[] = []): FileId[] =>
+  files.map(({ name, type, file }) => ({ name, type, digest: file.digest }));
 
 /**
  * Names a waiting change to the preview that its card opens. Everyone who sees the action log sees
  * this, so it is a hash: it leads back to the change while that waits, and says nothing about it.
  */
-export async function anchorOf({ url, body, queuedAt, files }: SavedWrite): Promise<string> {
-  const digests = files?.map(({ name, file }) => [name, file.digest]);
+export async function anchorOf(
+  { url, body, queuedAt }: SavedWrite,
+  files: readonly FileId[],
+): Promise<string> {
+  const digests = files.map(({ name, digest }) => [name, digest]);
   const bytes = new TextEncoder().encode(JSON.stringify([url, body, queuedAt, digests]));
   return `change-${Buffer.from(await crypto.subtle.digest("SHA-256", bytes)).toString("hex")}`;
 }
@@ -151,13 +108,21 @@ export function nameReconnected(result: ApplyActionsResult, journal: Journal): A
  * in any order. Throws for a record that does not say what was asked for: it may be any change, and
  * the gate takes one it cannot compare to be the same.
  */
-export const identityOf = ({ url, asked, files }: SavedWrite) => {
+export const identityOf = ({ url, asked }: SavedWrite) => {
   if (asked === undefined) throw new Error("Saved without what was asked for.");
-  return [url, JSON.parse(asked) as Json, files?.map(({ name, type, file }) => [name, type, file.digest])];
+  return [url, JSON.parse(asked) as Json];
 };
 
+/** An upload always has files. One queued before the gate kept them has none, and is not sent. */
+async function filesOf(gate: GateHost, kind: keyof Changes): Promise<UploadedFile[]> {
+  const files = await gate.files();
+  if (kind === "upload" && files.length === 0) {
+    throw new ActionApplyError(`Not sent: its files are gone. ${ASK_AGAIN}`);
+  }
+  return files;
+}
+
 export function changeActions(
-  files: ChangeFiles,
   isSignIn: (generation: string) => Promise<boolean>,
 ): { [K in keyof Changes]: GateAction<SavedWrite> } {
   const actionOf = (kind: keyof Changes): GateAction<SavedWrite> => {
@@ -171,36 +136,36 @@ export function changeActions(
       // agent waits rather than act on those.
       delivery: "await-decision",
 
-      async describe(write) {
+      async describe(write, gate) {
         const body = JSON.parse(write.body) as Json;
-        const about = write.files?.map(
-          ({ name, type, file }) => `${name}: ${type}, ${file.size} bytes, SHA-256 ${file.digest}`,
+        const files = await gate.files();
+        const about = files.map(
+          ({ name, type, bytes, digest }) =>
+            `${name}: ${type}, ${bytes.byteLength} bytes, SHA-256 ${digest}`,
         );
         const title = sanitizeTitle(write.title);
         return {
           title,
           ...renderCard(
             change.description,
-            change.card({ body, files: await files.load(write), live: write.state.live }),
+            change.card({ body, files, live: write.state.live }),
             [
               { label: "Exact request, sent once", text: `POST ${write.url}` },
-              ...(about ? [{ label: "Files, sent in the request body", items: about }] : []),
+              ...(about.length > 0 ? [{ label: "Files, sent in the request body", items: about }] : []),
               { label: "Request body", json: body },
             ],
           ),
-          ...(change.compare && { location: { anchor: await anchorOf(write), label: title } }),
+          ...(change.compare && { location: { anchor: await anchorOf(write, files), label: title } }),
           implementsRevert: false,
         };
       },
 
       async apply(write, gate, { id, fence }) {
         const request = nameOf(kind, write, id);
-        /** For good, so its files are not needed. */
         const stop = (error: Error): never => {
-          files.drop(write);
-          throw error;
-        };
-        /** Nothing was sent. If the account was disconnected meanwhile, nothing ever will be. */
+        throw error;
+      };
+      /** Nothing was sent. If the account was disconnected meanwhile, nothing ever will be. */
         const stopIfReplaced = async () => {
           // An account that cannot say leaves the change waiting, and is asked again next time.
           const same = await isSignIn(fence!.generation).catch(() => true);
@@ -213,7 +178,7 @@ export function changeActions(
         };
         const url = new URL(write.url);
         const saved = JSON.parse(write.body) as Json;
-        const body = change.encode ? change.encode(saved, await files.load(write)) : saved;
+        const body = change.encode ? change.encode(saved, await filesOf(gate, kind)) : saved;
 
         let now: State;
         try {
@@ -259,10 +224,8 @@ export function changeActions(
             ),
           );
         }
-        files.drop(write);
       },
 
-      reject: async (write) => files.drop(write),
     };
   };
   return { deploy: actionOf("deploy"), upload: actionOf("upload") };
