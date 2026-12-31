@@ -178,7 +178,9 @@ function start(gadget: GadgetStub, host: GadgetHost | undefined): { ready: Promi
   // The one way state reaches the page: every change, this page's own included, comes back here.
   const apply = (next: GadgetState): void => {
     state = next;
-    activeSpaceId = state.setup.chatConnected ? (state.setup.space?.id ?? activeSpaceId ?? undefined) : null;
+    const { chatConnected, space } = state.setup;
+    if (!chatConnected) activeSpaceId = null;
+    else activeSpaceId = space?.id ?? activeSpaceId ?? undefined;
     if (!draft) build();
     draft!.receive(state.config, activeSpaceId);
     update();
@@ -230,7 +232,10 @@ function start(gadget: GadgetStub, host: GadgetHost | undefined): { ready: Promi
       else if (tab === "activity" || seenRevision === undefined || activityRevision < seenRevision) seenRevision = activityRevision;
       // No more than the log holds, as clearing it is a change too.
       const unread = seenRevision === undefined ? 0 : Math.min(activityCount, activityRevision - seenRevision);
-      tabs.setBadge("activity", unread > 9 ? "9+" : unread > 0 ? String(unread) : "");
+      let badge = "";
+      if (unread > 9) badge = "9+";
+      else if (unread > 0) badge = String(unread);
+      tabs.setBadge("activity", badge);
     };
     tabs = createTabs({
       studio: settings.studio,
@@ -261,8 +266,9 @@ function start(gadget: GadgetStub, host: GadgetHost | undefined): { ready: Promi
       const { chatConnected, modelConnected, hookRegisteredAt, space } = state.setup;
       // The server tells of a hook only once it knows the conversation, so until then none may be missing.
       const checking = chatConnected && modelConnected && !space;
-      const useful = setupPhase(state.setup) === "needsSetup" && !checking ? "setup" : tab ?? "studio";
-      if (useful !== tab) tabs.suggest(useful);
+      if (setupPhase(state.setup) === "needsSetup" && !checking) {
+        if (tab !== "setup") tabs.suggest("setup");
+      } else if (!tab) tabs.suggest("studio");
 
       const connection = space?.connectionId ?? autoRegisteredFor ?? "";
       // Once there is a hook, one found missing later is of another connection, which gets a try too.

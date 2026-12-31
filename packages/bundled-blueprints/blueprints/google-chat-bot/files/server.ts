@@ -115,7 +115,7 @@ type Registration = {
   lastDeliveryAt: number | null;
 };
 
-/** What #save() stores. `room` and `hook` are of the current conversation and connection. */
+/** What #save() stores. `room` and `hook` are of the current conversation and connection, which have to be known. */
 type Changes = { config?: BotConfig; room?: Partial<Room>; hook?: Registration };
 
 const emptyRoom = (): Room => ({ knowledge: "", activity: [], replyTimestamps: [], seenIds: [] });
@@ -145,11 +145,13 @@ async function raceTimeout<T>(call: Promise<T>, ms: number, message: string): Pr
 export class Gadget extends DurableObject<GadgetEnv> {
   /** The settings as stored. Their `knowledge` is only what was written while nothing was connected: a new conversation shows it, and the first one stored takes it. */
   #config: BotConfig;
-  /** The connected conversation, once read. Connecting another restarts the gadget, which forgets this. */
+  /** The connected conversation, once read. It is never another one later: connecting another restarts the gadget, which ends what is running and forgets this. */
   #space: SpaceSummary | null = null;
   /** What is stored of that conversation and connection. Both are empty until #space is known. */
   #room = emptyRoom();
   #hook: Registration | null = null;
+  /** Whether #room is stored: until it is, its notes are those of #config, which another conversation may still take. */
+  #roomStored = false;
   /** Grows by one with every change to the log in #room, from 0 at each start. */
   #activityRevision = 0;
   readonly #inFlight = new Map<string, Promise<void>>();
@@ -160,8 +162,6 @@ export class Gadget extends DurableObject<GadgetEnv> {
   #pendingReplies = 0;
   /** Bumped each time the bot is paused, so replies already being written are dropped even if resumed. */
   #pauseEpoch = 0;
-  /** Bumped each time another conversation is found connected, so that messages of the last one leave no trace in it. */
-  #spaceGeneration = 0;
   #registering: Promise<void> | undefined;
   #verifying: Promise<void> | undefined;
 
@@ -202,17 +202,17 @@ export class Gadget extends DurableObject<GadgetEnv> {
     const current = this.#settings;
     if (expectedInstructions !== undefined && expectedInstructions !== current.instructions) return current;
     const config = normalizeConfigPatch(current, patch);
-    const { knowledge } = config;
     const pausing = config.paused && !current.paused;
-    const dropping = pausing && this.#preQueue.size > 0;
-    this.#save({
-      config: bound ? { ...config, knowledge: this.#config.knowledge } : config,
+    const changes: Changes = { config: bound ? { ...config, knowledge: this.#config.knowledge } : config };
+    if (this.#space) {
       // Notes saved unchanged count too: they may be ones this conversation only shows so far.
-      ...(this.#space && (dropping || hasNotes) && {
-        // Dropped for good, in the same write: a retry could come after the bot is resumed or restarted.
-        room: { knowledge, ...(dropping && { seenIds: [...new Set([...this.#room.seenIds, ...this.#preQueue])].slice(-MAX_SEEN) }) },
-      }),
-    });
+      if (hasNotes) changes.room = { knowledge: config.knowledge };
+      // Dropped for good, in the same write: a retry could come after the bot is resumed or restarted.
+      if (pausing && this.#preQueue.size > 0) {
+        changes.room = { ...changes.room, seenIds: [...new Set([...this.#room.seenIds, ...this.#preQueue])].slice(-MAX_SEEN) };
+      }
+    }
+    this.#save(changes);
     if (pausing) this.#pauseEpoch++;
     return config;
   }
@@ -265,15 +265,15 @@ export class Gadget extends DurableObject<GadgetEnv> {
     const { id, name, type, url, memberCount, bot } = await raceTimeout(this.#chat().getMetadata(), SPACE_VERIFY_TIMEOUT_MS, "Timed out checking connected conversation");
     if (!bot) throw new Error("Connect a Google Chat Bot to this gadget");
     const unnamed = { space: "Google Chat space", groupChat: "Group chat", directMessage: "Direct message" }[type];
-    // No wait from here on, so that of two looks that overlap, the second finds the switch made and
-    // leaves what has changed since alone.
-    const { kv } = this.ctx.storage;
-    if (this.#space?.connectionId !== bot.connectionId) this.#hook = kv.get<Registration>(`hook:${bot.connectionId}`) ?? null;
-    if (this.#space?.id !== id) {
-      this.#room = kv.get<Room>(`room:${id}`) ?? { ...emptyRoom(), knowledge: this.#config.knowledge };
+    // No wait from here on, so that of two looks that overlap, the second finds the conversation
+    // known and leaves what has changed since alone.
+    if (!this.#space) {
+      const { kv } = this.ctx.storage;
+      const room = kv.get<Room>(`room:${id}`);
+      this.#roomStored = room !== undefined;
+      this.#room = room ?? { ...emptyRoom(), knowledge: this.#config.knowledge };
+      this.#hook = kv.get<Registration>(`hook:${bot.connectionId}`) ?? null;
       this.#activityRevision++;
-      this.#spaceGeneration++;
-      this.#pendingReplies = 0;
     }
     this.#space = { id, name: name || unnamed, type, url, memberCount, ...bot };
     this.#broadcast();
@@ -287,7 +287,8 @@ export class Gadget extends DurableObject<GadgetEnv> {
     const started = Date.now();
     const text = input.text.trim();
     const isReply = input.inThread;
-    const decisionSteps: DecisionStep[] = config.paused ? [{ label: "Bot is paused in Google Chat (preview still runs)", passed: "info" }] : [];
+    const decisionSteps: DecisionStep[] = [];
+    if (config.paused) decisionSteps.push({ label: "Bot is paused in Google Chat (preview still runs)", passed: "info" });
     const result: PreviewResult = { outcome: "ignored", reason: "", replyText: "", cardOptions: {}, latencyMs: 0, decisionSteps };
     try {
       const { reply, reason, steps } = await this.#decide(config, { text, isReply, addressed: input.mode === "mention" });
@@ -300,13 +301,17 @@ export class Gadget extends DurableObject<GadgetEnv> {
           thread.push({ sender: "Teammate", text: cut(earlier, LIMITS.threadContext) });
           decisionSteps.push({ label: "Included earlier thread message", passed: true });
         } else if (earlier) decisionSteps.push({ label: "Thread context is off in Studio", passed: false });
-        const { text: replyText, options } = await this.#write(config, { sender: "You", isReply }, text, thread);
-        Object.assign(result, { outcome: "replied", replyText, cardOptions: options });
+        const answer = await this.#write(config, { sender: "You", isReply }, text, thread);
+        result.outcome = "replied";
+        result.replyText = answer.text;
+        result.cardOptions = answer.options;
       }
     } catch (error) {
-      Object.assign(result, { outcome: "error", reason: (error as Error).message });
+      result.outcome = "error";
+      result.reason = (error as Error).message;
     }
-    return { ...result, latencyMs: Date.now() - started };
+    result.latencyMs = Date.now() - started;
+    return result;
   }
 
   /** A page of the connected conversation's log, which is empty while Google cannot say which that is. */
@@ -340,83 +345,73 @@ export class Gadget extends DurableObject<GadgetEnv> {
     // Before any wait: a message that arrives while paused stays unanswered, though the bot is resumed meanwhile.
     const { paused } = this.#config;
     const pauseEpoch = this.#pauseEpoch;
+    /** Whether the bot is paused, or was at any time since the message arrived. */
+    const wasPaused = () => paused || this.#config.paused || this.#pauseEpoch !== pauseEpoch;
     if (!this.env.GOOGLE_CHAT_BOT) return;
     // A hook outlives its connection: one of another connection than the current one must not be
     // answered. While Google cannot say which that is, the delivery fails, for a retry.
     try {
       await this.#verifySpace();
     } catch {
-      // Paused since it arrived, even if resumed by now: a retry could be answered.
-      if (paused || this.#config.paused || this.#pauseEpoch !== pauseEpoch) return;
+      // A retry could come after the bot is resumed, and be answered.
+      if (wasPaused()) return;
       throw new Error("Could not check which conversation is connected");
     }
     const hook = this.#hook;
     if (!hook || registrationId !== hook.id) return;
-    const generation = this.#spaceGeneration;
     // Any delivery shows that the hook is on, whatever comes of the message.
     this.#save({ hook: { ...hook, lastDeliveryAt: Date.now() } });
 
     if (this.#room.seenIds.includes(id)) return;
     let running = this.#inFlight.get(id);
     if (!running) {
-      running = this.#handle(delivery, paused, pauseEpoch, generation).finally(() => this.#inFlight.delete(id));
+      running = this.#handle(delivery, wasPaused).finally(() => this.#inFlight.delete(id));
       this.#inFlight.set(id, running);
     }
     return running;
   }
 
-  async #handle({ info, message, conversation }: ChatDelivery, pausedOnArrival: boolean, pauseEpoch: number, generation: number): Promise<void> {
+  async #handle({ info, message, conversation }: ChatDelivery, wasPaused: () => boolean): Promise<void> {
     const config = this.#settings;
     const addressed = info.prompt !== undefined;
-    const text = (info.prompt ?? info.text ?? "").trim();
+    const text = (info.prompt ?? info.text).trim();
     const sender = info.sender?.name ?? "Someone";
     const entry = { sender, addressed, inThread: info.isReply, prompt: excerpt(text, LIMITS.loggedPrompt), promptClipped: text.length > LIMITS.loggedPrompt };
-    /** Whether another conversation was connected since, whose log and reply limit this message has no place in. */
-    const moved = () => this.#spaceGeneration !== generation;
-    const logged = (result: Pick<ActivityEntry, "outcome" | "reason" | "reply">): Partial<Room> => (moved() ? {} : this.#logged({ ...entry, ...result }));
     // Handled, so that it is not answered later either.
-    const ignore = (reason: string) => this.#finish(info.id, logged({ outcome: "ignored", reason }));
-    /** Whether the bot was paused since the message arrived, even if it was resumed. */
-    const wasPaused = () => this.#config.paused || this.#pauseEpoch !== pauseEpoch;
-    if (pausedOnArrival || wasPaused()) return ignore("Bot is paused");
+    const ignore = (reason: string) => this.#finish(info.id, this.#logged({ ...entry, outcome: "ignored", reason }));
+    if (wasPaused()) return ignore("Bot is paused");
     let reserved = false;
     this.#preQueue.add(info.id);
     try {
-      let reason: string;
-      let answer: Reply | undefined;
+      let outcome: { answer: Reply; reason: string } | { ignore: string };
       // Only what comes before the reply is queued: once it is, a failure is never logged as ignored.
+      // Nor is anything stored in here, as failing to is no reason to ignore the message.
       try {
-        let decision = await this.#decide(config, { text, isReply: info.isReply, addressed });
-        // Dropped, as the reply limit of its own conversation, which could have held it back, is forgotten.
-        if (moved()) return;
-        if (decision.reply && !addressed) {
-          // Checked again, with no wait before the reservation: other messages may have been
-          // answered during the AI check.
-          if (cooldownActive(config.listening, this.#recentReplies(), Date.now())) decision = { ...decision, reply: false, reason: "Cooldown active" };
-          else {
+        const { reply, reason } = await this.#decide(config, { text, isReply: info.isReply, addressed });
+        if (!reply) outcome = { ignore: reason };
+        // Checked again, with no wait before the reservation: other messages may have been answered
+        // during the AI check.
+        else if (!addressed && cooldownActive(config.listening, this.#recentReplies(), Date.now())) outcome = { ignore: "Cooldown active" };
+        else {
+          if (!addressed) {
             reserved = true;
             this.#pendingReplies++;
           }
-        }
-        reason = decision.reason;
-        if (decision.reply) {
-          // A message Google gave no time comes with that of the epoch, before which there is nothing to read.
-          const before = info.createdAt && info.createdAt.valueOf() > 0 ? info.createdAt : undefined;
-          const thread = config.includeThreadContext && info.threadId ? await this.#readThread(conversation, info.threadId, info.id, config.maxThreadMessages, before) : [];
+          const thread = config.includeThreadContext ? await this.#readThread(conversation, info, config.maxThreadMessages) : [];
           // Reading may have taken a while, and there is no use in asking the model for a reply that is dropped.
-          if (wasPaused()) return ignore("Bot is paused");
-          answer = await this.#write(config, { sender, isReply: info.isReply }, text, thread);
+          if (wasPaused()) outcome = { ignore: "Bot is paused" };
+          else outcome = { answer: await this.#write(config, { sender, isReply: info.isReply }, text, thread), reason };
         }
       } catch (error) {
         if (!wasPaused()) throw error;
         // A retry could come after the bot is resumed, and be answered.
-        return ignore("Bot is paused");
+        outcome = { ignore: "Bot is paused" };
       }
-      if (!answer) return ignore(reason);
+      if ("ignore" in outcome) return ignore(outcome.ignore);
       if (wasPaused()) return ignore("Bot is paused");
       // The conversation is about to be told of its notes, so they are its own even if nothing can be stored afterwards.
-      if (this.#config.knowledge && !moved()) this.#save({ room: {} });
-      const { text: replyText, options } = answer;
+      if (this.#config.knowledge && !this.#roomStored) this.#save({ room: {} });
+      const { text: replyText, options } = outcome.answer;
       this.#preQueue.delete(info.id);
       try {
         release(info.threadId ? await message.reply(replyText, options) : await conversation.post(replyText, options));
@@ -424,19 +419,18 @@ export class Gadget extends DurableObject<GadgetEnv> {
         throw new Error("Could not queue Google Chat reply");
       }
       // At-least-once: Chat takes no request id, so a crash between the post above and this repeats the reply.
-      this.#finish(info.id, {
-        ...logged({ outcome: "replied", reason, reply: excerpt(replyText, 600) }),
-        ...(reserved && !moved() && { replyTimestamps: [...this.#room.replyTimestamps, Date.now()].slice(-LIMITS.repliesPerWindow.max) }),
-      });
+      const changes: Partial<Room> = this.#logged({ ...entry, outcome: "replied", reason: outcome.reason, reply: excerpt(replyText, 600) });
+      if (reserved) changes.replyTimestamps = [...this.#room.replyTimestamps, Date.now()].slice(-LIMITS.repliesPerWindow.max);
+      this.#finish(info.id, changes);
     } catch (error) {
       // Logged for the gadget's users only. Nothing about it is said in the chat.
       const reason = (error as Error).message;
       console.error("Could not handle a message:", reason);
-      if (!moved()) this.#save({ room: this.#logged({ ...entry, outcome: "error", reason }) });
+      this.#save({ room: this.#logged({ ...entry, outcome: "error", reason }) });
       throw error;
     } finally {
       this.#preQueue.delete(info.id);
-      if (reserved && !moved()) this.#pendingReplies--;
+      if (reserved) this.#pendingReplies--;
     }
   }
 
@@ -449,7 +443,8 @@ export class Gadget extends DurableObject<GadgetEnv> {
     const { action, reason, steps } = evaluateOverheard(config, input, this.#recentReplies(), Date.now());
     if (action !== "check") return { reply: action === "reply", reason, steps };
     const verdict = parseRelevanceDecision(await this.#ask(buildRelevancePrompt(config, input.text)));
-    return { reply: verdict.relevant, reason: `AI check: ${verdict.reason}`, steps: [...steps, { label: `AI check: ${verdict.reason}`, passed: verdict.relevant }] };
+    const label = `AI check: ${verdict.reason}`;
+    return { reply: verdict.relevant, reason: label, steps: [...steps, { label, passed: verdict.relevant }] };
   }
 
   /**
@@ -473,8 +468,12 @@ export class Gadget extends DurableObject<GadgetEnv> {
     }
   }
 
-  /** The last `max` messages posted in a thread `before` a time, if given, but `skipId`, oldest first; those read so far if reading fails or stalls. */
-  async #readThread(conversation: ChatConversation, threadId: string, skipId: string, max: number, before?: Date): Promise<ThreadMessage[]> {
+  /** The last `max` messages posted before `message` in its thread, if it has one, oldest first; those read so far if reading fails or stalls. */
+  async #readThread(conversation: ChatConversation, message: ChatMessageInfo, max: number): Promise<ThreadMessage[]> {
+    const { id, threadId, createdAt } = message;
+    if (!threadId) return [];
+    // A message Google gave no time comes with that of the epoch, before which there is nothing to read.
+    const before = createdAt && createdAt.valueOf() > 0 ? createdAt : undefined;
     const newestFirst: ThreadMessage[] = [];
     let found: { thread: ChatThread } | undefined;
     let cursor: Cursor<{ info: ChatMessageInfo }> | undefined;
@@ -498,16 +497,21 @@ export class Gadget extends DurableObject<GadgetEnv> {
       for (let batch = 0; batch < MAX_THREAD_BATCHES && newestFirst.length < max; batch++) {
         const entries = await within(cursor.next());
         if (!entries) break;
-        for (const { info } of entries) {
-          if (info.pending || info.id === skipId) continue;
-          const text = info.text || info.cards.map((card) => card.text).join("\n");
-          if (text) newestFirst.push({ sender: info.sender?.name ?? (info.sender?.type === "human" ? "Someone" : "App"), text: excerpt(text, 2000) });
+        try {
+          for (const { info } of entries) {
+            if (info.pending || info.id === id) continue;
+            const text = info.text || info.cards.map((card) => card.text).join("\n");
+            const sender = info.sender?.name ?? (info.sender?.type === "human" ? "Someone" : "App");
+            if (text) newestFirst.push({ sender, text: excerpt(text, 2000) });
+          }
+        } finally {
+          release(entries);
         }
-        release(entries);
       }
     } catch {
       console.warn("Could not read the thread");
     } finally {
+      // Now, and not once a call that has stalled returns, as it may never.
       closed = true;
       clearTimeout(timer);
       release(cursor);
@@ -526,8 +530,10 @@ export class Gadget extends DurableObject<GadgetEnv> {
 
   /** Marks a message as handled, along with `changes`. */
   #finish(id: string, changes: Partial<Room>): void {
-    const { seenIds } = this.#room;
-    this.#save({ room: { ...changes, ...(!seenIds.includes(id) && { seenIds: [...seenIds, id].slice(-MAX_SEEN) }) } });
+    let { seenIds } = this.#room;
+    // Pausing the bot may have marked it already.
+    if (!seenIds.includes(id)) seenIds = [...seenIds, id].slice(-MAX_SEEN);
+    this.#save({ room: { ...changes, seenIds } });
   }
 
   /**
@@ -566,12 +572,13 @@ export class Gadget extends DurableObject<GadgetEnv> {
     const { kv } = this.ctx.storage;
     const nextRoom = { ...this.#room, ...room };
     // Notes written while nothing was connected are a new conversation's once it is stored: a later one must not get them too.
-    const nextConfig = room && this.#space && config.knowledge && !kv.get(`room:${this.#space.id}`) ? { ...config, knowledge: "" } : config;
+    const nextConfig = room && this.#space && !this.#roomStored && config.knowledge ? { ...config, knowledge: "" } : config;
     this.ctx.storage.transactionSync(() => {
       if (nextConfig !== this.#config) kv.put("config", nextConfig);
       if (room && this.#space) kv.put(`room:${this.#space.id}`, nextRoom);
       if (hook && this.#space) kv.put(`hook:${this.#space.connectionId}`, hook);
     });
+    if (room && this.#space) this.#roomStored = true;
     this.#config = nextConfig;
     this.#room = nextRoom;
     this.#hook = hook ?? this.#hook;

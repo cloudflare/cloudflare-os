@@ -108,7 +108,8 @@ function parsePresentation(
   if (typeof revision !== "number" || !Number.isInteger(revision) || revision < 1) {
     bad("revision must be a positive integer");
   }
-  let parseOutput = (): NonNullable<BundledBlueprintManifest["output"]> => {
+  let parsedOutput: BundledBlueprintManifest["output"];
+  if (output !== undefined) {
     if (typeof output !== "object" || output === null) bad("output must be an object");
     let { id, noun, plural, icon, ...outputRest } = output as Record<string, unknown>;
     if (Object.keys(outputRest).length > 0) {
@@ -117,13 +118,13 @@ function parsePresentation(
     if (!OUTPUT_ICONS.includes(icon as string)) {
       bad(`output.icon must be one of: ${OUTPUT_ICONS.join(", ")}`);
     }
-    return {
+    parsedOutput = {
       id: string(id, "output.id"),
       noun: string(noun, "output.noun"),
       plural: string(plural, "output.plural"),
       icon: icon as string,
     };
-  };
+  }
   if (typeof author !== "object" || author === null) bad("author is required");
   let {
     type: authorType, name: authorName, id: authorId, ...authorRest
@@ -137,7 +138,7 @@ function parsePresentation(
     blueprintId: blueprintId as string,
     title: string(title, "title"),
     description: string(description, "description"),
-    ...(output === undefined ? {} : {output: parseOutput()}),
+    ...(parsedOutput ? {output: parsedOutput} : {}),
     author: {
       type: "user",
       name: string(authorName, "author.name"),

@@ -487,74 +487,6 @@ describe("another conversation connected in place of the first", () => {
     expect((await wake().getActivityPage()).entries).toEqual([]);
   });
 
-  it.each<[string, "ai" | "all", Array<typeof ROOM>, (answer: PromiseWithResolvers<string>) => void]>([
-    ["answered", "all", [other], ({ resolve }) => resolve("Sure!")],
-    ["checked", "ai", [other], ({ resolve }) => resolve("NO: small talk")],
-    ["failed", "all", [other], ({ reject }) => reject(new Error("503"))],
-    ["answered, though the first is back,", "all", [other, ROOM], ({ resolve }) => resolve("Sure!")],
-    ["failed, though the first is back,", "all", [other, ROOM], ({ reject }) => reject(new Error("503"))],
-  ])("logs and counts nothing of a message from the first that is %s only after the change", async (_how, mode, rooms, settle) => {
-    const gadget = await setUp();
-    await gadget.updateConfig({ listening: { mode } });
-    const answer = Promise.withResolvers<string>();
-    run.mockReturnValueOnce(answer.promise);
-    const received = receive(gadget, { text: "a secret of the first room" }).catch(() => {});
-    await vi.waitFor(() => expect(run).toHaveBeenCalled());
-
-    for (const room of rooms) {
-      chat.getMetadata.mockResolvedValue(room);
-      await gadget.refreshSpaceMetadata();
-    }
-    const { activityRevision } = await gadget.getState();
-    settle(answer);
-    await received;
-    expect(await gadget.getState()).toMatchObject({ activityCount: 0, activityRevision });
-    for (const id of ["spaces/A", "spaces/B"]) expect(room(id)).toMatchObject({ activity: [], replyTimestamps: [] });
-
-    // What is said from now on is logged as ever.
-    await gadget.setupHook();
-    await receive(gadget, { id: "m2", prompt: "hello?" });
-    expect(await outcomes(gadget)).toEqual([["replied", "Mentioned the bot"]]);
-  });
-
-  it("does not free the first of its reply limit: a message still being checked there is dropped", async () => {
-    const gadget = await setUp();
-    await gadget.updateConfig({ listening: { mode: "ai", maxRepliesPerWindow: 1 } });
-    const checks = [1, 2].map(() => Promise.withResolvers<string>());
-    const answer = Promise.withResolvers<string>();
-    for (const { promise } of [...checks, answer]) run.mockReturnValueOnce(promise);
-    const received = ["m1", "m2"].map((id) => receive(gadget, { id, text: "help" }));
-    await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(2));
-    checks[0]!.resolve("YES: a question");
-    await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(3));
-
-    chat.getMetadata.mockResolvedValue(other);
-    await gadget.refreshSpaceMetadata();
-    checks[1]!.resolve("YES: a question");
-    answer.resolve("Sure!");
-    await Promise.all(received);
-    expect(run).toHaveBeenCalledTimes(3);
-    expect(reply).toHaveBeenCalledTimes(1);
-  });
-
-  it("is not held to a reply still being written in the first", async () => {
-    const gadget = await setUp();
-    await gadget.updateConfig({ listening: { mode: "all", maxRepliesPerWindow: 1 } });
-    const answer = Promise.withResolvers<string>();
-    run.mockReturnValueOnce(answer.promise);
-    const received = receive(gadget);
-    await vi.waitFor(() => expect(run).toHaveBeenCalled());
-
-    chat.getMetadata.mockResolvedValue(other);
-    await gadget.refreshSpaceMetadata();
-    await gadget.setupHook();
-    await receive(gadget, { id: "m2" });
-    answer.resolve("Sure!");
-    await received;
-    await receive(gadget, { id: "m3" });
-    expect(await outcomes(gadget)).toEqual([["ignored", "Cooldown active"], ["replied", "Every message is answered"]]);
-  });
-
   it("starts with no replies counted", async () => {
     await answering();
     chat.getMetadata.mockResolvedValue(other);
@@ -891,6 +823,8 @@ describe("an @mention", () => {
     expect(sentThread()).toEqual([{ sender: "Bo", text: "Before" }]);
     expect(await outcomes(gadget)).toEqual([["replied", "Mentioned the bot"]]);
 
+    // Without waiting for the call that has stalled, which may never return.
+    for (const dispose of [found, cursor]) expect(dispose).toHaveBeenCalledTimes(1);
     stalled.resolve(Object.assign([], { [Symbol.dispose]: late }));
     await vi.advanceTimersByTimeAsync(0);
     for (const dispose of [found, cursor, late]) expect(dispose).toHaveBeenCalledTimes(1);

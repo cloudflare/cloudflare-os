@@ -84,7 +84,8 @@ function saveStatus(onRetry: () => void) {
 
 /** What the card and thread options are set to, in a line. */
 function summarizeOptions({ heading, notice, includeThreadContext, maxThreadMessages: count }: BotConfig): string {
-  const thread = includeThreadContext ? `reads ${count} thread ${count === 1 ? "message" : "messages"}` : "thread context off";
+  const messages = count === 1 ? "message" : "messages";
+  const thread = includeThreadContext ? `reads ${count} thread ${messages}` : "thread context off";
   const summary = [heading && "heading", notice && "footer", thread].filter(Boolean).join(" \u00b7 ");
   return summary.charAt(0).toUpperCase() + summary.slice(1);
 }

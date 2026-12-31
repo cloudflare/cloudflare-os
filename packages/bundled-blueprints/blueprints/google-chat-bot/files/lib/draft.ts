@@ -110,7 +110,8 @@ export class ConfigDraft {
     if (this.#unsaved) config = normalizeConfigPatch(config, this.#unsaved);
     if (this.#replacement !== undefined) config = normalizeConfigPatch(config, this.#replacement);
     this.config = config;
-    if ((this.#replacement?.instructions ?? this.#unsaved?.instructions ?? this.#sending?.instructions) === undefined) this.#base = this.#received.instructions;
+    const changed = this.#replacement?.instructions ?? this.#unsaved?.instructions ?? this.#sending?.instructions;
+    if (changed === undefined) this.#base = this.#received.instructions;
   }
 
   async #drain(): Promise<void> {

@@ -120,7 +120,8 @@ export function createActivity({ load, onClear, onReplay }: ActivityActions) {
     // else to the tab. With a single page, both of the pager's buttons are disabled.
     if (working && focused) {
       const stays = focused.isConnected && !focused.closest("[hidden]") && !(result.totalPages === 1 && pager.contains(focused));
-      (stays ? focused : list.closest<HTMLElement>("[role=tabpanel]"))?.focus({ preventScroll: true });
+      const target = stays ? focused : list.closest<HTMLElement>("[role=tabpanel]");
+      target?.focus({ preventScroll: true });
     }
     const first = page <= 1;
     const last = page >= result.totalPages;

@@ -189,7 +189,8 @@ export function createSetup(onRegister: () => Promise<void>, onEnsure: () => Pro
       register.disabled = !setup.chatConnected;
       register.querySelector("span")!.textContent = hooked ? "Register again" : "Register hook";
       register.classList.toggle("primary", !hooked);
-      registered.replaceChildren(...(setup.hookRegisteredAt === null ? ["No hook registered"] : ["Hook registered ", timeAgo(setup.hookRegisteredAt)]));
+      if (setup.hookRegisteredAt === null) registered.replaceChildren("No hook registered");
+      else registered.replaceChildren("Hook registered ", timeAgo(setup.hookRegisteredAt));
       registering.textContent = hooked
         ? "Register again only if you have deleted the hook."
         : "This page registers the hook when it opens, switched off until you turn it on. If that couldn't finish, for example because the app wasn't in the room yet, register it here.";
@@ -202,11 +203,9 @@ export function createSetup(onRegister: () => Promise<void>, onEnsure: () => Pro
       if (appName) hookTitle.textContent = setup.space?.listenAll ? "Listen to every message in a Google Chat conversation" : `Answer in Google Chat as the ${appName} app`;
       hookNamed.hidden = !appName;
       hookUnnamed.hidden = !!appName;
-      outlook.replaceChildren(...(active
-        ? [HISTORY_NOTE]
-        : setup.lastDeliveryAt === null
-          ? ["The bot's first reply may wait for your approval."]
-          : ["The last message arrived ", timeAgo(setup.lastDeliveryAt), ", before this hook was registered."]));
+      if (active) outlook.replaceChildren(HISTORY_NOTE);
+      else if (setup.lastDeliveryAt === null) outlook.replaceChildren("The bot's first reply may wait for your approval.");
+      else outlook.replaceChildren("The last message arrived ", timeAgo(setup.lastDeliveryAt), ", before this hook was registered.");
       mentioning.hidden = direct;
       mention.textContent = appName ? `@${appName}` : "the app";
       // In a direct message there is nobody else to tell the bot from.

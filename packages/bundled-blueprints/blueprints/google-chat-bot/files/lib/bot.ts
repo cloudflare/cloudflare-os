@@ -162,8 +162,7 @@ export function normalizeConfigPatch(config: BotConfig, patch: BotConfigPatch): 
 
 /** Where setup stands. Only a delivery since the hook was last registered shows that it is enabled, or was. */
 export function setupPhase({ chatConnected, modelConnected, hookRegisteredAt, lastDeliveryAt }: SetupState): "needsSetup" | "registered" | "active" {
-  if (!chatConnected || !modelConnected) return "needsSetup";
-  if (hookRegisteredAt === null) return "needsSetup";
+  if (!chatConnected || !modelConnected || hookRegisteredAt === null) return "needsSetup";
   return lastDeliveryAt !== null && lastDeliveryAt >= hookRegisteredAt ? "active" : "registered";
 }
 
@@ -251,7 +250,9 @@ function matchKeyword(message: string, keywords: readonly string[]): string | un
   return keywords.find((keyword) => {
     const normalized = keyword.normalize("NFC");
     const escaped = normalized.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&");
-    return new RegExp(`${STARTS_WORD.test(normalized) ? `(?<!${SPACED_WORD})` : ""}${escaped}${ENDS_WORD.test(normalized) ? `(?!${SPACED_WORD})` : ""}`, "iu").test(text);
+    const before = STARTS_WORD.test(normalized) ? `(?<!${SPACED_WORD})` : "";
+    const after = ENDS_WORD.test(normalized) ? `(?!${SPACED_WORD})` : "";
+    return new RegExp(before + escaped + after, "iu").test(text);
   });
 }
 
