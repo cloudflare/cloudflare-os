@@ -8,7 +8,6 @@ import {
   ROLLBACK,
   TOKEN,
   approve,
-  asked,
   changes,
   cloudflare,
   reject,
@@ -24,7 +23,7 @@ test("a rollback is queued, then sent once, exactly as approved", async () => {
   expect(changes()).toEqual([]);
   // The card says which version is live, so the workspace checks who may see it.
   expect(queued.observations).toMatchObject([
-    { title: 'Versions of Worker "api"', subresources: [`account/${ACCOUNT}`, `account/${ACCOUNT}/worker/w1`] },
+    { title: "What is live, to prepare POST /accounts/{account_id}/workers/scripts/{script_name}/deployments", subresources: [`account/${ACCOUNT}`, `account/${ACCOUNT}/worker/w1`] },
   ]);
 
   const url = `${API}/workers/scripts/api/deployments`;
@@ -33,7 +32,7 @@ test("a rollback is queued, then sent once, exactly as approved", async () => {
     {
       id: 1,
       description: {
-        title: 'Change the live version of Worker "api"',
+        title: 'Change the live version of Worker "api" to v1',
         description: "Approving this changes which version visitors get, right away.",
         fields: [
           { label: "Live now", kind: "list", items: ["100% to version v2"] },
@@ -189,7 +188,7 @@ test.each([
 ])("a version that %s is not queued", async (_, answer) => {
   cloudflare.oldVersion = answer;
   const refused = await run(ROLLBACK);
-  expect(refused.stderr).toContain("Check that the Worker exists, and any version you named");
+  expect(refused.stderr).toContain("The Worker has no version v1 that could be read");
   expect(refused.submitted).toEqual([]);
 });
 
@@ -247,7 +246,8 @@ test("a waiting rollback leads the list, and goes once it is decided", async () 
   const one = await run("cf workers deployments get waiting-for-approval-1 --worker api");
   expect(JSON.parse(one.stdout)).toEqual(entry);
   expect(one.observations).toHaveLength(1);
-  expect(asked()).toEqual([]);
+  // Read out of the list, since Cloudflare has nothing under that ID.
+  expect(JSON.stringify(cloudflare.sent)).not.toContain("waiting-for-approval");
   // Another Worker's list is not touched.
   expect((await run(`curl -s ${API}/workers/scripts/echo/deployments`)).stdout).not.toContain("waiting");
 
@@ -280,7 +280,7 @@ test("a list that cannot show a waiting change fails instead of leaving it out",
   cloudflare.deployments = undefined;
   const result = await run("cf workers deployments list --worker api");
   expect(result.exitCode).not.toBe(0);
-  expect(result.stdout + result.stderr).toContain("this list could not show it");
+  expect(result.stdout + result.stderr).toContain("could not be checked, sent or shown");
   expect(result.observations).toHaveLength(1);
 });
 
@@ -316,11 +316,11 @@ test("a rollback is not sent once something else is live, or the Worker was repl
   expect(older).toMatchObject({ applied: [], failed: { retryable: false } });
   // Two requests can have the same title, so the error also says what this one would do.
   expect(older.failed!.message).toMatch(
-    /^Request 1, "Change the live version of Worker "api"" \(100% to version v1, queued [\d-]+ [\d:]+ UTC\) was not sent: the live deployment changed after it was queued\. Deny this request before approving newer ones\./,
+    /^Request 1, "Change the live version of Worker "api" to v1" \([\d-]+ [\d:]+ UTC\), was not sent: what it was prepared against has changed since\. Deny this request before approving newer ones\./,
   );
   await run(ROLLBACK);
   cloudflare.permanentId = "w2";
-  expect((await approve(2)).failed!.message).toContain("Worker changed");
+  expect((await approve(2)).failed!.message).toContain("was not sent");
   expect(changes()).toEqual([]);
 });
 
@@ -332,6 +332,6 @@ test("when an older request stops a newer one, the error names the older one", a
   // The Workshop approves everything the chat queued before a request along with it.
   const { applied, failed } = await approve(1, 2);
   expect(applied).toEqual([]);
-  expect(failed!.message).toMatch(/^Request 1, .*100% to version v1, .*Deny this request/);
+  expect(failed!.message).toMatch(/^Request 1, .* to v1" .*Deny this request/);
   expect(changes()).toEqual([]);
 });

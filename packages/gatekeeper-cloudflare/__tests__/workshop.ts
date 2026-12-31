@@ -14,7 +14,7 @@ import type {
 } from "@gadgets/workshop-shared/gatekeeper";
 import type { CloudflareWorkerConfiguratorRpc } from "../src/configurator/cloudflare-configurator-types";
 import type { ScriptOutput, CloudflareWorkersSession } from "../src/workers-types";
-import type { ChangePreview, ChangePreviewReads } from "../src/workers/preview";
+import type { ChangePreview, ChangePreviewReads } from "../src/workers/compare";
 import type { UiModule } from "@gadgets/workshop-shared/gadget-ui";
 
 

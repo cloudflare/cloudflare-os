@@ -80,7 +80,6 @@ export function world(
           return Response.json({ success: true, errors: [], messages: [], result: answer(path) });
         },
         isConnected: async () => w.lapsed || w.signIn !== null,
-        isSignIn: async (generation) => (w.lapsed || generation === w.signIn) && w.fetchAs?.() !== "replaced",
         inTurn: (run) => run(),
       });
       const session = (queue = w.queue, canAsk = true) => gate.open(stub(queue), { branch: CHAT, canAsk });

@@ -24,7 +24,7 @@ test("an upload keeps the live version's bindings, and is sent once exactly as a
   // The card names what the upload keeps, and holds no code that is live.
   expect(queued.observations).toMatchObject([
     {
-      title: 'Settings of Worker "api"',
+      title: "What is live, to prepare POST /accounts/{account_id}/workers/workers/{worker_id}/versions",
       subresources: [`account/${ACCOUNT}`, `account/${ACCOUNT}/worker/w1`],
     },
   ]);
@@ -47,15 +47,15 @@ test("an upload keeps the live version's bindings, and is sent once exactly as a
     title: 'Upload a new version of Worker "api"',
     descriptionIsComplete: true,
     autoApprovable: false,
+    awaitDecision: true,
     location: {
       anchor: expect.stringMatching(/^change-[0-9a-f]{64}$/),
       label: 'Upload a new version of Worker "api"',
     },
   });
+  const type = "application/javascript+module";
   expect(description.fields).toEqual([
     { label: "Message", kind: "inline", value: '"Fix totals"' },
-    { label: "File lib/name.js", kind: "text", value: 'export const name = "caf\u00e9";\n' },
-    { label: "File main.js", kind: "text", value: CODE },
     { label: 'Variable "MODE" (plain_text)', kind: "inline", value: "new" },
     {
       label: "Settings",
@@ -63,20 +63,10 @@ test("an upload keeps the live version's bindings, and is sent once exactly as a
       items: ['compatibility_date: "2026-04-01"', 'usage_model: "standard"', 'main_module: "main.js"'],
     },
     { label: "Bindings kept from the live version", kind: "list", items: ["CARTS", "KEY"] },
-    {
-      label: "Exact request, sent once",
-      kind: "inline",
-      value: `POST ${API}/workers/workers/w1/versions`,
-    },
-    {
-      label: "Files, sent in the request body",
-      kind: "list",
-      items: [
-        expect.stringMatching(/^main\.js: application\/javascript\+module, \d+ bytes, SHA-256 \w{64}$/),
-        expect.stringMatching(/^lib\/name\.js: /),
-      ],
-    },
-    { label: "Request body", kind: "json", value: JSON.stringify(metadata, null, 2) },
+    { label: "Exact request, sent once", kind: "inline", value: `POST ${API}/workers/workers/w1/versions` },
+    { label: "Request body, before its files are written into it", kind: "json", value: JSON.stringify(metadata, null, 2) },
+    { label: `File "main.js": main.js (${type})`, kind: "text", value: CODE },
+    { label: `File "lib/name.js": lib/name.js (${type})`, kind: "text", value: 'export const name = "caf\u00e9";\n' },
   ]);
   // The live value of the variable it replaces is not on the card.
   expect(JSON.stringify(description)).not.toContain("value-1");
@@ -142,7 +132,7 @@ test("live code reaches the preview of an upload, and never its card or storage"
     bindings: [
       "CARTS (kv_namespace): kept as it is",
       "KEY (secret_text): kept as it is",
-      "MODE (plain_text): replaces the live plain_text, value [hidden]",
+      "MODE (plain_text): replaces the live plain_text, value hidden",
     ],
   });
   expect(JSON.stringify(shown)).not.toContain("value-1");
@@ -191,6 +181,8 @@ test("a waiting upload leads the versions list, by name or ID, and cannot go liv
     expect(waiting).toMatchObject({
       id: "waiting-for-approval-1",
       annotations: { "workers/message": "Fix totals" },
+      // Hidden as it is once this is a version: a variable often holds a key.
+      bindings: expect.arrayContaining([{ type: "plain_text", name: "MODE", text: "[hidden]" }]),
     });
     expect(live.id).toBe("v2");
   }
@@ -244,7 +236,7 @@ test("a change refused because of what is live is a read too", async () => {
   const told = await run(UPLOAD);
   expect(told.stderr).toContain("placement");
   expect(told.observations).toMatchObject([
-    { title: "Live state that a change was checked against", subresources: [`account/${ACCOUNT}`, `account/${ACCOUNT}/worker/w1`] },
+    { title: "What is live, to prepare POST /accounts/{account_id}/workers/workers/{worker_id}/versions", subresources: [`account/${ACCOUNT}`, `account/${ACCOUNT}/worker/w1`] },
   ]);
   const withheld = await run(UPLOAD, { denyReads: true });
   expect(withheld.stderr).not.toContain("placement");

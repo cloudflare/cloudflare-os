@@ -1,5 +1,6 @@
 import { FakeQueue } from "@gadgets/gatekeeper-http/testing";
 import { describe, expect, test, vi } from "vitest";
+import { upload as uploadRule } from "../../src/workers/upload";
 import { API_WORKER, deploy, type Sent, stub, upload, world, type World, WORKERS } from "./gate-setup";
 
 test.each([
@@ -69,7 +70,7 @@ test.each([
   rewrite(w, "http-gate-file:", to);
   const { applied, failed } = await approve(1);
   expect(applied).toEqual([]);
-  expect(failed!.message).toMatch(/^Not sent/);
+  expect(failed!.message).toMatch(/^Request 1, .*was not sent: a file of it could not be read/);
   expect(failed).not.toHaveProperty("outcomeUnknown");
   expect(w.changes()).toBe(0);
   await gate.rejectAction(1);
@@ -77,18 +78,35 @@ test.each([
   expect(await ask(upload("index.js"))).toContain("Queued for approval as action 2,");
 });
 
-test("an upload saved before the gate kept its files is not sent without them", async () => {
+test("an upload that has lost its files is not sent without them", async () => {
   const w = world();
   const { ask, approve } = w.start();
   await ask(upload("index.js"));
-  rewrite(w, "", (value: { files?: unknown }) => {
-    if (value?.files) delete value.files;
+  rewrite(w, "", (value: { action?: { payload: { files?: unknown } } }) => {
+    if (value?.action) delete value.action.payload.files;
     return value;
   });
   const { failed } = await approve(1);
   expect(failed).toMatchObject({ action: 1, retryable: false });
-  expect(failed!.message).toContain("its files are gone");
+  expect(failed!.message).toContain("was not sent");
   expect(w.changes()).toBe(0);
+});
+
+test("an upload that a release would now write differently is not sent", async () => {
+  const w = world();
+  const { ask, approve } = w.start();
+  await ask(upload("index.js"));
+  const { encode } = uploadRule;
+  const changed = vi.spyOn(uploadRule, "encode").mockImplementation((body, files) => ({
+    ...(encode!(body, files) as object),
+    compatibility_date: "2026-01-01",
+  }));
+  const { failed } = await approve(1);
+  changed.mockRestore();
+  expect(failed).toMatchObject({ action: 1, retryable: false });
+  expect(failed!.message).toContain("what it would send has changed");
+  expect(w.changes()).toBe(0);
+  expect(await ask(upload("index.js"))).toContain("Queued for approval as action 2");
 });
 
 test("a denied upload keeps no files", async () => {
@@ -133,7 +151,9 @@ test("Cloudflare's refusal is final, shown to the user, and known to change noth
   const { failed } = await approve(1);
   expect(failed).toMatchObject({ retryable: false });
   expect(failed).not.toHaveProperty("outcomeUnknown");
-  expect(failed!.message).toContain("so nothing changed: No such version [10021].");
+  expect(failed!.message).toContain(
+    "so nothing changed: HTTP 400. Cloudflare said: No such version [10021].",
+  );
 });
 
 test("a rate-limited change stays queued, and is sent again only when approved again", async () => {
@@ -163,7 +183,7 @@ test("a change queued under an earlier connection is not sent, and says which on
   w.signIn = "two";
   const { failed } = await approve(1);
   expect(failed).toMatchObject({ action: 1, retryable: false });
-  expect(failed!.message).toMatch(/Request 1, .*was not sent: .*reconnected/);
+  expect(failed!.message).toMatch(/^Request 1, .*, was not sent: .*connection that has since been replaced/);
   expect(w.changes()).toBe(0);
 });
 
@@ -192,9 +212,13 @@ test.each([
   w.asked = [];
   w.fetchAs = () => (w.asked.length >= reads ? "replaced" : undefined);
   const { failed } = await approve(1);
-  expect(failed).toMatchObject({ action: 1, retryable: false });
+  expect(failed).toMatchObject({ action: 1, retryable: true });
   expect(failed).not.toHaveProperty("outcomeUnknown");
   expect(failed!.message).toMatch(/Request 1, .*was not sent: .*reconnected/);
+  // The account has its new sign-in by now, and the change belongs to the old one.
+  w.fetchAs = undefined;
+  w.signIn = "two";
+  expect((await approve(1)).failed).toMatchObject({ retryable: false });
   expect(w.changes()).toBe(0);
 });
 
@@ -221,7 +245,7 @@ test("without a working sign-in a change stays queued, and is known not to be se
   expect((await approve(1)).failed).toMatchObject({
     action: 1,
     retryable: true,
-    message: expect.stringMatching(/^Not sent. Cloudflare access has expired. Reconnect the account/),
+    message: expect.stringMatching(/^Request 1, .*Not sent. Cloudflare access has expired. Reconnect the account/),
   });
   w.signIn = "one";
   w.connectError = new Error("the-refresh-token");
@@ -265,7 +289,7 @@ test("a change is not sent once what it was prepared against is different", asyn
   expect(await ask(deploy())).toContain("Queued for approval as action 2,");
   const { failed } = await approve(1);
   expect(failed).toMatchObject({ action: 1, retryable: false });
-  expect(failed!.message).toContain("the live deployment changed");
+  expect(failed!.message).toContain("what it was prepared against has changed");
   expect(w.changes()).toBe(0);
   expect(await approve(2)).toEqual({ applied: [2] });
 });
@@ -335,16 +359,15 @@ test("a change from before a reconnect is not shown as waiting", async () => {
   expect(await deployments()).not.toContain("waiting-for-approval-1");
 });
 
-test("a change from before a reconnect is not reported as queued again", async () => {
+test("a change from before a reconnect is asked for anew, and only the new one can be sent", async () => {
   const w = world();
-  const { gate, ask } = w.start();
+  const { ask, approve } = w.start();
   await ask(deploy());
   w.signIn = "two";
-  expect(await ask(deploy())).toContain(
-    "already waiting as action 1, but the Cloudflare account was reconnected",
-  );
-  await gate.rejectAction(1);
-  expect(await ask(deploy())).toContain("Queued for approval as action 2,");
+  expect(await ask(deploy())).toContain("Queued for approval as action 2");
+  expect((await approve(1)).failed).toMatchObject({ retryable: false });
+  expect(await approve(2)).toEqual({ applied: [2] });
+  expect(w.changes()).toBe(1);
 });
 
 test.each([
@@ -385,7 +408,7 @@ test("a change that could not be queued does not hold up the next one", async ()
   const { ask } = w.start();
   const failing = new FakeQueue();
   failing.submitAction = async () => Promise.reject(new Error("no answer"));
-  const answers = await Promise.all([ask(deploy(), failing), ask(deploy())]);
+  const answers = await Promise.all([ask(deploy("v1"), failing), ask(deploy("v2"))]);
   expect(answers[0]).toMatch(/^Not sent: what is live now/);
   expect(answers[1]).toContain("Queued for approval as action");
 });
@@ -495,7 +518,9 @@ test("asking for a change records only what its card shows", async () => {
   for (const binding of [undefined, API_WORKER]) {
     const w = world(undefined, binding);
     await w.start().ask(deploy());
-    expect(w.queue.observations.map(({ title }) => title)).toEqual(['Versions of Worker "api"']);
+    expect(w.queue.observations.map(({ title }) => title)).toEqual([
+      "What is live, to prepare POST /accounts/{account_id}/workers/scripts/{script_name}/deployments",
+    ]);
     expect(w.queue.observations[0]!.subresources).toContain(`account/${API_WORKER.accountId}/worker/w1`);
   }
 });
@@ -594,7 +619,7 @@ describe("an upload that keeps live bindings, asked for again after another vers
     expect(w.queue.submitted).toHaveLength(1);
     w.queue.losing = false;
     expect(await ask(described(REORDERED))).toContain("Queued for approval as action 2");
-    expect((await approve(1)).failed?.message).toContain("changed after it was queued");
+    expect((await approve(1)).failed?.message).toContain("what it was prepared against has changed");
     expect(await approve(2)).toEqual({ applied: [2] });
     expect(w.changes()).toBe(1);
   });
@@ -605,7 +630,7 @@ describe("an upload that keeps live bindings, asked for again after another vers
     await ask(described(METADATA));
     deployed();
     expect(await ask(described(METADATA))).toContain("Queued for approval as action 2");
-    expect((await approve(1)).failed?.message).toContain("changed after it was queued");
+    expect((await approve(1)).failed?.message).toContain("what it was prepared against has changed");
     expect(await approve(2)).toEqual({ applied: [2] });
     expect(w.changes()).toBe(1);
   });
@@ -630,52 +655,6 @@ describe("an upload that keeps live bindings, asked for again after another vers
   });
 });
 
-describe("a change saved before what was asked for was kept with it", () => {
-  const forget = ({ storage }: World) => {
-    let forgot = 0;
-    for (const [key, value] of storage.kv.list<{ action?: { payload?: { asked?: string } } }>({ prefix: "" })) {
-      if (value.action?.payload?.asked === undefined) continue;
-      delete value.action.payload.asked;
-      storage.kv.put(key, value);
-      forgot++;
-    }
-    expect(forgot).toBe(1);
-  };
-
-  test("stops an upload while it may have happened, until it is denied", async () => {
-    const w = world(async () => Promise.reject(new Error("reset")));
-    const { ask, approve } = w.start();
-    await ask(described(METADATA));
-    await approve(1);
-    forget(w);
-    // It could be the same one, filled in from another version. Nothing left says it is not.
-    expect(await ask(described({ main_module: "a.js" }))).toContain("may have happened");
-    expect(w.queue.submitted).toHaveLength(1);
-    await w.start().gate.rejectAction(1);
-    expect(await ask(described(METADATA))).toContain("Queued for approval as action 2");
-  });
-
-  test("stops an upload while it waits, and can still be approved", async () => {
-    const w = world();
-    const { ask, approve } = w.start();
-    await ask(described(METADATA));
-    forget(w);
-    expect(await ask(described(METADATA))).toContain("action 1 may be the same change");
-    expect(w.queue.submitted).toHaveLength(1);
-    expect(await approve(1)).toEqual({ applied: [1] });
-    expect(await ask(described(METADATA))).toContain("Queued for approval as action 2");
-  });
-
-  test("does not stop an upload that it could not repeat", async () => {
-    const w = world();
-    const { ask } = w.start();
-    await ask(described(METADATA));
-    forget(w);
-    w.deployment = "d2";
-    expect(await ask(described(METADATA))).toContain("Queued for approval as action 2");
-  });
-});
-
 test("an upload with an unknown outcome is not queued again", async () => {
   const w = world(async () => {
     throw new Error("reset");
@@ -686,4 +665,30 @@ test("an upload with an unknown outcome is not queued again", async () => {
   expect(w.changes()).toBe(1);
   await ask(upload("a.js"));
   expect(w.queue.submitted).toHaveLength(1);
+});
+
+test.each([
+  ["upload", upload("index.js"), "workers/w1/versions"],
+  ["deploy", deploy(), "scripts/api/deployments"],
+])("a waiting %s that was saved as an action of its own is never sent", async (kind, request, path) => {
+  const w = world();
+  // As it was stored before changes became ordinary requests.
+  const payload = {
+    title: "Old", url: `${WORKERS}/${path}`, body: "{}", asked: "{}", queuedAt: "2026-12-27T12:00:00.000Z",
+    state: { facts: { Worker: "w1", "live deployment": "d1" }, live: [{ version_id: "v0", percentage: 100 }] },
+  };
+  const fence = { generation: "one", origin: "https://api.cloudflare.com/client/v4", autoApprovable: false };
+  w.storage.kv.put("http-gate:action:1", {
+    state: "pending", action: { kind, payload }, fence, view: { branch: "chat" }, v: 2,
+  });
+  w.storage.kv.put("http-gate:nextActionId", 2);
+  const { gate, ask, approve } = w.start();
+  const { failed } = await approve(1);
+  expect(failed).toMatchObject({ action: 1, retryable: false, message: expect.stringContaining("Reject it") });
+  await gate.rejectAction(1);
+  expect(w.changes()).toBe(0);
+  // The same request can be made again, and takes an approval of its own.
+  expect(await ask(request)).toContain("as action 2");
+  expect(await approve(2)).toEqual({ applied: [2] });
+  expect(w.changes()).toBe(1);
 });

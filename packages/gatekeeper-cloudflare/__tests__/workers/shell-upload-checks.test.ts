@@ -121,6 +121,7 @@ test("an upload with a file too large to compare names it on the card", async ()
   const large = `printf '%0150000d' 1 | tr 0 '\\n' >> lib/name.js; upload-version`;
   const { submitted } = await run(UPLOAD.replace("upload-version", large));
   const { description } = submitted[0]!;
-  expect(description.description).toContain("Too long for this card: `lib/name.js`.");
+  const cut = description.fields!.filter((field) => "truncated" in field && field.truncated);
+  expect(cut.map(({ label }) => label)).toEqual([expect.stringContaining("lib/name.js")]);
   expect(description).not.toHaveProperty("descriptionIsComplete");
 });

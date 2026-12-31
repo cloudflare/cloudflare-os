@@ -1,9 +1,8 @@
 // The shell's only route to the network: the shared HTTP gate, spoken to as `cf` and `curl` speak to
 // Cloudflare. The gate decides what may be read or changed, sends it, and hides credentials. What is
 // here is what its policy cannot say: Cloudflare's way of answering, which Worker a name meant,
-// what log searches leave out, and changes that wait for approval.
+// and what log searches leave out.
 
-import { isDeepStrictEqual } from "node:util";
 import { buildDescription, sanitizeTitle } from "@gadgets/gatekeeper-kit/action-description";
 import {
   createHttpGate,
@@ -12,30 +11,18 @@ import {
   type Connection as GateConnection,
   type GateCaller,
   type GateSession,
+  type HttpGate,
+  type QueuedWrite,
 } from "@gadgets/gatekeeper-http";
 import type { ActionFileStorage } from "@gadgets/gatekeeper-kit/action-files";
 import { readBytesCapped } from "@gadgets/gatekeeper-kit/response-body";
-import { SerialTaskQueue } from "@gadgets/gatekeeper-kit/serial-queue";
 import type { ApplyActionsResult, ApprovalQueue, BranchView } from "@gadgets/workshop-shared/gatekeeper";
 import type { RpcStub } from "cloudflare:workers";
 import { errorsOf } from "./answers";
 import type { Json, ReadCloudflare } from "./change";
-import {
-  changeActions,
-  CHANGES,
-  identityOf,
-  nameReconnected,
-  fileId,
-  resultsOf,
-  storedIds,
-  type Changes,
-  type FileId,
-  type SavedChange,
-  type SavedWrite,
-  type WorkersHttpGate,
-} from "./changes";
+import type { ChangePreview, Comparison } from "./compare";
 import { Lapsed, Replaced, type FetchAs, type SignIn } from "./connection";
-import { liveState } from "./deployments";
+import { deployTitle } from "./deployments";
 import { readForm, type UploadedFile } from "./form";
 import { matchRoute, type Call } from "./paths";
 import {
@@ -46,7 +33,6 @@ import {
   CREATE_VERSION,
   MAX_UPLOAD_FILES,
   MAX_UPLOAD_BYTES,
-  ONLY_AS_ACTION,
   policy,
   TELEMETRY_KEYS,
   TELEMETRY_QUERY,
@@ -54,12 +40,11 @@ import {
   WORKER,
   workerPolicy,
 } from "./policy";
-import { previewChange, type ChangePreview } from "./preview";
 import { disclosed, type PinnedBinding } from "./resources";
 import { routes } from "./routes/routes";
-import { scope, within } from "./scope";
+import { budgets } from "./scope";
 import { inspectQuery, prepareNames, prepareQuery } from "./telemetry";
-import { addWaiting, findWaiting, readWaiting } from "./waiting";
+import { modulesOf, uploadTitle } from "./upload";
 
 export type WorkersGateOptions = {
   storage: ActionFileStorage;
@@ -70,8 +55,6 @@ export type WorkersGateOptions = {
   fetchAs(generation: string, request: Request): ReturnType<FetchAs>;
   /** Whether the account is still connected, even if its sign-in no longer works. */
   isConnected(): Promise<boolean>;
-  /** Whether the account is still connected with this sign-in, even if its token no longer works. */
-  isSignIn(generation: string): Promise<boolean>;
   /** Runs one batch of approved changes at a time for the whole account. */
   inTurn(run: () => Promise<void>): Promise<void>;
 };
@@ -165,7 +148,7 @@ export function createWorkersGate(options: WorkersGateOptions) {
   const { accountId, worker, workerId } = binding;
 
   async function send(request: Request): Promise<Response> {
-    const { budget, applying } = scope();
+    const budget = budgets.getStore();
     if (budget) {
       if (budget.left === 0) {
         throw new NotSent(`this script used up its ${MAX_REQUESTS} requests to Cloudflare`);
@@ -176,14 +159,12 @@ export function createWorkersGate(options: WorkersGateOptions) {
     request.headers.delete(SIGN_IN);
     const response = await fetchAs(generation, request);
     if (typeof response === "string") {
-      const stopped = response === "lapsed" ? new Lapsed() : new Replaced();
-      if (applying) applying.stopped = stopped;
-      throw stopped;
+      throw response === "lapsed" ? new Lapsed() : new Replaced();
     }
     return response;
   }
 
-  const http: WorkersHttpGate = createHttpGate<Changes>({
+  const http: HttpGate = createHttpGate({
     policy: worker === undefined ? policy : workerPolicy,
     routes,
     storage,
@@ -201,8 +182,9 @@ export function createWorkersGate(options: WorkersGateOptions) {
       return { generation, headers: { authorization: `Bearer ${token}`, [SIGN_IN]: generation }, secrets: [token] };
     },
     fetch: send,
-    limits: { maxBodyBytes: MAX_SENT_BYTES, maxFiles: MAX_UPLOAD_FILES, maxActionBytes: MAX_UPLOAD_BYTES },
-    actions: changeActions(options.isSignIn),
+    limits: { maxBodyBytes: MAX_SENT_BYTES, maxFiles: MAX_UPLOAD_FILES },
+    explain: (response) =>
+      errorsOf(response).map(({ code, message }) => `${message} [${code}]`).join("; ") || undefined,
   });
 
   /** Asks the gate, and also gives what Cloudflare answered, if it was asked. */
@@ -266,7 +248,7 @@ export function createWorkersGate(options: WorkersGateOptions) {
         // One for each request: each command has its own deadline, and only a new session asks the
         // Workshop about a change it never confirmed.
         using session = await http.open(queue.dup(), branch, { deadline, signal, generation });
-        return await within({ budget }, () => respondTo(session, { canAsk, generation }, request));
+        return await budgets.run(budget, () => respondTo(session, canAsk, request));
       },
       [Symbol.dispose]() {
         ended.abort();
@@ -276,8 +258,8 @@ export function createWorkersGate(options: WorkersGateOptions) {
   }
 
   async function respondTo(
-    session: GateSession<Changes>,
-    { canAsk, generation }: { canAsk: boolean; generation: string },
+    session: GateSession,
+    canAsk: boolean,
     request: Request,
   ): Promise<Response> {
     const url = new URL(request.url);
@@ -312,9 +294,9 @@ export function createWorkersGate(options: WorkersGateOptions) {
       if (!canAsk) {
         return refused("a change needs someone's approval, which only an agent in a chat can ask for.");
       }
-      return change(session, upload ? "upload" : "deploy", url, call, request);
+      return change(session, call, request);
     }
-    return read(session, generation, url, call, request);
+    return read(session, url, call, request);
   }
 
   /** A script uploads by name. It is checked, and sent, by permanent ID. */
@@ -327,8 +309,7 @@ export function createWorkersGate(options: WorkersGateOptions) {
   }
 
   async function read(
-    session: GateSession<Changes>,
-    generation: string,
+    session: GateSession,
     url: URL,
     call: Call,
     request: Request,
@@ -356,11 +337,8 @@ export function createWorkersGate(options: WorkersGateOptions) {
     // One connection covers one Worker by ID, however the script names it.
     if (workerId !== undefined && call.path.worker_id !== undefined) call.path.worker_id = workerId;
 
-    // Before the read: a change approved while it runs then shows twice for a moment. Asked for
-    // afterwards, it could be missing from both. One from before a reconnect is left out: it can no
-    // longer be approved, so what builds on it never goes live.
-    const pending = session.pending().filter((change) => change.generation === generation) as unknown as
-      { id: number; action: SavedChange }[];
+    // One waiting change is read out of its list, where the gate shows it only while it can still be sent.
+    const own = waitingIn(call);
     try {
       return await session.readTogether(async (gate) => {
         // A name can pass to a new Worker at any moment, but an ID never does. So a read belongs to
@@ -382,53 +360,45 @@ export function createWorkersGate(options: WorkersGateOptions) {
         };
         const before = await identify();
 
-        const waiting = pending
-          .map(({ id, action }) => ({ id, change: action }))
-          // A change keeps the name it was asked for under, which can since have passed to another
-          // Worker. Shown there, it would look like that Worker's own.
-          .filter(({ change }) => change.payload.state.facts.Worker === before);
-        const own = findWaiting(call, waiting);
-        let status = 200;
-        let data: unknown;
-        let headers: Record<string, string> = {};
+        const asked = own?.list ?? call;
+        // An upload waits under the Worker's ID, so a list asked for by name would leave it out.
+        const byId = before && asked.path.worker_id && http.journal.listUnsettled().length > 0;
+        const path = { ...asked.path, ...(byId && { worker_id: before }) };
         let failure: Response | undefined;
-        if (own) {
-          try {
-            data = await readWaiting(own, query, () => http.files(own.id));
-          } catch {
-            failure = notDone(502, "The files of this waiting change could not be read. Try again.");
+        const params = own ? new URLSearchParams() : query;
+        const { answer, error, reply } = await ask(gate, { ...asked, path }, params, body);
+        // The gate's own "not found", before or after a read that was: its pin no longer holds.
+        const moved = worker !== undefined && error?.status === 404 && !(answer && answer.status >= 300);
+        if (error && !answer && !moved) throw error;
+        const status = answer?.status ?? 200;
+        const headers = { ...reply?.headers };
+        let data = reply?.data;
+        if (moved) {
+          failure = notDone(400, replaced(worker));
+        } else if (status >= 300 && status < 400) {
+          failure = notDone(REFUSED, "Cloudflare's API answered with a redirect, which is not followed.");
+        } else if (status >= 400) {
+          const errors = errorsOf(answer);
+          failure = notDone(status, `Cloudflare answered HTTP ${status}.`, errors.length ? errors : undefined);
+          for (const name of ERROR_HEADERS) {
+            const value = answer!.headers[name];
+            if (value !== undefined) failure.headers.set(name, value);
           }
-        } else {
-          const { answer, error, reply } = await ask(gate, call, query, body);
-          // The gate's own "not found", before or after a read that was: its pin no longer holds.
-          const moved = worker !== undefined && error?.status === 404 && !(answer && answer.status >= 300);
-          if (error && !answer && !moved) throw error;
-          status = answer?.status ?? 200;
-          ({ data, headers } = reply ?? { data: undefined, headers: {} });
-          if (moved) {
-            failure = notDone(400, replaced(worker));
-          } else if (status >= 300 && status < 400) {
-            failure = notDone(REFUSED, "Cloudflare's API answered with a redirect, which is not followed.");
-          } else if (status >= 400) {
-            const errors = errorsOf(answer);
-            failure = notDone(status, `Cloudflare answered HTTP ${status}.`, errors.length ? errors : undefined);
-            for (const name of ERROR_HEADERS) {
-              const value = answer!.headers[name];
-              if (value !== undefined) failure.headers.set(name, value);
-            }
-          } else if (error) {
-            failure = notDone(error.status, error.message);
-          } else if (policy.reads[route]!.text) {
-            // Files, whose type holds what separates them. The gate reads all of it as plain text.
-            data = answer!.body;
-            headers["content-type"] = answer!.headers["content-type"] ?? "application/octet-stream";
-          }
+        } else if (error) {
+          failure = notDone(error.status, error.message);
+        } else if (policy.reads[route]!.text) {
+          // Files, whose type holds what separates them. The gate reads all of it as plain text.
+          data = answer!.body;
+          headers["content-type"] = answer!.headers["content-type"] ?? "application/octet-stream";
         }
-        if (!failure) {
-          try {
-            addWaiting(call, query, data, waiting);
-          } catch {
-            failure = notDone(502, "A change is waiting for approval, and this list could not show it.");
+        if (own && !failure) {
+          const { result } = data as { result: Json[] | { deployments: Json[] } };
+          const entry = (Array.isArray(result) ? result : result.deployments).find(({ id }) => id === own.id);
+          if (!entry) {
+            failure = refused("that change is no longer waiting, or can no longer be sent");
+          } else {
+            if (query.has("include")) entry.modules = modulesOf(await http.files(own.action));
+            data = { success: true, errors: [], messages: [], result: entry };
           }
         }
         let others: string[] = [];
@@ -493,182 +463,59 @@ export function createWorkersGate(options: WorkersGateOptions) {
     }
   }
 
-  /** One at a time: two scripts asking at once would both see no such change waiting, and queue two. */
-  const queueing = new SerialTaskQueue();
-
-  async function change(
-    session: GateSession<Changes>,
-    kind: SavedChange["kind"],
-    url: URL,
-    call: Call,
-    request: Request,
-  ): Promise<Response> {
+  /** Has the gate check a change and queue it. Nothing is sent until the user approves it. */
+  async function change(session: GateSession, call: Call, request: Request): Promise<Response> {
     const given = await bodyOf(request);
     if (given instanceof Response) return given;
     let text = new TextDecoder().decode(given);
-    let uploaded: UploadedFile[] | undefined;
-    if (kind === "upload") {
+    let files: UploadedFile[] | undefined;
+    if (call.route === CREATE_VERSION) {
       const form = await readForm(given, request.headers.get("content-type") ?? "", "metadata");
       if ("refuse" in form) return refused(form.refuse);
-      ({ json: text, files: uploaded } = form);
+      ({ json: text, files } = form);
     }
-    const asked = jsonObject(text);
-    if (!asked) return refused("The body must be a JSON object.");
-    const { path } = call;
-    const name = path.script_name ?? path.worker_id!;
-    if (workerId !== undefined && path.worker_id !== undefined) path.worker_id = workerId;
-
-    const { title: titleOf, quotes, complete } = CHANGES[kind];
-    const title = titleOf(name);
-    const queuedAt = new Date().toISOString();
-    let refusal: string | undefined;
-    let repeated: number | undefined;
-    /**
-     * Has the gate check a change against Cloudflare's schema and the connection, by asking for it as
-     * it is. The policy stops that right after, for a reason it only gives once all of this fits.
-     */
-    const fits = async (gate: GateCaller): Promise<void> => {
-      try {
-        await gate.request({ ...call, body: asked });
-      } catch (error) {
-        if (error instanceof Refused && error.message.includes(ONLY_AS_ACTION)) return;
-        throw error;
-      }
-      throw new Error("The gate queued a change without its card.");
-    };
-    /** What to queue, after recording whatever its card or a refusal says about what is live. */
-    const prepare = (read: ReadCloudflare) =>
-      session.readTogether<SavedChange | undefined>(async (gate) => {
-        await fits(gate);
-        const state = await liveState(url, read);
-        const id = state.facts.Worker;
-        if (id === undefined) throw new Error("No Worker to change.");
-        if (workerId !== undefined && id !== workerId) throw new Refused(`Not sent: ${replaced(name)}`, REFUSED);
-        const subresources = disclosed(binding, { workers: [id] });
-        const completed = await complete({
-          url, workerId: id, body: asked, files: uploaded ?? [], live: state.live, read,
-        });
-        if ("refuse" in completed) {
-          refusal = completed.refuse;
-          // The reason can name what is live, so it is a read like any other.
-          const { description, fields } = buildDescription("The change was refused. Nothing was changed.")
-            .inline("Change", title)
-            .finish();
-          return {
-            report: { title: "Live state that a change was checked against", description, fields, subresources },
-            answer: undefined,
-          };
-        }
-        const payload: SavedWrite = {
-          title,
-          url: (completed.url ?? url).href,
-          body: JSON.stringify(completed.body),
-          asked: JSON.stringify(asked),
-          queuedAt,
-          state,
-        };
-        return {
-          report: {
-            title: sanitizeTitle(quotes(name)),
-            description: "Shown on the approval card of a change. Nothing was changed.",
-            subresources,
-          },
-          answer: { kind, payload },
-        };
-      });
-
-    let id: number | undefined;
+    const body = jsonObject(text);
+    if (!body) return refused("The body must be a JSON object.");
+    const name = (call.path.script_name ?? call.path.worker_id)!;
+    const path = { ...call.path, ...(files && workerId !== undefined && { worker_id: workerId }) };
     try {
-      id = await queueing.run(() =>
-        session.submit(async (read) => {
-          const made = await prepare(resultsOf(read));
-          if (!made) return undefined;
-          repeated = await alreadyWaiting(session, made, await Promise.all((uploaded ?? []).map(fileId)));
-          if (repeated !== undefined) return undefined;
-          return { ...made, files: uploaded };
-        }),
+      const { data } = await session.request({
+        ...call,
+        path,
+        body,
+        ...(files && { files: files.map((file) => ({ field: file.name, ...file })) }),
+      });
+      const { actionId, repeated } = data as QueuedWrite;
+      // `cf` fails on `success: false`, but `curl -f` only on the status. A 2xx
+      // would let its script go on as if this had happened.
+      return notDone(
+        REFUSED,
+        `${repeated ? "Already queued" : "Queued"} for approval as action ${actionId}, ` +
+          `and not sent yet: "${files ? uploadTitle(name) : deployTitle(name, body)}". It is sent if the user approves it. ` +
+          "Do not run it again or rely on its result.",
       );
     } catch (error) {
-      // The gate's own "not found": its pin no longer holds.
+      // The gate's own "not found": the Worker is not there, or its pin no longer holds.
       if (error instanceof Refused && error.status === 404) return refused(replaced(name));
-      return explained(error) ?? refused(
-        "what is live now could not be read or shown to the user, or the change could " +
-          "not be queued. Check that the Worker exists, and any version you named.",
+      const why = error instanceof Refused && error.status >= 500 ? undefined : explained(error);
+      return why ?? refused(
+        "what is live now could not be read or shown to the user, or the change could not be queued. " +
+          "Check that the Worker exists, and any version you named",
       );
     }
-    if (refusal !== undefined) return refused(refusal);
-    // `cf` fails on `success: false`, but `curl -f` only on the status. A 2xx
-    // would let its script go on as if this had happened.
-    return notDone(
-      REFUSED,
-      `${id === undefined ? "Already queued" : "Queued"} for approval as action ${id ?? repeated}, ` +
-        `and not sent yet: "${title}". It is sent if the user approves it. ` +
-        "Do not run it again or rely on its result.",
-    );
-  }
-
-  /** The same request, if it is already waiting for a decision. */
-  async function alreadyWaiting(
-    session: GateSession<Changes>,
-    { kind, payload }: SavedChange,
-    files: FileId[],
-  ) {
-    // Against another state, the waiting one would no longer be sent.
-    const waiting = session.pending().find(({ action, files: held }) => {
-      const { asked, state } = action.payload;
-      if (action.kind !== kind || !isDeepStrictEqual(state.facts, payload.state.facts)) return false;
-      if (asked === undefined) return true;
-      return isDeepStrictEqual(
-        [identityOf(action.payload), storedIds(held)],
-        [identityOf(payload), files],
-      );
-    });
-    if (!waiting) return undefined;
-    if (waiting.action.payload.asked === undefined) {
-      throw new NotSent(
-        `action ${waiting.id} may be the same change, and was saved without what it was asked for. ` +
-          "Ask the user to approve or deny it, then run this again",
-      );
-    }
-    // Approving it would be refused, so calling it queued would leave the agent waiting for nothing.
-    if (waiting.generation !== (await connect())?.generation) {
-      throw new NotSent(
-        `the same change is already waiting as action ${waiting.id}, but the Cloudflare account was ` +
-          "reconnected since, so it can no longer be approved. Ask the user to deny it, then run this again",
-      );
-    }
-    return waiting.id;
   }
 
   /** Compares a waiting change with what is live, for someone who opened its card. */
-  async function preview(
-    queue: RpcStub<ApprovalQueue>,
-    branch: BranchView | undefined,
-    anchor: string,
-  ): Promise<ChangePreview> {
-    using session = await http.open(queue, branch);
-    return await previewChange(anchor, {
-      session,
-      binding,
-      // Not this session's own changes: a preview is opened outside the chat that asked for them.
-      // Nor ones the Workshop has not confirmed it holds, which may never reach anyone to approve.
-      waiting: http.journal
-        .listOutstanding()
-        .filter(({ record }) => record.state === "pending")
-        .map(({ id, record }) => ({
-          id,
-          change: record.action as SavedChange,
-          files: storedIds(record.files),
-          generation: record.fence?.generation,
-        })),
-      generation: async () => {
-        const signIn = await connect();
-        if (!signIn) throw new Lapsed();
-        return signIn.generation;
-      },
-      loadFiles: http.files,
-      readVia,
-    });
+  async function preview(queue: RpcStub<ApprovalQueue>, anchor: string): Promise<ChangePreview> {
+    // The page belongs to no chat, so this looks through the changes of all of them.
+    using session = await http.open(queue);
+    const shown = await session.previewChange(anchor);
+    if (shown.state !== "waiting") return shown;
+    const { title, stale } = shown;
+    const details = shown.details as Comparison | { reason: string };
+    return "reason" in details
+      ? { state: "unavailable", ...details }
+      : { state: "waiting", title, stale, ...details };
   }
 
   async function applyActions(branch: BranchView, actions: number[]): Promise<ApplyActionsResult> {
@@ -680,13 +527,13 @@ export function createWorkersGate(options: WorkersGateOptions) {
     try {
       await options.inTurn(async () => {
         if (abandoned) return;
-        applying ??= within({ applying: {} }, () => http.applyActions(branch, actions));
+        applying ??= http.applyActions(branch, actions);
         await applying;
       });
     } catch {
       abandoned = true;
     }
-    if (applying) return nameReconnected(await applying, http.journal);
+    if (applying) return await applying;
     return {
       applied: [],
       failed: { action: actions[0]!, message: "Not sent: the Cloudflare account could not be reached. Try again.", retryable: true },
@@ -701,6 +548,16 @@ export function createWorkersGate(options: WorkersGateOptions) {
     rejectAction: http.rejectAction,
     autoApprovableKinds: http.autoApprovableKinds,
   };
+}
+
+/** For a read of one waiting change by its ID, the list that the gate shows it in. */
+function waitingIn({ route, path }: Call): { id: string; action: number; list: Call } | undefined {
+  const { deployment_id, version_id, ...rest } = path;
+  const id = deployment_id ?? version_id;
+  const [, action] = /^waiting-for-approval-(\d+)$/.exec(id ?? "") ?? [];
+  const list = route.replace(/\/\{\w+\}$/, "");
+  if (!action || !Object.hasOwn(policy.reads ?? {}, list)) return undefined;
+  return { id: id!, action: Number(action), list: { route: list, path: rest } };
 }
 
 /** Undefined for anything but a JSON object. */

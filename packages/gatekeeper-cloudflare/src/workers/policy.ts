@@ -3,8 +3,9 @@
 // checks it against the API's schema. Corrections to the schema itself go in schema-corrections.json.
 
 import type { AnyPolicy } from "@gadgets/gatekeeper-http/policy";
+import { deployment } from "./deployments";
 import { subresourceId } from "./resources";
-import { scope } from "./scope";
+import { upload } from "./upload";
 
 export const API_ORIGIN = "https://api.cloudflare.com";
 export const API_BASE_PATH = "/client/v4";
@@ -117,7 +118,12 @@ const reads: AnyPolicy["reads"] = {
     title: 'A version of Worker "{script_name}"', subresources: "everyRead", providerErrors: true, unbound: BY_NAME,
     waive: { ...MOVED, ...SECRET_NAME },
   },
-  [WORKER]: { title: 'Settings of Worker "{worker_id}"', subresources: "everyRead", providerErrors: true, unbound: BY_ID },
+  // By the ID in the answer, since the path may have the name.
+  [WORKER]: {
+    title: 'Settings of Worker "{worker_id}"', // About the account alone: a name that leads to no Worker must not shut collaborators out.
+    providerErrors: { subresources: [({ path }) => [subresourceId({ accountId: path.account_id! })]] }, unbound: BY_ID,
+    subresources: [{ account: "path:account_id", worker: "response:result.id" }],
+  },
   [`GET ${WORKERS}/workers/{worker_id}/versions`]: {
     title: 'Versions of Worker "{worker_id}"', subresources: "everyRead", providerErrors: true, unbound: BY_ID,
     waive: { ...MIGRATIONS, ...MOVED, ...SECRET_NAME },
@@ -148,30 +154,7 @@ const reads: AnyPolicy["reads"] = {
   [TELEMETRY_VALUES]: { title: "Values of a log field", subresources: LOGS, providerErrors: { subresources: LOGS }, waive: { "result[].key": "The name of a log field." } },
 };
 
-/**
- * A script's own change stops here. Its approval card has to say what is live, which these cards
- * cannot, so changes.ts queues each one as an action and sends it through these routes once it is
- * approved. The gate checks a body before it asks this, so the refusal also says that a body fits.
- */
-export const ONLY_AS_ACTION = "a change needs its own approval card";
-const onlyApproved = () => (scope().applying ? undefined : { refuse: ONLY_AS_ACTION });
-
-/** A person always decides: one picks the code for live traffic, one runs with real bindings. */
-export const DEPLOY_KIND = { tag: "create-worker-deployment", label: "Deploy or roll back a Worker" };
-export const UPLOAD_KIND = { tag: "upload-worker-version", label: "Upload a new version of a Worker" };
-
-const writes: AnyPolicy["writes"] = {
-  [CREATE_DEPLOYMENT]: {
-    kind: DEPLOY_KIND, autoApprovable: false, retryPolicy: "never", unbound: BY_NAME, subresources: [],
-    check: onlyApproved,
-    card: () => ({ title: DEPLOY_KIND.label }),
-  },
-  [CREATE_VERSION]: {
-    kind: UPLOAD_KIND, autoApprovable: false, retryPolicy: "never", unbound: BY_ID, subresources: [],
-    check: onlyApproved,
-    card: () => ({ title: UPLOAD_KIND.label }),
-  },
-};
+const writes = { [CREATE_DEPLOYMENT]: deployment, [CREATE_VERSION]: upload } as AnyPolicy["writes"];
 
 const shared = {
   provider: "Cloudflare",

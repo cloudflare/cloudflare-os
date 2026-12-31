@@ -247,7 +247,7 @@ test("source code is recorded apart from settings, so only people who can read i
   );
   expect(read).toMatchObject({ stdout: SOURCE, exitCode: 0 });
   const code = `account/${ACCOUNT}/source/api-permanent-id`;
-  expect(read.observations.map((o) => o.subresources)).toEqual([[`account/${ACCOUNT}`, code]]);
+  expect(read.observations.map((o) => o.subresources)).toEqual([[`account/${ACCOUNT}`, `account/${ACCOUNT}/worker/api-permanent-id`, code]]);
 
   const owner = name;
   const host = WORKSHOP.getByName(owner);
@@ -440,7 +440,10 @@ test.each(["disconnecting", "reconnecting"])("%s while an approval is checked st
   }
   const { applied, failed } = await approving;
   expect(applied).toEqual([]);
-  expect(failed).toMatchObject({ action: 1, retryable: false });
+  // Its next approval is under another sign-in, which settles it.
+  expect(failed).toMatchObject({ action: 1, retryable: true });
+  const again = await workshop().approve(ACCOUNT_URL, 1);
+  expect(again.failed).toMatchObject({ action: 1, retryable: false });
   expect(failed!.message).toContain("was not sent: the Cloudflare account was disconnected");
   expect((await sent()).filter(({ method }) => method === "POST")).toEqual([]);
 });
@@ -460,7 +463,7 @@ test("a change queued before reconnecting is not sent afterwards", async () => {
   await sent();
   const result = await workshop().approve(ACCOUNT_URL, 1);
   expect(result.applied).toEqual([]);
-  expect(result.failed?.message).toMatch(/Request 1, .*was not sent: .*account was disconnected or reconnected/);
+  expect(result.failed?.message).toMatch(/^Request 1, .*, was not sent: .*connection that has since been replaced/);
   expect((await sent()).filter((s) => s.method === "POST" && s.path === DEPLOYMENTS)).toEqual([]);
   expect(await workshop().runError(ACCOUNT_URL, "cf --version")).toBe("no error");
 });
@@ -507,7 +510,7 @@ test("a change approved with a dead sign-in stays queued, and is reported as not
   await workshop().revoke();
   const gone = (await workshop().approve(ACCOUNT_URL, 1)).failed;
   expect(gone).toMatchObject({ action: 1, retryable: false });
-  expect(gone!.message).toContain("was not sent: the Cloudflare account was disconnected");
+  expect(gone!.message).toMatch(/was not sent: .*connection that has since been replaced/);
 });
 
 test("the Worker picker lists deployed Workers", async () => {
@@ -548,7 +551,7 @@ test("of two changes approved at once in different workspaces, only the first is
   expect(first).toEqual({ applied: [1] });
   const { applied, failed } = await second!;
   expect(applied).toEqual([]);
-  expect(failed!.message).toContain("the live deployment changed after it was queued");
+  expect(failed!.message).toContain("what it was prepared against has changed");
   expect((await sent()).filter(({ method }) => method === "POST")).toHaveLength(1);
 });
 
@@ -611,13 +614,14 @@ test.each([
   expect(versionRead).toBe(readsVersion);
 });
 
-test("asking again after a reconnect says the waiting change can no longer be approved", async () => {
+test("asking again after a reconnect queues a change that can be approved", async () => {
   await connect();
-  expect((await workshop().run(ACCOUNT_URL, ROLLBACK)).stderr).toContain("Queued for approval");
+  await workshop().run(ACCOUNT_URL, ROLLBACK);
   await reconnect();
   const again = await workshop().run(ACCOUNT_URL, ROLLBACK);
-  expect(again.stderr).toContain("reconnected since, so it can no longer be approved");
-  expect(again.submitted).toEqual([]);
+  expect(again.stderr).toContain("Queued for approval as action 2");
+  expect((await workshop().approve(ACCOUNT_URL, 1)).failed).toMatchObject({ retryable: false });
+  expect(await workshop().approve(ACCOUNT_URL, 2)).toEqual({ applied: [2] });
 });
 
 const UPLOAD =
@@ -657,7 +661,8 @@ test("a preview compares a waiting upload with the live code, and records that i
   });
   expect(JSON.stringify(shown)).toContain(`-${SOURCE.trim()}`);
   expect(observations.map((o) => o.subresources)).toEqual([
-    [`account/${ACCOUNT}`, expect.stringContaining(`account/${ACCOUNT}/source/api-permanent-id`)],
+    [`account/${ACCOUNT}`, expect.stringContaining(`account/${ACCOUNT}/worker/api-permanent-id`),
+      expect.stringContaining(`account/${ACCOUNT}/source/api-permanent-id`)],
   ]);
   expect(JSON.stringify(observations)).not.toContain("Response");
 });
@@ -666,7 +671,7 @@ test("a preview shows nothing when a collaborator may not see the code", async (
   await connect();
   const { shown, observations } = await workshop().preview(ACCOUNT_URL, await queueUpload(), true);
   expect(shown).toEqual({ state: "unavailable", reason: expect.stringContaining("Not everyone in this workspace") });
-  expect(shown).toMatchObject({ reason: expect.stringContaining("names any file not shown in full") });
+  expect(shown).toMatchObject({ reason: expect.stringContaining("may see what is live") });
   expect(observations).toEqual([]);
 });
 
@@ -686,7 +691,7 @@ test("a preview stops working once the account is disconnected", async () => {
   await workshop().revoke();
   await sent();
   const { shown, observations } = await workshop().preview(ACCOUNT_URL, anchor);
-  expect(shown).toEqual({ state: "unavailable", reason: expect.stringContaining("Reconnect the account") });
+  expect(shown).toEqual({ state: "unavailable", reason: expect.stringContaining("approving it will not send it") });
   expect(observations).toEqual([]);
   expect((await sent()).filter(({ path }) => path.includes("/workers/"))).toEqual([]);
 });

@@ -2,44 +2,45 @@
 // of the Worker could undo a newer deployment, or reach a different Worker that was
 // since created under the same name.
 
-import type { Change, Json, LiveVersion, ReadCloudflare, State } from "./change";
-import { DEPLOY_KIND } from "./policy";
+import type { Read, WriteRule } from "@gadgets/gatekeeper-http/policy";
+import { leads, resultOf, type Json, type LiveVersion, type State } from "./change";
 
-/**
- * Where a Worker is read, from a `/scripts/{name}/...` or `/workers/{name or ID}/...` URL, and its
- * name if the URL can hold nothing else.
- */
-function workerPath(url: URL) {
-  const [, workers, kind, worker] =
-    /^(.*\/workers)\/(scripts|workers)\/([^/]+)\/\w+$/.exec(url.pathname)!;
-  const name = kind === "scripts" ? decodeURIComponent(worker!) : undefined;
-  return { workers, path: `${workers}/workers/${worker}`, name };
+type WorkerPath = Readonly<Record<string, string>>;
+
+/** The Worker of a request's path, which has its name or its permanent ID. */
+const workerPath = ({ account_id, script_name, worker_id }: WorkerPath): string =>
+  `/accounts/${account_id}/workers/workers/${encodeURIComponent((script_name ?? worker_id)!)}`;
+
+export async function readVersion(
+  read: Read,
+  path: WorkerPath,
+  id: string,
+  query = "",
+): Promise<Json> {
+  const version = (await resultOf(
+    read,
+    `${workerPath(path)}/versions/${encodeURIComponent(id)}${query}`,
+  )) as Json;
+  if (version.id !== id) throw new Error("Unexpected answer.");
+  return version;
 }
 
-/** Where one version of the Worker a URL is about can be read. */
-export const versionPath = (url: URL, id: string) =>
-  `${workerPath(url).path}/versions/${encodeURIComponent(id)}`;
-
-/** What is live on the Worker that a URL is about. */
-export async function liveState(url: URL, read: ReadCloudflare): Promise<State> {
-  const { workers, path, name } = workerPath(url);
-  const worker = (await read(path)) as { id: string; name: string };
-  if (!worker.id || !worker.name) throw new Error("Unexpected answer.");
+/** What is live on the Worker a request is about. */
+export async function liveState(read: Read, path: WorkerPath): Promise<State> {
+  const { id, name } = (await resultOf(read, workerPath(path))) as { id: string; name: string };
+  if (!id || !name) throw new Error("Unexpected answer.");
   // The lookup also takes an ID. A name that is another Worker's ID would check and change that
   // Worker, while the user is shown the name that was asked for.
-  if (name !== undefined && worker.name !== name) return { facts: {}, live: [] };
-  // Deployments are listed under the name only, and the URL can hold the ID.
-  const script = `${workers}/scripts/${encodeURIComponent(worker.name)}`;
-  const list = (await read(`${script}/deployments`)) as {
-    deployments: { id: string; versions: LiveVersion[] }[];
-  };
+  if (path.script_name !== undefined && name !== path.script_name)
+    return { deployment: "none", live: [] };
+  // Deployments are listed under the name only, and the path can hold the ID.
+  const list = (await resultOf(
+    read,
+    `/accounts/${path.account_id}/workers/scripts/${encodeURIComponent(name)}/deployments`,
+  )) as { deployments: { id: string; versions: LiveVersion[] }[] };
   const [live] = list.deployments;
   if (live && !live.id) throw new Error("Unexpected answer.");
-  return {
-    // The permanent ID: a Worker created again under the same name has another one.
-    facts: { Worker: worker.id, "live deployment": live?.id ?? "none" },
-    live: live?.versions ?? [],
-  };
+  return { worker: { id, name }, deployment: live?.id ?? "none", live: live?.versions ?? [] };
 }
 
 /** Whether a version's setting says nothing, however Cloudflare spells that. */
@@ -62,7 +63,10 @@ export const describeVersion = (version: Json) =>
 
 /** Cloudflare counts a delay in seconds, up to a day. */
 function duration(seconds: number): string {
-  const units = [[3600, "hour"], [60, "minute"]] as const;
+  const units = [
+    [3600, "hour"],
+    [60, "minute"],
+  ] as const;
   const [size, unit] = units.find(([length]) => seconds && seconds % length === 0) ?? [1, "second"];
   const count = seconds / size;
   return `${count} ${unit}${count === 1 ? "" : "s"}`;
@@ -70,7 +74,10 @@ function duration(seconds: number): string {
 
 /** Says when old code can keep running, which the versions alone would hide. */
 function delayedUpdate({ code_update_strategy: strategy }: Json): string | undefined {
-  const { mode, max_delay: delay } = (strategy ?? {}) as { mode?: string; max_delay?: number | null };
+  const { mode, max_delay: delay } = (strategy ?? {}) as {
+    mode?: string;
+    max_delay?: number | null;
+  };
   if (mode !== "deferred") return undefined;
   return (
     "Update delayed. Active Durable Objects can keep running their old code for up to " +
@@ -114,7 +121,9 @@ const unordered = (value: unknown) =>
 function bindingsOf({ env, bindings }: Json): Map<string, { secret: boolean; is: string }> {
   // `env` repeats the bindings by name. One that only it lists still counts.
   const all = [
-    ...Object.entries((env ?? {}) as Record<string, Json>).map(([name, b]) => ({ ...b, name }) as Json),
+    ...Object.entries((env ?? {}) as Record<string, Json>).map(
+      ([name, b]) => ({ ...b, name }) as Json,
+    ),
     ...((bindings ?? []) as Json[]),
   ];
   return new Map(
@@ -146,58 +155,74 @@ const BROUGHT =
   "Its own code, secrets, variables and settings, which replace the live ones. A secret with the " +
   "same name can have a different value, and that cannot be detected.";
 
-export const deployment: Change = {
-  kind: DEPLOY_KIND,
-  title: (worker) => `Change the live version of Worker "${worker}"`,
-  description: "Approving this changes which version visitors get, right away.",
-  quotes: (worker) => `Versions of Worker "${worker}"`,
+/** Names the version, since an error about one of two waiting deployments quotes only this. */
+export const deployTitle = (worker: string, body: unknown) =>
+  `Change the live version of Worker "${worker}" to ${(body as { versions: LiveVersion[] }).versions[0]!.version_id}`;
 
-  async complete({ url, body, live, read }) {
-    const versions = body.versions as LiveVersion[];
+/** A person always decides: this picks the code for live traffic. */
+export const deployment: WriteRule<any, any> = {
+  kind: { tag: "create-worker-deployment", label: "Deploy or roll back a Worker" },
+  autoApprovable: false,
+  // The list shows it waiting, but reads of its effects, such as logs, cannot.
+  awaitDecision: true,
+  retryPolicy: "never",
+  unbound: { worker_id: "The pin holds the name to its ID." },
+  // The path has only the name. What `prepare` reads reports the Worker by ID.
+  subresources: [],
+  state: ({ path }, read) => liveState(read, path),
+  async prepare({ path, body }, read) {
+    const versions = (body as { versions: LiveVersion[] }).versions;
     // The card names a version by its ID alone, so an ID must not hold words of its own.
     const odd = versions.find((v) => !/^[\w-]+$/.test(v.version_id));
-    if (odd) return { refuse: `${JSON.stringify(odd.version_id)} is not a version ID.` };
+    if (odd) return { refuse: `${JSON.stringify(odd.version_id)} is not a version ID` };
     if (versions.length !== 1 || versions[0]!.percentage !== 100) {
       return {
-        refuse: "A deployment here has to send 100% of visitors to one version, not split them.",
+        refuse: "A deployment here has to send 100% of visitors to one version, not split them",
       };
     }
-    const target = versions[0]!.version_id;
-    const readVersion = async (id: string) => {
-      const version = (await read(versionPath(url, id))) as Json;
-      if (version.id !== id) throw new Error("Unexpected answer.");
-      return version;
-    };
-    const [version, ...running] = await Promise.all(
-      [target, ...live.map((v) => v.version_id)].map(readVersion),
-    );
-    const risk = migrationRisk(version!, running) ?? secretRisk(version!, running);
-    return risk
-      ? {
-          refuse:
-            `${risk}, and the user could not see that before approving, so ask the user to deploy ` +
-            "this version another way.",
-        }
-      : { body };
+    const state = await liveState(read, path);
+    if (!state.worker) return { refuse: "No Worker has that name" };
+    const { version_id: id } = versions[0]!;
+    const [version, ...running] = await Promise.all([
+      // Only "no such version" gets past this: any other failure stops the change even if caught.
+      readVersion(read, path, id).catch(() => undefined),
+      ...state.live.map((v) => readVersion(read, path, v.version_id)),
+    ]);
+    if (!version) return { refuse: `The Worker has no version ${id} that could be read` };
+    const live = running as Json[];
+    const risk = migrationRisk(version, live) ?? secretRisk(version, live);
+    if (risk) {
+      return {
+        refuse: `${risk}, and the user could not see that before approving, so ask the user to deploy this version another way`,
+      };
+    }
+    return { input: {}, state };
   },
-
-  card({ body, live }) {
+  card({ body }, given) {
+    const { worker, live } = given.state as State;
     // By ID only: a version's message is live data, and the card outlives access to the account.
     const line = ({ version_id: id, percentage }: LiveVersion) => `${percentage}% to version ${id}`;
-    const after = (body.versions as LiveVersion[]).map(line);
-    const message = messageOf(body);
-    const delayed = delayedUpdate(body);
+    const message = messageOf(body as Json);
+    const delayed = delayedUpdate(body as Json);
     return {
-      summary: [
+      title: deployTitle(worker!.name, body),
+      intro: "Approving this changes which version visitors get, right away.",
+      fields: [
         { label: "Live now", items: live.length ? live.map(line) : ["Nothing"] },
-        { label: "Live after approval", items: after },
+        {
+          label: "Live after approval",
+          items: (body as { versions: LiveVersion[] }).versions.map(line),
+        },
         { label: "What the version brings", text: BROUGHT },
         ...(delayed ? [{ label: "Durable Objects", text: delayed }] : []),
         ...(message ? [{ label: "Message", text: message }] : []),
       ],
     };
   },
-
-  label: (body) =>
-    (body.versions as LiveVersion[]).map((v) => `${v.percentage}% to version ${v.version_id}`).join(", "),
+  overlay: {
+    "GET /accounts/{account_id}/workers/scripts/{script_name}/deployments": leads(
+      ["strategy", "versions", "annotations", "code_update_strategy"],
+      (result) => result?.deployments,
+    ),
+  },
 };

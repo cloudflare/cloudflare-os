@@ -1,11 +1,10 @@
 import { createGateSecurityTests } from "@gadgets/gatekeeper-http/testing";
 import cf from "cf/package.json";
 import { describe, expect, test } from "vitest";
-import { policy, TELEMETRY_KEYS, TELEMETRY_QUERY, TELEMETRY_VALUES, workerPolicy } from "../../src/workers/policy";
+import { CREATE_DEPLOYMENT, CREATE_VERSION, policy, TELEMETRY_KEYS, TELEMETRY_QUERY, TELEMETRY_VALUES, workerPolicy } from "../../src/workers/policy";
 import { routes } from "../../src/workers/routes/routes";
 import source from "../../src/workers/routes/source.json";
 import { testing } from "../../src/workers/routes/testing";
-import { within } from "../../src/workers/scope";
 import { prepareQuery } from "../../src/workers/telemetry";
 import { ACCOUNT, API_WORKER, CODE, deploy, WORKERS, world } from "./gate-setup";
 
@@ -18,6 +17,9 @@ const search = (extra: object = {}) => ({
 /** A connection to one Worker is refused the rest, which these tests would take for a mistake. */
 const namesWorker = Object.entries(workerPolicy.reads).filter(([, { unbound }]) => unbound);
 
+const WORKER_ID = "820263ff000000000000000000000001";
+const VERSION = "820263ff-0000-4000-8000-000000000002";
+
 describe.each([
   ["a connection to the account", policy],
   ["a connection to one Worker", { ...workerPolicy, reads: Object.fromEntries(namesWorker) }],
@@ -28,21 +30,39 @@ describe.each([
     policy,
     routes: { ...routes, routes: routes.routes.filter(({ route }) => Object.hasOwn(offered, route)) },
     testing,
-    binding: { account_id: ACCOUNT, script_name: "api", worker_id: "820263ff000000000000000000000001" },
+    binding: { account_id: ACCOUNT, script_name: "api", worker_id: WORKER_ID },
     samples: {
+      [CREATE_DEPLOYMENT]: {
+        body: { strategy: "percentage", versions: [{ version_id: VERSION, percentage: 100 }] },
+      },
+      [CREATE_VERSION]: {
+        path: { worker_id: WORKER_ID },
+        body: { main_module: "a.js" },
+        files: [{ field: "a.js", name: "a.js", type: "text/plain", bytes: new TextEncoder().encode("a") }],
+      },
       [TELEMETRY_QUERY]: { body: search() },
       [TELEMETRY_KEYS]: { body: { datasets: ["cloudflare-workers"] } },
       [TELEMETRY_VALUES]: {
         body: { key: "$metadata.level", type: "string", datasets: ["cloudflare-workers"], timeframe: TIMEFRAME },
       },
     },
+    // What `prepare` and `state` read.
+    respond: (path, changed) => {
+      const deployments = [{ id: changed ? "d2" : "d1", versions: [{ version_id: VERSION, percentage: 100 }] }];
+      if (path.endsWith("/deployments")) return { result: { deployments } };
+      if (path.includes("/versions/")) return { result: { id: VERSION, bindings: [], modules: [] } };
+      // By name or by ID, like Cloudflare.
+      const asked = /\/workers\/workers\/([^/]+)$/.exec(path)?.[1];
+      if (!asked) return undefined;
+      const known = [WORKER_ID, "api"];
+      if (known.includes(asked)) return { result: { id: WORKER_ID, name: "api" } };
+      return { result: /^[0-9a-f]{32}$/.test(asked) ? { id: asked, name: asked } : { id: WORKER_ID, name: asked } };
+    },
     reports: Object.fromEntries(
       logs.map((route) => [route, [{ answer: { result: [] }, ids: [`account/${ACCOUNT}/telemetry/workers`] }]]),
     ),
   });
-  // The policy only lets a change through while an approved one is sent. That it stops the rest is
-  // tested in changes.test.ts.
-  for (const { name, run } of cases) test(name, () => within({ applying: {} }, run));
+  for (const { name, run } of cases) test(name, run);
 });
 
 test("the routes come from the schema that cf was built from", () => {

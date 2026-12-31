@@ -25,6 +25,22 @@ export type Comparison = {
   bindings: string[];
 };
 
+export type ChangePreview =
+  /** `stale` when something else went live since, so approving the change will not send it. */
+  | ({ state: "waiting"; title: string; stale: boolean } & Comparison)
+  /** Approved, denied or never there. */
+  | { state: "settled" }
+  | { state: "unavailable"; reason: string };
+
+/**
+ * What the preview's own code calls on the connection's session. Not in `workers-types.d.ts`, which
+ * is what an agent is told.
+ */
+export interface ChangePreviewReads {
+  /** Compares the waiting change that `ActionDescription.location` names with what is live now. */
+  previewChange(anchor: string): Promise<ChangePreview>;
+}
+
 /** Undefined for bytes that are not text. */
 export function decode(bytes: Uint8Array): string | undefined {
   try {
@@ -61,7 +77,7 @@ function countLines(bytes: Uint8Array): number {
 }
 
 /** Says what an upload does to each file. Every uploaded file is text. */
-export function compareFiles(files: UploadedFile[], live: UploadedFile[]): FileChange[] {
+export function compareFiles(files: readonly UploadedFile[], live: UploadedFile[]): FileChange[] {
   const before = new Map(live.map((file) => [file.name, file]));
   let bytesLeft = MAX_DIFF_BYTES;
   let linesLeft = MAX_DIFF_LINES;

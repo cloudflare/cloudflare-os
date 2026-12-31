@@ -16,9 +16,9 @@ import { listAccounts } from "../cloudflare-api";
 import ISOLATE_MODULES from "../generated/isolate.txt";
 import type { CloudflareWorkersSession, ScriptOutput } from "../workers-types";
 import TYPES_CODE from "../workers-types.txt";
+import type { ChangePreview, ChangePreviewReads } from "./compare";
 import { connect } from "./connection";
 import { createWorkersGate, type WorkersGate } from "./gate";
-import type { ChangePreview, ChangePreviewReads } from "./preview";
 import PREVIEW_CLIENT from "./preview/client.txt";
 import { parseSubresource, resourceUrl, type PinnedBinding } from "./resources";
 import { runScript } from "./run-script";
@@ -39,7 +39,6 @@ export class CloudflareWorkersGatekeeper
     connect: () => this.#account().getConnection(),
     fetchAs: (generation, request) => this.#account().fetchAs(generation, request),
     isConnected: async () => this.#account().hasRefreshToken(),
-    isSignIn: async (generation) => this.#account().isSignIn(generation),
     inTurn: (run) => this.#account().inTurn(run),
   });
 
@@ -100,7 +99,7 @@ export class CloudflareWorkersGatekeeper
           gate: session.fetch,
         });
       };
-      return new WorkersSessionImpl(queue, run, (anchor) => this.#gate.preview(queue.dup(), branch, anchor));
+      return new WorkersSessionImpl(queue, run, (anchor) => this.#gate.preview(queue.dup(), anchor));
     } catch (error) {
       queue[Symbol.dispose]();
       throw error;

@@ -404,11 +404,6 @@ export class UserAccount extends DurableObject<Env> {
     return token ? { token, generation: this.getSignIn() } : null;
   }
 
-  /** Whether the user is still connected under the sign-in of this name. */
-  isSignIn(signIn: string): boolean {
-    return this.hasRefreshToken() && this.getSignIn() === signIn;
-  }
-
   /**
    * Sends one request that carries a token of the sign-in `signIn`. "replaced" means the user has
    * since disconnected or signed in again, so it was not sent, and "lapsed" that Cloudflare turned
@@ -417,7 +412,7 @@ export class UserAccount extends DurableObject<Env> {
   async fetchAs(signIn: string, request: Request): Promise<Response | "replaced" | "lapsed"> {
     // Nothing may be awaited between this and `fetch()`. This object also handles disconnecting and
     // reconnecting, so neither can come between the check and the request.
-    if (!this.isSignIn(signIn)) return "replaced";
+    if (!this.hasRefreshToken() || this.getSignIn() !== signIn) return "replaced";
     const response = await fetch(new Request(request, { signal: AbortSignal.timeout(WORKERS_TIMEOUT_MS) }));
     if (response.status !== 401) return response;
     // Revoked before its hour was up. Forgetting it makes the next call renew the

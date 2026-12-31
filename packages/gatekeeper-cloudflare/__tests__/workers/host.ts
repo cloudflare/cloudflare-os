@@ -40,7 +40,6 @@ type Env = {
 };
 const text = (value: unknown) =>
   value instanceof Uint8Array ? new TextDecoder().decode(value) : JSON.stringify(value);
-const MAIN = { branch: null };
 const CHAT = { branch: "chat" };
 
 /** One connection, with its own queue of changes. */
@@ -59,7 +58,6 @@ export class Connection extends DurableObject<Env> {
       connect: async () => ({ token: this.env.TOKEN, generation: "generation-1" }),
       fetchAs: async (_, request) => fetch(request),
       isConnected: async () => true,
-      isSignIn: async () => true,
       inTurn: (run) => run(),
     }));
   }
@@ -119,7 +117,7 @@ export class Connection extends DurableObject<Env> {
     return this.#gate().applyActions(CHAT, actions);
   }
   async preview(anchor: string) {
-    const shown = await this.#gate().preview(stub(this.#queue()), MAIN, anchor);
+    const shown = await this.#gate().preview(stub(this.#queue()), anchor);
     return { shown, stored: [...this.ctx.storage.kv.list()].map(([, value]) => text(value)).join("\n") };
   }
 }

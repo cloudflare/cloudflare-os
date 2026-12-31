@@ -4,7 +4,7 @@ import type { ApplyActionsResult } from "@gadgets/workshop-shared/gatekeeper";
 import type { Miniflare } from "miniflare";
 import { afterAll, beforeAll, beforeEach, expect } from "vitest";
 import type { ScriptResult } from "../../src/workers/isolate";
-import type { ChangePreview } from "../../src/workers/preview";
+import type { ChangePreview } from "../../src/workers/compare";
 import type { HostRequest, HostState } from "./host";
 import { buildHost, startHost } from "./start-host";
 
@@ -112,6 +112,7 @@ export const ok = (result: unknown) =>
   Response.json({ success: true, errors: [], messages: [], result });
 
 /** What uses the Worker "api". */
+const PREVIEWS = { env: { KEY: { type: "plain_text", text: "value-8" } } };
 const REFERENCES = {
   workers: [{ id: "w9", name: "other-worker" }],
   durable_objects: [{ worker_id: "w8", worker_name: "other-worker" }],
@@ -147,13 +148,13 @@ export async function fakeCloudflare(request: Request): Promise<Response> {
       return ok({
         id: url.pathname.endsWith("/echo") ? "w4" : cloudflare.permanentId,
         name: decodeURIComponent(url.pathname.split("/").at(-1)!),
-        previews_base_config: { env: { KEY: { type: "plain_text", text: "value-8" } } },
+        previews_base_config: PREVIEWS,
         references: REFERENCES,
       });
     case `/client/v4/accounts/${ACCOUNT}/workers/workers/w1`:
       // Once `api` is replaced, only a Worker that is itself named "w1" can answer here.
       return ok(
-        cloudflare.permanentId === "w1" ? { id: "w1", name: "api", references: REFERENCES } : { id: "w5", name: "w1" },
+        cloudflare.permanentId === "w1" ? { id: "w1", name: "api", previews_base_config: PREVIEWS, references: REFERENCES } : { id: "w5", name: "w1" },
       );
     case `/client/v4/accounts/${ACCOUNT}/workers/workers/headers`:
     case `/client/v4/accounts/${ACCOUNT}/workers/workers/huge`:

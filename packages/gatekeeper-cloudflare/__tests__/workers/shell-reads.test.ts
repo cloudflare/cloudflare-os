@@ -117,7 +117,7 @@ test("source code can be read, without the values of variables", async () => {
   `);
   expect(result).toMatchObject({ stdout: `${CODE}["[hidden]","[hidden]"]\n`, exitCode: 0 });
   expect(result.observations).toMatchObject([
-    { title: 'Source code of Worker "api"', subresources: [own, `${own}/source/w1`] },
+    { title: 'Source code of Worker "api"', subresources: [own, `${own}/worker/w1`, `${own}/source/w1`] },
   ]);
 
   const raw = await run(`curl -s ${API}/workers/scripts/api/content/v2`, { worker: "api" });
@@ -130,7 +130,7 @@ test("source code can be read, without the values of variables", async () => {
 test("the latest version without its code does not need code access, but one by its ID does", async () => {
   const byId = await run("cf workers versions get v2 --worker api");
   expect(byId.observations).toMatchObject([
-    { title: 'A version of Worker "api"', subresources: [`account/${ACCOUNT}`, `account/${ACCOUNT}/source/w1`] },
+    { title: 'A version of Worker "api"', subresources: [`account/${ACCOUNT}`, `account/${ACCOUNT}/worker/w1`, `account/${ACCOUNT}/source/w1`] },
   ]);
   const result = await run(`
     curl -s ${API}/workers/workers/api/versions/latest
@@ -201,7 +201,7 @@ test.each([
   ["an upload", "echo 'export default {};' > main.js; upload-version --worker w1 main.js"],
 ])("%s for a name that is another Worker's ID is refused", async (_, script) => {
   const refused = await run(script);
-  expect(refused.stderr).toContain("Not sent: ");
+  expect(refused.stderr).toContain("Not sent: No Worker has that name");
   expect(refused.submitted).toEqual([]);
   expect(cloudflare.sent.some(({ url }) => url.includes("/scripts/api/"))).toBe(false);
 });
