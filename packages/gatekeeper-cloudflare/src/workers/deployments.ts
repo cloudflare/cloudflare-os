@@ -160,6 +160,10 @@ export const deployTitle = (worker: string, body: unknown) =>
   `Change the live version of Worker "${worker}" to ${(body as { versions: LiveVersion[] }).versions[0]!.version_id}`;
 
 /** A person always decides: this picks the code for live traffic. */
+/** A connection to one Worker reads it only by ID. Its pin holds the name to that ID. */
+const pathOf = (path: WorkerPath, binding: Readonly<Record<string, string | undefined>>): WorkerPath =>
+  binding.worker_id ? { account_id: path.account_id!, worker_id: binding.worker_id } : path;
+
 export const deployment: WriteRule<any, any> = {
   kind: { tag: "create-worker-deployment", label: "Deploy or roll back a Worker" },
   autoApprovable: false,
@@ -169,11 +173,9 @@ export const deployment: WriteRule<any, any> = {
   unbound: { worker_id: "The pin holds the name to its ID." },
   // The path has only the name. What `prepare` reads reports the Worker by ID.
   subresources: [],
-  state: ({ path }, read) => liveState(read, path),
+  state: ({ path }, read, binding) => liveState(read, pathOf(path, binding)),
   async prepare({ path: asked, body }, read, binding) {
-    // A connection to one Worker reads it only by ID. Its pin holds the name to that ID.
-    const path: WorkerPath = binding.worker_id
-      ? { account_id: (asked as WorkerPath).account_id!, worker_id: binding.worker_id } : asked;
+    const path = pathOf(asked, binding);
     const versions = (body as { versions: LiveVersion[] }).versions;
     // The card names a version by its ID alone, so an ID must not hold words of its own.
     const odd = versions.find((v) => !/^[\w-]+$/.test(v.version_id));

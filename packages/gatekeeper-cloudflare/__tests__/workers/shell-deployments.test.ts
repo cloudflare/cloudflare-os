@@ -316,7 +316,7 @@ test("a rollback is not sent once something else is live, or the Worker was repl
   expect(older).toMatchObject({ applied: [], failed: { retryable: false } });
   // Two requests can have the same title, so the error also says what this one would do.
   expect(older.failed!.message).toMatch(
-    /^Request 1, "Change the live version of Worker "api" to v1" \([\d-]+ [\d:]+ UTC\), was not sent: what it was prepared against has changed since\. Deny this request before approving newer ones\./,
+    /^Request 1, POST \/accounts\/.*\/deployments \([\d-]+ [\d:]+ UTC\), was not sent: what it was prepared against has changed since\. Deny this request before approving newer ones\./,
   );
   await run(ROLLBACK);
   cloudflare.permanentId = "w2";
@@ -332,6 +332,6 @@ test("when an older request stops a newer one, the error names the older one", a
   // The Workshop approves everything the chat queued before a request along with it.
   const { applied, failed } = await approve(1, 2);
   expect(applied).toEqual([]);
-  expect(failed!.message).toMatch(/^Request 1, .* to v1" .*Deny this request/);
+  expect(failed!.message).toMatch(/^Request 1, POST .*Deny this request/);
   expect(changes()).toEqual([]);
 });

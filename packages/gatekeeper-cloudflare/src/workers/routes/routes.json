@@ -3981,7 +3981,7 @@
    "query": {
     "force": {
      "schema": {
-      "type": "boolean"
+      "not": {}
      }
     }
    },
@@ -4009,7 +4009,7 @@
    "query": {
     "deploy": {
      "schema": {
-      "type": "boolean"
+      "not": {}
      }
     }
    },

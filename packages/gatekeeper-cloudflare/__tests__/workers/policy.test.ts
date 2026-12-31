@@ -2,6 +2,7 @@ import { createGateSecurityTests } from "@gadgets/gatekeeper-http/testing";
 import cf from "cf/package.json";
 import { describe, expect, test } from "vitest";
 import { CREATE_DEPLOYMENT, CREATE_VERSION, policy, TELEMETRY_KEYS, TELEMETRY_QUERY, TELEMETRY_VALUES, workerPolicy } from "../../src/workers/policy";
+import { subresourceId } from "../../src/workers/resources";
 import { routes } from "../../src/workers/routes/routes";
 import source from "../../src/workers/routes/source.json";
 import { testing } from "../../src/workers/routes/testing";
@@ -46,6 +47,7 @@ describe.each([
         body: { key: "$metadata.level", type: "string", datasets: ["cloudflare-workers"], timeframe: TIMEFRAME },
       },
     },
+    lookups: { [CREATE_DEPLOYMENT]: [subresourceId({ accountId: ACCOUNT, workerId: WORKER_ID })] },
     // What `prepare` and `state` read.
     respond: (path, changed) => {
       const deployments = [{ id: changed ? "d2" : "d1", versions: [{ version_id: VERSION, percentage: 100 }] }];
