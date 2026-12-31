@@ -190,7 +190,7 @@ function boundsProblem(s: JsonSchema, value: unknown, name: string): string | un
   return undefined;
 }
 
-function mismatch(schema: JsonSchema, value: unknown, at: string, definitions: Definitions): string | undefined {
+function mismatch(schema: JsonSchema, value: unknown, at: string, definitions: Definitions, whole = schema): string | undefined {
   const s = resolveSchema(schema, definitions);
   const name = at || "the body";
   // Also where its `enum` leaves `null` out, which GitHub and GitLab do for fields that `null` clears.
@@ -214,7 +214,9 @@ function mismatch(schema: JsonSchema, value: unknown, at: string, definitions: D
     const { properties = {}, additionalProperties } = s;
     // OpenAPI requires a read-only field in responses only.
     const missing = s.required?.find(field => !Object.hasOwn(value, field)
-      && !(Object.hasOwn(properties, field) && isReadOnly(properties[field]!, definitions)));
+      && !(Object.hasOwn(properties, field) && isReadOnly(properties[field]!, definitions))
+      // Another part of the same body can be the one that says so, but not an alternative it is not.
+      && !(fieldsOf(whole, definitions, value).named.get(field) ?? [{}]).every(one => isReadOnly(one, definitions)));
     if (missing) return `${at ? `${at}.` : ""}${missing} is required`;
     // `unknownField` takes the fields of every form together, so a body could mix two forms that each
     // refuse the other's: a page's parent and a database's. JSON Schema counts only a schema's own
@@ -229,12 +231,12 @@ function mismatch(schema: JsonSchema, value: unknown, at: string, definitions: D
     });
     if (problem) return problem;
   }
-  const all = first(s.allOf ?? [], part => mismatch(part, value, at, definitions));
+  const all = first(s.allOf ?? [], part => mismatch(part, value, at, definitions, whole));
   if (all) return all;
-  if (s.anyOf && !s.anyOf.some(part => mismatch(part, value, at, definitions) === undefined)) {
+  if (s.anyOf && !s.anyOf.some(part => mismatch(part, value, at, definitions, whole) === undefined)) {
     return `${at} must match at least one alternative`;
   }
-  if (s.oneOf && s.oneOf.filter(part => mismatch(part, value, at, definitions) === undefined).length !== 1) {
+  if (s.oneOf && s.oneOf.filter(part => mismatch(part, value, at, definitions, whole) === undefined).length !== 1) {
     return `${at} must match exactly one alternative`;
   }
   return undefined;

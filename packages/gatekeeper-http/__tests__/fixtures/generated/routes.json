@@ -127,7 +127,7 @@
    "query": {
     "force": {
      "schema": {
-      "type": "boolean"
+      "not": {}
      }
     }
    },

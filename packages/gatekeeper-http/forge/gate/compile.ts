@@ -173,7 +173,9 @@ export class SchemaReader {
       } else if (["allOf", "anyOf", "oneOf"].includes(key)) kept[key] = (value as unknown[]).map(part => this.read(part));
       else if (!IGNORED.test(key) && this.#strict) this.#problem(`the gate cannot check the schema keyword "${key}"`);
     }
-    if (node.format === "binary" || node.contentMediaType === "application/octet-stream") kept.binary = true;
+    // OpenAPI 3.1 describes a raw file by its media type alone, with neither a type nor an encoding.
+    if (node.format === "binary" || node.contentMediaType === "application/octet-stream"
+      || (typeof node.contentMediaType === "string" && !isJson(node.contentMediaType) && node.type === undefined && node.contentEncoding === undefined)) kept.binary = true;
     if (!Array.isArray(kept.required)) delete kept.required;
     // 3.0 writes an exclusive bound as a flag beside the bound.
     for (const [flag, bound] of [["exclusiveMinimum", "minimum"], ["exclusiveMaximum", "maximum"]] as const) {
@@ -228,21 +230,23 @@ const mayBeJson = (media: string): boolean => isJson(media) || /^(\*|application
  */
 export function successes(
   { node, route }: Operation, doc: Node, counts: (status: string) => boolean,
-): { schemas: unknown[]; empty: boolean; other: boolean } {
+): { schemas: unknown[]; empty: boolean; other: boolean; bare: boolean } {
   const schemas = new Map<string, unknown>();
   let empty = false;
   let other = false;
+  let bare = false;
   for (const [status, response] of Object.entries((node.responses ?? {}) as Node)) {
     if (!counts(status)) continue;
     const { content } = deref(response, doc);
-    // No answer to a HEAD has a body, whatever is described.
-    if (route.startsWith("HEAD ") || !isNode(content) || Object.keys(content).length === 0) { empty = true; continue; }
+    // No answer to a HEAD has a body, nor one with these statuses, whatever is described.
+    if (route.startsWith("HEAD ") || ["204", "205"].includes(status) || !isNode(content) || Object.keys(content).length === 0) { empty = true; continue; }
     const found = Object.entries(content).flatMap(([media, variant]) =>
       mayBeJson(media) && isNode(variant) && variant.schema !== undefined ? [variant.schema] : []);
     if (found.length === 0) other = true;
+    bare ||= Object.entries(content).some(([media, variant]) => mayBeJson(media) && (variant as Node | undefined)?.schema === undefined);
     for (const schema of found) schemas.set(JSON.stringify(schema), schema);
   }
-  return { schemas: [...schemas.values()], empty, other };
+  return { schemas: [...schemas.values()], empty, other, bare };
 }
 
 /** What the API says of the headers a read passes on, in any answer. A mark can sit on the header or on its schema. */
@@ -272,12 +276,12 @@ function varies(schema: unknown, doc: Node, seen = new Set<unknown>()): boolean 
  * a 2xx that is not described. It says nothing of one that is, so a success with
  * no JSON of its own has no schema here, however `default` describes an error.
  */
-export function responseSchema(operation: Operation, doc: Node): { schema: unknown; bodiless: boolean; orNone?: boolean } {
+export function responseSchema(operation: Operation, doc: Node): { schema: unknown; bodiless: boolean; orNone?: boolean; bare?: boolean } {
   const described = Object.keys((operation.node.responses ?? {}) as Node).some(status => status.startsWith("2"));
   const own = successes(operation, doc, status => described ? status.startsWith("2") : status === "default");
   if (own.schemas.length === 0) return { schema: undefined, bodiless: own.empty && !own.other };
   const { schemas } = successes(operation, doc, status => status.startsWith("2") || status === "default");
-  return { schema: schemas.length > 1 ? { anyOf: schemas } : schemas[0], bodiless: false, orNone: own.empty };
+  return { schema: schemas.length > 1 ? { anyOf: schemas } : schemas[0], bodiless: false, orNone: own.empty, bare: own.bare };
 }
 
 // The gate or the connection sends these for every request.
@@ -285,6 +289,7 @@ const SENT_ANYWAY = /^(accept|content-type|authorization)$/i;
 
 function compileRoute(
   operation: Operation, doc: Node, reader: SchemaReader, problem: (message: string) => void, note: (message: string) => void,
+  offers: (query: string) => boolean,
 ): CompiledRoute {
   const path: Record<string, Param> = {};
   const query: Record<string, Param> = {};
@@ -299,6 +304,9 @@ function compileRoute(
     if (where !== "path" && where !== "query") continue;
     const refuse = (): void => (where === "path" || required ? problem : note)(
       `${where} parameter "${name}" has a form the gate cannot check, so setting it is refused`);
+    // The gate refuses it whatever it holds, so what the description says of it does not matter.
+    // Should the policy offer it later, nothing fits it until this is generated again.
+    if (where === "query" && !required && !offers(name)) { query[name] = { schema: { not: {} } }; continue; }
     if (parameter.content || (style !== undefined && style !== (where === "path" ? "simple" : "form"))) { refuse(); continue; }
     const schema = reader.read(parameter.schema);
     if (!isText(schema, reader.definitions, where === "query")) { refuse(); continue; }
@@ -462,7 +470,9 @@ export function compile(doc: Node, policy: AnyPolicy, source: string): Compiled 
       problem(`the API describes no such route${near.length > 0 ? `. It has ${near.join(", ")}` : ""}`);
       continue;
     }
-    const made = compileRoute(operation, doc, requests, problem, note);
+    const given = policy.reads[route] ?? { query: [], ...policy.writes?.[route] };
+    const made = compileRoute(operation, doc, requests, problem, note, name =>
+      (given.query?.includes(name) ?? true) || Object.hasOwn(given.fixedQuery ?? {}, name));
     if (route.startsWith("TRACE ")) problem("is a TRACE, which `fetch` never sends");
     // The gate refuses a path with such a part, or reads it as other text than this.
     if (templateOf(route) !== "/" && templateOf(route).split("/").slice(1).some(part => /^\.{0,2}$|[%?#\\\p{Cc}]/u.test(part))) {
@@ -483,7 +493,8 @@ export function compile(doc: Node, policy: AnyPolicy, source: string): Compiled 
       if (bodiless || orNone) made.empty = true;
     }
     if (!rule || rule.text) continue;
-    const { schema, bodiless, orNone } = responseSchema(operation, doc);
+    const { schema, bodiless, orNone, bare } = responseSchema(operation, doc);
+    if (bare) problem("one of its successful JSON answers has no schema, so nothing in that one can be checked. Describe it in an overlay");
     if (schema !== undefined) answers[route] = responses.read(schema);
     if (bodiless) made.empty = true;
     const reported = rule.subresources === "everyRead" ? [] : (rule.subresources ?? []).flatMap(one => typeof one === "function" ? [] : Object.values(one));

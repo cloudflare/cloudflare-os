@@ -12,7 +12,7 @@ import { files } from "../forge/plugin/index";
 import { doc } from "../forge/plugin/types";
 import { definePolicy, type AnyPolicy } from "../src/policy";
 import { findRoute } from "../src/routes";
-import { bodyProblem } from "../src/schema";
+import { bodyProblem, filesOf, textProblem } from "../src/schema";
 
 const fixture = join(import.meta.dirname, "fixtures");
 const bin = join(import.meta.dirname, "..", "bin", "gate-routes.ts");
@@ -292,6 +292,86 @@ describe("what the compiler makes of a description", () => {
     const at = (waive: object) => make({ "/a": { get: { responses: answers() } } }, { reads: { "GET /a": { ...plain, name: "a.get", headers: ["X-Continuation-Token"], waive } } }).problems;
     expect(at({ "x-continuation-token": "A page" })).toBe("");
     expect(at({ "x-other-token": "A page" })).toContain("matches nothing");
+  });
+
+  it("asks about a marked flag that another answer has as text", () => {
+    const flag = { type: "boolean", "x-forge-sensitive": true };
+    const at = (first: object, second: object, rule: object = {}) => make({ "/a": { get: { responses: {
+      ...answers(), 422: { description: "", content: { "application/json": { schema: { oneOf: [first, second].map(has_token => ({ type: "object", properties: { has_token } })) } } } },
+    } } } }, { reads: { "GET /a": { ...plain, name: "a.get", providerErrors: true, ...rule } } }).problems;
+    expect(at(flag, text)).toContain("passes on what could be a credential: has_token");
+    expect(at(text, flag)).toContain("passes on what could be a credential: has_token");
+  });
+
+  it("fills in a bound field only as what every ID can be", () => {
+    const at = (schema: object) => {
+      const { types } = make({ "/a": { post: takes({ "application/json": { schema: { type: "object", required: ["project_id"], properties: { project_id: schema, note: text } } } }) } },
+        { bind: ["project"], writes: { "POST /a": { ...change, name: "a.add", bind: { project: "body:project_id" } } } });
+      return types();
+    };
+    expect(at(text)).toMatch(/project_id\?:/);
+    expect(at({ type: "integer" })).toMatch(/project_id\?:/);
+    expect(at({ oneOf: [{ type: "integer" }, text] })).toMatch(/project_id\?:/);
+    expect(at({ oneOf: [{ type: "integer" }, { type: "string", enum: ["automatic"] }] })).toMatch(/project_id:/);
+  });
+
+  it("holds a query parameter to what it can check only where a caller or the policy can set it", () => {
+    const odd = { name: "n", in: "query", schema: { type: "integer", if: { minimum: 1 }, else: { maximum: 5 } } };
+    const at = (rule: object, more: object = {}) => make({ "/a": { post: { ...takes({ "application/json": { schema: { type: "object", properties: { note: text } } } }), parameters: [{ ...odd, ...more }] } } },
+      { writes: { "POST /a": { ...change, name: "a.add", ...rule } } }).problems;
+    expect(at({ query: [] })).toBe("");
+    expect(at({})).toBe("");
+    expect(at({ query: ["n"] })).toContain("cannot check");
+    expect(at({ fixedQuery: { n: "1" } })).toContain("cannot check");
+    expect(at({ query: [] }, { required: true })).toContain("cannot check");
+  });
+
+  it("lets nothing into a parameter that the policy did not offer when this was generated", () => {
+    const { compiled } = make({ "/a": { get: { parameters: [{ name: "n", in: "query", schema: { type: "integer" } }], responses: answers() } } }, { reads: { "GET /a": { ...plain, name: "a.get", query: [] } } });
+    for (const value of ["1", "abc", ""]) expect(textProblem(compiled.routes.routes[0]!.query.n!, "n", [value], {})).toBeDefined();
+  });
+
+  it("needs a schema for every JSON success, not just for one", () => {
+    const at = (created: object, rule: object = {}) => make({ "/a": { get: { responses: { ...answers(), 201: { description: "", content: created } } } } },
+      { reads: { "GET /a": { ...plain, name: "a.get", ...rule } } }).problems;
+    expect(at({ "application/json": {} })).toContain("has no schema");
+    expect(at({ "application/json": { schema: { type: "object" } } })).toBe("");
+    expect(at({ "text/plain": {} })).toBe("");
+    const empty = make({ "/a": { get: { responses: { ...answers(), 204: { description: "", content: { "application/json": {} } } } } } }, { reads: { "GET /a": { ...plain, name: "a.get" } } });
+    expect(empty.problems).toBe("");
+  });
+
+  it("leaves out a field that one part requires and another marks read-only", () => {
+    const at = (...allOf: object[]) => {
+      const { body } = make({ "/a": { post: takes({ "application/json": { schema: { allOf } } }) } }, { writes: { "POST /a": { ...change, name: "a.add" } } }).compiled.routes.routes[0]!;
+      return (value: unknown) => bodyProblem(body!.schema, value, {});
+    };
+    const needs = { type: "object", required: ["id"], properties: { note: text } }, marked = { type: "object", properties: { id: { ...text, readOnly: true } } };
+    for (const check of [at(needs, marked), at(marked, needs), at(needs, { allOf: [marked] })]) {
+      expect(check({ note: "x" })).toBeUndefined();
+      expect(check({ note: "x", id: "1" })).toContain("id");
+    }
+    // An alternative that the body is not says nothing of it.
+    const either = at({ ...needs, properties: { a: text, b: text } }, { oneOf: [
+      { type: "object", required: ["a"], properties: { a: text, id: text } },
+      { type: "object", required: ["b"], properties: { b: text, id: { ...text, readOnly: true } } },
+    ] });
+    expect(either({ a: "x" })).toContain("id is required");
+    expect(either({ b: "x" })).toBeUndefined();
+    // Restated without the mark, it is what the change is about.
+    const restated = at({ ...needs, properties: { id: text } }, marked);
+    expect(restated({ id: "1" })).toBeUndefined();
+    expect(restated({})).toContain("id is required");
+  });
+
+  it.each([
+    [{ contentMediaType: "image/png" }, true], [{ contentMediaType: "application/octet-stream" }, true],
+    [{ type: "string", contentMediaType: "image/png" }, false], [{ contentMediaType: "image/png", contentEncoding: "base64" }, false],
+    [{ contentMediaType: "application/json" }, false],
+  ])("takes a form field described as %j for a file: %s", (image, file) => {
+    const made = make({ "/a": { post: takes({ "multipart/form-data": { schema: { type: "object", required: ["image"], properties: { image } } } }) } }, { writes: { "POST /a": { ...change, name: "a.add" } } });
+    expect(filesOf(made.compiled.routes.routes[0]!.body!.schema.properties!.image!, {}) !== undefined).toBe(file);
+    expect(made.types().includes("FormFile<\"image\">")).toBe(file);
   });
 
   it("asks for a base that is https", () => {

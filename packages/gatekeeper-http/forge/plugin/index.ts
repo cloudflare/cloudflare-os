@@ -46,14 +46,14 @@ function fieldsOf(type: Type): Field[] | undefined {
 }
 
 /** The JSON types a value of `type` can have, however it is described. */
-function kindsOf(type: Type): Set<string> {
+function kindsOf(type: Type, open = false): Set<string> {
   switch (type.kind) {
     case "scalar": return new Set([["unknown", "null", "boolean", "number"].includes(type.scalar) ? type.scalar : "string"]);
-    case "enum": return new Set(type.values.map(value => typeof value));
-    case "model": return kindsOf(type.model.type);
-    case "union": return new Set(type.members.flatMap(member => [...kindsOf(member)]));
+    case "enum": return new Set(open ? [] : type.values.map(value => typeof value));
+    case "model": return kindsOf(type.model.type, open);
+    case "union": return new Set(type.members.flatMap(member => [...kindsOf(member, open)]));
     case "intersection": {
-      const [first = new Set<string>(), ...rest] = type.members.map(kindsOf).filter(kinds => !kinds.has("unknown"));
+      const [first = new Set<string>(), ...rest] = type.members.map(member => kindsOf(member, open)).filter(kinds => !kinds.has("unknown"));
       return new Set([...first].filter(kind => rest.every(kinds => kinds.has(kind))));
     }
     default: return new Set([type.kind]);
@@ -85,9 +85,11 @@ function callOf(method: Method): Call {
       // A path or query is text either way, and an ID past 2^53 would lose digits as a number.
       if (where !== "body") continue;
       const taken = kindsOf(type);
-      if (taken.has("string") || taken.has("unknown")) continue;
+      // Beside a number, a few words such as "automatic" do not take every ID as text.
+      const words = taken.has("string") && (taken.has("number") || taken.has("boolean")) && !kindsOf(type, true).has("string");
+      if (!words && (taken.has("string") || taken.has("unknown"))) continue;
       // The binding holds text, which can stand for a number and for nothing else.
-      if (taken.has("number")) numbers.push(wireName);
+      if (taken.has("number") && !words) numbers.push(wireName);
       else delete fixed[wireName];
     }
   }

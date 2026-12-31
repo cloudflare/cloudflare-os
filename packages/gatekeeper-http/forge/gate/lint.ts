@@ -48,7 +48,11 @@ export function sensitivePaths(schema: JsonSchema, definitions: Definitions): { 
       const path = at === "" ? name : `${at}.${name}`;
       const flag = isFlag(field, definitions);
       // A flag such as `has_password` holds no credential.
-      if (isMarked(field, definitions) || (SENSITIVE_NAME.test(name) && !flag)) found.set(JSON.stringify([path, name]), { path, name, flag });
+      if (isMarked(field, definitions) || (SENSITIVE_NAME.test(name) && !flag)) {
+        const key = JSON.stringify([path, name]);
+        // One answer can have it as text and another as a marked flag, which only `redact` can hide.
+        found.set(key, { path, name, flag: flag || found.get(key)?.flag === true });
+      }
       walk(path, field, inside);
     }
     if (s.items) walk(`${at}[]`, s.items, inside);
