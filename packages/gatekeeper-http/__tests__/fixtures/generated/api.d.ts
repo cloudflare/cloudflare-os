@@ -7,7 +7,7 @@ export type Api = {
       body: {
         comment: string;
       };
-      response: unknown;
+      response: undefined;
     },
     {
       path: "/projects/{project}/issues";

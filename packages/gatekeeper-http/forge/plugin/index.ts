@@ -57,7 +57,8 @@ function callOf(method: Method): Call {
   // `body` itself may be a field, as a comment's text often is, unless a parameter has the name.
   const apart = (method.body?.required || !fields?.some(field => field.required)) && fields?.every(({ wireName }) => wireName === "body"
     ? !parameters.some(field => field.wireName === "body") : !taken.has(wireName));
-  const at = (where: string): Field[] => parameters.filter(field => method.location(field)!.in === where);
+  const at = (where: string): Field[] =>
+    parameters.filter(field => method.location(field)!.in === where).map(field => ({ ...field, type: sendable(field.type) }));
   const given = { path: at("path"), query: at("query"), ...(apart && { body: fields! }) };
   const fixed: Record<string, readonly string[]> = {};
   const numbers: string[] = [];
@@ -90,11 +91,20 @@ function interfaceNames(groups: readonly Group[], session: string): (group: Grou
   }
   return group => names.get(group)!;
 }
+/** What a path or a query can hold. Neither has a way to write `null`. */
+function sendable(type: Type): Type {
+  if (type.kind === "array") return { ...type, elem: sendable(type.elem) };
+  if (type.kind !== "union") return type;
+  const members = type.members.filter(member => !(member.kind === "scalar" && member.scalar === "null")).map(sendable);
+  return members.length === 1 ? members[0]! : { ...type, members };
+}
+
 /** What a call answers with, or `undefined` where nothing describes it. */
 function answer({ method, facts }: Call, types: Types, indent: string): string | undefined {
   if (facts.text) return "string";
   const type = method.responses.find(response => response.json)?.json?.type;
-  return type && types.print(type, "response", indent) + (facts.empty ? " | undefined" : "");
+  if (!type) return facts.empty ? "undefined" : undefined;
+  return types.print(type, "response", indent) + (facts.empty ? " | undefined" : "");
 }
 
 function sessionTypes(groups: readonly Group[], calls: ReadonlyMap<Method, Call>, { provider }: GateFacts, nameOf: (group: Group) => string): string {
@@ -167,6 +177,7 @@ function callerClasses(groups: readonly Group[], calls: ReadonlyMap<Method, Call
       const { facts, name, path, query, fields, body, fixed, numbers } = calls.get(method)!;
       const shape = {
         route: facts.route,
+      ...(facts.kind === "change" && { change: true }),
         ...(path.length > 0 && { path: path.map(field => field.wireName) }),
         ...(query.length > 0 && { query: query.map(field => field.wireName) }),
         ...(body && { body: fields ? "fields" : "whole" }),

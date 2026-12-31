@@ -43,7 +43,7 @@ describe("a generated method's call", () => {
   };
   const rules = { reads: { "GET /i": read }, writes: { "PUT /i/{i}": write, "POST /list": write } };
   const LIST: CallShape = { route: "GET /i", query: ["ids", "q"] };
-  const PUT: CallShape = { route: "PUT /i/{i}", path: ["i"], body: "fields", required: true };
+  const PUT: CallShape = { route: "PUT /i/{i}", change: true, path: ["i"], body: "fields", required: true };
 
   it("sends each field where it goes, one named `body` included", async () => {
     const { call, queue } = await open(paths, rules);
@@ -51,7 +51,7 @@ describe("a generated method's call", () => {
     const card = JSON.stringify(queue.submitted[0]!.description);
     expect(card).toContain("/i/1");
     expect(card).toContain("hello");
-    await call({ route: "POST /list", body: "whole", required: true }, { body: ["a"] });
+    await call({ route: "POST /list", change: true, body: "whole", required: true }, { body: ["a"] });
     expect(queue.submitted).toHaveLength(2);
   });
 
@@ -114,7 +114,7 @@ describe("a value the binding fixes", () => {
     writes: { "POST /i": { ...write, bind: { project: "body:project_id" }, unbound: { team: "None" } } },
   };
   const GET: CallShape = { route: "GET /p/{project}", path: ["project"], query: ["team[]"], fixed: { project: ["project"], "team[]": ["team"] } };
-  const POST: CallShape = { route: "POST /i", body: "fields", required: true, fixed: { project_id: ["project"] }, numbers: ["project_id"] };
+  const POST: CallShape = { route: "POST /i", change: true, body: "fields", required: true, fixed: { project_id: ["project"] }, numbers: ["project_id"] };
   const bound = { account: "a", project: "7", team: "T" };
   const reply = () => Response.json({});
 

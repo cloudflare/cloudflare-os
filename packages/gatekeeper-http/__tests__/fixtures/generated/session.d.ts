@@ -19,7 +19,7 @@ export interface IssuesMethods {
     comment: string;
     /** Has to hold "file". */
     files: FormFile<"file">[];
-  }): Promise<Change<unknown>>;
+  }): Promise<Change<undefined>>;
   /** Create an issue. */
   create(request: {
     project?: string;

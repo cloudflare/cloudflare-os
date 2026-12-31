@@ -11,6 +11,7 @@ import { lint } from "../forge/gate/lint";
 import { files } from "../forge/plugin/index";
 import { doc } from "../forge/plugin/types";
 import type { AnyPolicy } from "../src/policy";
+import { findRoute } from "../src/routes";
 import { bodyProblem } from "../src/schema";
 
 const fixture = join(import.meta.dirname, "fixtures");
@@ -360,5 +361,143 @@ describe("what the compiler makes of a description", () => {
     const names = [...made.matchAll(/interface (RecordsLineItemsMethods\d*) /g)].map(([, name]) => name);
     expect(new Set(names).size).toBe(2);
     for (const name of names) expect(made.match(new RegExp(`: ${name};`, "g"))).toHaveLength(1);
+  });
+
+  const shaped = (schema: object, more: object = {}) => make({ "/a": { get: { responses: answers(schema) } } }, { reads: { "GET /a": { ...plain, name: "a.get", ...more } } });
+  const marked = { type: "string", "x-forge-sensitive": true };
+
+  it.each([["a value", marked], ["the entries of a list", { type: "array", items: marked }],
+    ["the values of a map", { type: "object", additionalProperties: marked }]])("refuses %s marked as a credential, which has no name to hide it by", (_, schema) => {
+    expect(shaped(schema).problems).toContain("only a field with a name can be hidden");
+    const { problems } = make({ "/a": { get: { responses: { ...answers(), 422: answers(schema)[200] } } } }, { reads: { "GET /a": { ...plain, name: "a.get", providerErrors: true, subresources: [{ item: "path:id" }] } } });
+    expect(problems).toContain("only a field with a name can be hidden");
+  });
+
+  it.each([{ prefixItems: [{ properties: { token: text } }] }, { patternProperties: { "^x": { properties: { token: text } } } },
+    { contains: { properties: { token: text } } }, { dependentSchemas: { a: { properties: { token: text } } } }, JSON.parse('{"if":{},"then":{"properties":{"token":{"type":"string"}}}}'),
+    { else: { properties: { token: text } } }, { type: "array", unevaluatedItems: { properties: { token: text } } }])("finds what could be a credential in %j", schema => {
+    expect(shaped({ type: "object", properties: { list: schema } }).problems).toContain("could be a credential");
+  });
+
+  it("refuses two names that differ only in case, as the generator writes them alike", () => {
+    const get = { responses: answers() };
+    const { problems } = make({ "/a": { get }, "/b": { get } }, { reads: { "GET /a": { ...plain, name: "getURL" }, "GET /b": { ...plain, name: "getUrl.details" } } });
+    expect(problems).toContain("Give one of them another name");
+  });
+
+  it("refuses a TRACE, which cannot be sent", () => {
+    expect(make({ "/a": { trace: { responses: answers() } } }, { reads: { "TRACE /a": { ...plain, name: "a.trace" } } }).problems).toContain("TRACE");
+  });
+
+  it("refuses [*] outside bind", () => {
+    const list = { type: "array", items: { type: "object", properties: { id: text } } };
+    expect(shaped(list, { subresources: [{ item: "response:[*].id" }] }).problems).toContain("which only bind has");
+    expect(shaped(list, { subresources: [{ item: "response:[].id" }] }).problems).toBe("");
+  });
+
+  it("does not follow the parameters of a route the policy leaves out", () => {
+    const { problems } = make({ "/a": { get: { responses: answers() } }, "/b": { get: { parameters: [{ $ref: "#/nowhere" }], responses: answers() } } }, { reads: { "GET /a": { ...plain, name: "a.get" } } });
+    expect(problems).toBe("");
+  });
+
+  it.each(["application/*", "*/*"])("looks through an answer described as %s", type => {
+    const { problems } = make({ "/a": { get: { responses: { 200: { description: "", content: { [type]: { schema: { type: "object", properties: { token: text } } } } } } } } }, { reads: { "GET /a": { ...plain, name: "a.get" } } });
+    expect(problems).toContain("could be a credential");
+  });
+
+  it("refuses to change an answer that is text", () => {
+    const { problems } = make({ "/a": { get: { responses: answers() }, post: takes({ "application/json": { schema: { type: "object", properties: { note: text } } } }) } },
+      { reads: { "GET /a": { ...plain, name: "a.get", text: true } }, writes: { "POST /a": { ...change, name: "a.add", subresources: [], overlay: { "GET /a": (live: unknown) => live } } } });
+    expect(problems).toContain("which answers with text");
+  });
+
+  it("leaves null out of what a path or a query can hold", () => {
+    const nullable = { type: "string", nullable: true };
+    const { types } = make({ "/a": { get: { parameters: [query("q", nullable), query("ids", { type: "array", items: { type: ["integer", "null"] } })], responses: answers() } } },
+      { reads: { "GET /a": { ...plain, name: "a.get", query: ["q", "ids"] } } });
+    expect(types()).toMatch(/q\?: string;/);
+    expect(types()).not.toMatch(/(q|ids)\?:[^;]*null/);
+  });
+
+  it.each([["GET /a", { 204: { description: "" } }], ["HEAD /a", answers()]])("types %s without a body as undefined, and needs no description of one", (route, responses) => {
+    const { compiled, problems, types } = make({ "/a": { [route.split(" ")[0]!.toLowerCase()]: { responses } } }, { reads: { [route]: { ...plain, name: "a.ask" } } });
+    expect(problems).toBe("");
+    expect(compiled.routes.routes[0]!.empty).toBe(true);
+    expect(types()).toContain("Promise<Read<undefined>>");
+  });
+
+  it("still asks about an answer that is neither JSON nor without a body", () => {
+    const { problems } = make({ "/a": { get: { responses: { 200: { description: "", content: { "text/csv": {} } }, 204: { description: "" } } } } }, { reads: { "GET /a": { ...plain, name: "a.get" } } });
+    expect(problems).toContain("describes no JSON answer");
+  });
+
+  it("reserves a path by its decoded text, which is how a request is read", () => {
+    const get = { responses: answers() };
+    const reads = { "GET /items/{id}": { ...plain, name: "items.get" } };
+    const { compiled } = make({ "/items/{id}": { get: { parameters: [id], ...get } }, "/items/caf%C3%A9": { get } }, { reads });
+    expect(compiled.routes.reserved).toEqual(["GET /items/café"]);
+    const { problems } = make({ "/items/{id}": { get: { parameters: [id], ...get } }, "/items/a%2Fb": { get } }, { reads });
+    expect(problems).toContain("whose escaped text the gate cannot compare");
+  });
+
+  it("refuses an ID taken from a parameter that no caller can give", () => {
+    const paths = { "/a": { get: { parameters: [query("folder", text)], responses: answers() } } };
+    const asked = (more: object) => make(paths, { reads: { "GET /a": { ...plain, name: "a.get", subresources: [{ folder: "query:folder" }], ...more } } }).problems;
+    expect(asked({ query: [] })).toContain("no caller can give");
+    expect(asked({})).toBe("");
+    expect(asked({ query: ["folder"] })).toBe("");
+    expect(asked({ fixedQuery: { folder: "x" } })).toBe("");
+  });
+
+  it.each([{ type: "object", properties: { a: text } }, { type: "array", items: text }])("leaves out a form field that would be sent another way: %j", schema => {
+    const form = (required: string[], encoding?: object) => make({ "/a": { post: takes({ "multipart/form-data": { schema: { type: "object", required, properties: { note: text, extra: schema } }, ...(encoding && { encoding }) } }) } },
+      { writes: { "POST /a": { ...change, name: "a.add" } } });
+    expect(form(["extra"]).problems).toContain('form field "extra"');
+    const left = form([]);
+    expect(left.problems).toBe("");
+    expect(Object.keys(left.compiled.routes.routes[0]!.body!.schema.properties!)).toEqual(["note"]);
+    expect(form(["extra"], { extra: { contentType: "text/plain" } }).problems).toBe("");
+  });
+
+  it.each([
+    { unevaluatedProperties: false, patternProperties: { "^x": { properties: { token: text } } } },
+    { unevaluatedProperties: { properties: { token: text } } },
+    { unevaluatedProperties: { properties: { token: text } }, additionalProperties: { type: "object" } },
+    { $ref: "#/components/schemas/Any", unevaluatedProperties: false, patternProperties: { "^x": { properties: { token: text } } } },
+  ])("looks past unevaluatedProperties for what could be a credential: %j", schema => {
+    const { problems } = make({ "/a": { get: { responses: answers({ type: "object", ...schema }) } } },
+      { reads: { "GET /a": { ...plain, name: "a.get" } } }, { schemas: { Any: { type: "object" } } });
+    expect(problems).toContain("could be a credential");
+  });
+
+  it.each(["my%20export", "caf%C3%A9"])("reserves %s beside an offered path of the same decoded text or a parameter", escaped => {
+    const get = { responses: answers() };
+    const offered = escaped.startsWith("caf") ? "/caf\u00e9/{id}" : "/items/{id}";
+    const denied = escaped.startsWith("caf") ? `/${escaped}/export` : `/items/${escaped}`;
+    const { compiled } = make({ [offered]: { get: { parameters: [id], ...get } }, [denied]: { get } }, { reads: { [`GET ${offered}`]: { ...plain, name: "a.get" } } });
+    expect(compiled.routes.reserved).toEqual([`GET ${decodeURIComponent(denied)}`]);
+    const [, ...segments] = decodeURIComponent(denied).split("/");
+    expect(findRoute(compiled.routes, "GET", segments)).toBeUndefined();
+    expect(findRoute(compiled.routes, "GET", [segments[0]!, "7"])).toBeDefined();
+  });
+
+  it("does not take an escaped literal for a parameter", () => {
+    const get = { responses: answers() };
+    const { problems } = make({ "/{id}": { get: { parameters: [id], ...get } }, "/%7Bid%7D": { get } }, { reads: { "GET /{id}": { ...plain, name: "a.get" } } });
+    expect(problems).toContain("whose escaped text the gate cannot compare");
+  });
+
+  it("takes a success for what it says of itself, whatever an error looks like", () => {
+    const failed = { default: { description: "", content: { "application/json": { schema: { type: "object", properties: { message: text } } } } } };
+    const of = (success: object) => make({ "/a": { get: { responses: { 200: { description: "", ...success }, ...failed } } } }, { reads: { "GET /a": { ...plain, name: "a.get" } } });
+    expect(of({}).compiled.routes.routes[0]!.empty).toBe(true);
+    expect(of({ content: { "application/json": {} } }).problems).toContain("describes no JSON answer");
+    expect(of({ content: { "text/csv": {} } }).problems).toContain("describes no JSON answer");
+  });
+
+  it.each(["default", "enum", "example"])("follows the $ref of a field called %s", name => {
+    const { types } = make({ "/a": { get: { responses: answers({ type: "object", properties: { [name]: { $ref: "#/components/schemas/Plain" } } }) } } },
+      { reads: { "GET /a": { ...plain, name: "a.get" } } }, { schemas: { Plain: { type: "object", properties: { width: text } } } });
+    expect(types()).toContain("width?: string");
   });
 });

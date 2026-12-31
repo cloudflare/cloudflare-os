@@ -33,11 +33,11 @@ class IssuesMethods extends RpcTarget {
   }
 
   attachFiles(request?: FormRequest): Promise<unknown> {
-    return call(this.#session, {"route":"POST /issues/{issue}/attachments","path":["issue"],"body":"fields","required":true,"form":true}, request);
+    return call(this.#session, {"route":"POST /issues/{issue}/attachments","change":true,"path":["issue"],"body":"fields","required":true,"form":true}, request);
   }
 
   create(request?: CallRequest): Promise<unknown> {
-    return call(this.#session, {"route":"POST /projects/{project}/issues","path":["project"],"body":"fields","required":true,"fixed":{"project":["project"]}}, request);
+    return call(this.#session, {"route":"POST /projects/{project}/issues","change":true,"path":["project"],"body":"fields","required":true,"fixed":{"project":["project"]}}, request);
   }
 
   get(request?: CallRequest): Promise<unknown> {
@@ -53,7 +53,7 @@ class IssuesMethods extends RpcTarget {
   }
 
   update(request?: CallRequest): Promise<unknown> {
-    return call(this.#session, {"route":"PATCH /issues/{issue}","path":["issue"],"body":"fields","required":true}, request);
+    return call(this.#session, {"route":"PATCH /issues/{issue}","change":true,"path":["issue"],"body":"fields","required":true}, request);
   }
 }
 

@@ -156,8 +156,10 @@ describe("request schemas", () => {
   const cases: [JsonSchema, unknown, string | undefined][] = [
     [{ oneOf: [closed("page"), closed("database")] }, { database: "d" }, undefined],
     [{ oneOf: [closed("page"), closed("database")] }, { page: "p", database: "d" }, "must match exactly one alternative"],
-    [{ anyOf: [closed("page"), { properties: { database: {} } }] }, { page: "p", database: "d" }, undefined],
-    [{ ...closed("page"), anyOf: [{ properties: { icon: {} } }] }, { page: "p", icon: "i" }, undefined],
+    [{ ...closed("page"), allOf: [{ properties: { database: {} } }] }, { page: "p", database: "d" }, "database cannot be set"],
+    [{ ...closed("page"), allOf: [{ required: ["page"] }] }, { page: "p" }, undefined],
+    [{ anyOf: [closed("page"), { properties: { database: {} } }] }, { page: "p", database: "d" }, "cannot set page"],
+    [{ ...closed("page"), anyOf: [{ properties: { icon: {} } }] }, { page: "p", icon: "i" }, "icon cannot be set"],
     [{ type: "object", additionalProperties: true }, JSON.parse(`${'{"a":'.repeat(40)}1${"}".repeat(40)}`), "nested more than"],
     [{ type: "object", properties: { id: { type: "string", readOnly: true } }, required: ["id"] }, {}, undefined],
     [{ allOf: [{ properties: { a: { type: "string" } } }, { properties: { b: { type: "integer" } } }] }, { a: "x", b: 1 }, undefined],

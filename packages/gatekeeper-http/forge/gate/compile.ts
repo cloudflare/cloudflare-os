@@ -4,14 +4,14 @@
  * in an OpenAPI Overlay, and what the gatekeeper decides stays in its policy.
  */
 
-import type { AnyPolicy } from "../../src/policy.ts";
+import { partsOf, templateOf, type AnyPolicy } from "../../src/policy.ts";
 import type { CompiledRoute, CompiledRoutes } from "../../src/routes.ts";
 import { canonical, fieldsOf, filesOf, resolveSchema, type JsonSchema, type Param } from "../../src/schema.ts";
 
 export type Node = Record<string, unknown>;
 
-/** One operation, with the parameters of its path item. */
-export type Operation = { route: string; id?: string; node: Node; parameters: Node[] };
+/** One operation. `parameters` adds those of its path item, and follows their `$ref`s only when asked. */
+export type Operation = { route: string; id?: string; node: Node; parameters: () => Node[] };
 
 /** What the generated tests need and a Worker does not: `routes.testing.json`. */
 export type TestingRoutes = {
@@ -61,11 +61,15 @@ export function operationsOf(doc: Node): Map<string, Operation> {
     for (const method of METHODS) {
       if (!isNode(item[method])) continue;
       const node = item[method];
-      const own = ((node.parameters ?? []) as unknown[]).map(one => deref(one, doc));
-      const shared = ((item.parameters ?? []) as unknown[]).map(one => deref(one, doc))
-        .filter(one => !own.some(other => other.name === one.name && other.in === one.in));
+      // Later, since one that a policy leaves out can be broken without harm.
+      const parameters = (): Node[] => {
+        const own = ((node.parameters ?? []) as unknown[]).map(one => deref(one, doc));
+        const shared = ((item.parameters ?? []) as unknown[]).map(one => deref(one, doc))
+          .filter(one => !own.some(other => other.name === one.name && other.in === one.in));
+        return [...shared, ...own];
+      };
       const route = `${method.toUpperCase()} ${path}`;
-      found.set(route, { route, node, parameters: [...shared, ...own], ...(typeof node.operationId === "string" && { id: node.operationId }) });
+      found.set(route, { route, node, parameters, ...(typeof node.operationId === "string" && { id: node.operationId }) });
     }
   }
   return found;
@@ -76,6 +80,26 @@ const KEPT = ["type", "enum", "required", "minItems", "maxItems", "minimum", "ma
 // `pattern` and `format` are left to the provider: running a description's own regular expressions
 // on a caller's text could stall the Worker, and a value that breaks one is refused upstream.
 const IGNORED = /^(title|description|examples?|default|deprecated|externalDocs|discriminator|pattern|format|xml|contentEncoding|contentMediaType|contentSchema|\$comment|\$schema|\$id|\$defs|x-.*)$/;
+
+/**
+ * `schema` with the rarer keywords that hold schemas written as the usual ones. Only for an answer,
+ * which is not checked but looked through for what to hide: there, what might apply is enough.
+ */
+function plainly(schema: Node): Node {
+  const {
+    prefixItems, contains, unevaluatedItems, patternProperties, unevaluatedProperties, dependentSchemas, if: when, then, else: otherwise, ...rest
+  } = schema;
+  const held = (one: unknown): Node[] => (isNode(one) ? Object.values(one) : Array.isArray(one) ? one : []).filter(isNode);
+  const entries = held([...(Array.isArray(prefixItems) ? prefixItems : []), contains, unevaluatedItems]);
+  const fields = held([...held(patternProperties), unevaluatedProperties]);
+  const parts = held([when, then, otherwise, ...held(dependentSchemas)]);
+  return {
+    ...rest,
+    ...(entries.length > 0 && { items: { anyOf: [...entries, ...held([rest.items])] } }),
+    ...(fields.length > 0 && { additionalProperties: { anyOf: [...fields, ...held([rest.additionalProperties])] } }),
+    ...(parts.length > 0 && { allOf: [...((rest.allOf ?? []) as unknown[]), ...parts.map(part => ({ anyOf: [part, {}] }))] }),
+  };
+}
 
 /** Copies schemas to the form `schema.ts` checks, gathering the ones they name. */
 export class SchemaReader {
@@ -107,15 +131,16 @@ export class SchemaReader {
         ...(nullable && { nullable }), ...(readOnly && { readOnly }), ...(writeOnly && { writeOnly }),
       };
     }
-    composed ||= ["allOf", "anyOf", "oneOf"].some(key => key in schema);
+    const node = this.#strict ? schema : plainly(schema);
+    composed ||= ["allOf", "anyOf", "oneOf"].some(key => key in node);
     const kept: Node = {};
-    for (const [key, value] of Object.entries(schema)) {
-      if (key === "enum" && "const" in schema) continue;
+    for (const [key, value] of Object.entries(node)) {
+      if (key === "enum" && "const" in node) continue;
       if (KEPT.includes(key)) kept[key] = value;
       else if (["readOnly", "writeOnly", "nullable"].includes(key)) { if (value === true) kept[key] = true; }
       else if (key === "const") {
         // Beside an `enum` both have to hold, whichever is written first.
-        if (Array.isArray(schema.enum) && !schema.enum.some(one => canonical(one) === canonical(value))) {
+        if (Array.isArray(node.enum) && !node.enum.some(one => canonical(one) === canonical(value))) {
           this.#problem("no value can be both its const and in its enum");
         }
         kept.enum = [value];
@@ -140,7 +165,7 @@ export class SchemaReader {
       } else if (["allOf", "anyOf", "oneOf"].includes(key)) kept[key] = (value as unknown[]).map(part => this.read(part));
       else if (!IGNORED.test(key) && this.#strict) this.#problem(`the gate cannot check the schema keyword "${key}"`);
     }
-    if (schema.format === "binary" || schema.contentMediaType === "application/octet-stream") kept.binary = true;
+    if (node.format === "binary" || node.contentMediaType === "application/octet-stream") kept.binary = true;
     if (!Array.isArray(kept.required)) delete kept.required;
     // 3.0 writes an exclusive bound as a flag beside the bound.
     for (const [flag, bound] of [["exclusiveMinimum", "minimum"], ["exclusiveMaximum", "maximum"]] as const) {
@@ -186,19 +211,30 @@ export const jsonOf = (content: unknown): Node | undefined => {
   return type === undefined ? undefined : content[type] as Node;
 };
 
-/** The JSON an operation answers a success with, one schema per status and media type, and whether one has no body. */
-export function successes({ node }: Operation, doc: Node, counts: (status: string) => boolean): { schemas: unknown[]; empty: boolean } {
+// A range covers JSON too, which is what the provider may then answer with.
+const mayBeJson = (media: string): boolean => isJson(media) || /^(\*|application)\/\*/i.test(media);
+
+/**
+ * The JSON an operation answers with, one schema per status and media type. `empty` says that one
+ * has no body, and `other` that one has a body this found no JSON for.
+ */
+export function successes(
+  { node, route }: Operation, doc: Node, counts: (status: string) => boolean,
+): { schemas: unknown[]; empty: boolean; other: boolean } {
   const schemas = new Map<string, unknown>();
   let empty = false;
+  let other = false;
   for (const [status, response] of Object.entries((node.responses ?? {}) as Node)) {
     if (!counts(status)) continue;
     const { content } = deref(response, doc);
-    if (!isNode(content) || Object.keys(content).length === 0) { empty = true; continue; }
-    for (const [media, variant] of Object.entries(content)) {
-      if (isJson(media) && isNode(variant) && variant.schema !== undefined) schemas.set(JSON.stringify(variant.schema), variant.schema);
-    }
+    // No answer to a HEAD has a body, whatever is described.
+    if (route.startsWith("HEAD ") || !isNode(content) || Object.keys(content).length === 0) { empty = true; continue; }
+    const found = Object.entries(content).flatMap(([media, variant]) =>
+      mayBeJson(media) && isNode(variant) && variant.schema !== undefined ? [variant.schema] : []);
+    if (found.length === 0) other = true;
+    for (const schema of found) schemas.set(JSON.stringify(schema), schema);
   }
-  return { schemas: [...schemas.values()], empty };
+  return { schemas: [...schemas.values()], empty, other };
 }
 
 /** Whether which fields a value may have depends on which alternative it matched, here or in what this includes. */
@@ -210,10 +246,17 @@ function varies(schema: unknown, doc: Node, seen = new Set<unknown>()): boolean 
     || (typeof schema.$ref === "string" && varies(pointee(schema.$ref, doc), doc, seen));
 }
 
-/** Every answer the gate could show as a success, for the audit: `default` covers a 2xx that is not described. */
-export function responseSchema(operation: Operation, doc: Node): unknown {
+/**
+ * Every answer the gate could show as a success, for the audit: `default` covers
+ * a 2xx that is not described. It says nothing of one that is, so a success with
+ * no JSON of its own has no schema here, however `default` describes an error.
+ */
+export function responseSchema(operation: Operation, doc: Node): { schema: unknown; bodiless: boolean } {
+  const described = Object.keys((operation.node.responses ?? {}) as Node).some(status => status.startsWith("2"));
+  const own = successes(operation, doc, status => described ? status.startsWith("2") : status === "default");
+  if (own.schemas.length === 0) return { schema: undefined, bodiless: own.empty && !own.other };
   const { schemas } = successes(operation, doc, status => status.startsWith("2") || status === "default");
-  return schemas.length > 1 ? { anyOf: schemas } : schemas[0];
+  return { schema: schemas.length > 1 ? { anyOf: schemas } : schemas[0], bodiless: false };
 }
 
 // The gate or the connection sends these for every request.
@@ -225,7 +268,7 @@ function compileRoute(
   const path: Record<string, Param> = {};
   const query: Record<string, Param> = {};
   const headers: string[] = [];
-  for (const parameter of operation.parameters) {
+  for (const parameter of operation.parameters()) {
     const { name, in: where, required, style, explode } = parameter as { name: string; in: string; required?: boolean; style?: string; explode?: boolean };
     if (where === "header") {
       if (required && !SENT_ANYWAY.test(name)) headers.push(name);
@@ -266,7 +309,7 @@ function compileRoute(
       if (!json && (schema.allOf ?? schema.anyOf ?? schema.oneOf)) {
         problem("its form combines schemas, so the gate cannot tell its fields apart");
       }
-      if (!json && isNode(form!.encoding)) schema = withoutEncoded(schema, form!.encoding, reader.definitions, problem, note);
+      if (!json) schema = withoutEncoded(schema, isNode(form!.encoding) ? form!.encoding : {}, reader.definitions, problem, note);
       const type = json && jsonType(request.content as Node);
       body = { schema, ...(!json && { form: true }), ...(type && !isPlainJson(type) && { type }), ...(request.required === true && { required: true }) };
     }
@@ -282,10 +325,12 @@ function withoutEncoded(
   schema: JsonSchema, encoding: Node, definitions: Record<string, JsonSchema>, problem: (message: string) => void, note: (message: string) => void,
 ): JsonSchema {
   const properties = { ...schema.properties };
-  for (const [name, how] of Object.entries(encoding)) {
-    if (!isNode(how) || !Object.hasOwn(properties, name)) continue;
-    const typed = typeof how.contentType === "string" && !/(^|,)\s*(text\/(plain|\*)|\*\/\*)/i.test(how.contentType);
-    if (!how.headers && (!typed || filesOf(properties[name]!, definitions))) continue;
+  for (const [name, field] of Object.entries(properties)) {
+    const how = Object.hasOwn(encoding, name) && isNode(encoding[name]) ? encoding[name] : {};
+    // Unless it says otherwise, an object is sent as JSON and a list as one part for each entry.
+    const typed = typeof how.contentType === "string"
+      ? !/(^|,)\s*(text\/(plain|\*)|\*\/\*)/i.test(how.contentType) : !isText(field, definitions, false);
+    if (!how.headers && (!typed || filesOf(field, definitions))) continue;
     (schema.required?.includes(name) ? problem : note)(`form field "${name}" needs its own media type or headers, which the gate cannot send, so setting it is refused`);
     delete properties[name];
   }
@@ -337,10 +382,21 @@ function isArraySchema(schema: JsonSchema, definitions: Record<string, JsonSchem
 /** Whether some path fits both routes, and spells a word of `other` where `offered` has a parameter. */
 function couldSpell(offered: string, other: string): boolean {
   // In any case, as `findRoute` looks for a conflict: some servers read `/Items` as `/items`.
-  const [a, b] = [offered, other].map(route => route.toLowerCase().split(/[ /]+/)) as [string[], string[]];
+  const [a, b] = [offered, other].map(route => partsOf(route.toLowerCase())) as [string[], string[]];
   const free = (segment: string): boolean => /^\{[^{}]+\}$/.test(segment);
   return a.length === b.length && a.every((s, i) => free(s) || free(b[i]!) || s === b[i])
     && a.some((s, i) => free(s) && !free(b[i]!));
+}
+
+/** `route` with its text as the gate reads a request's: decoded. `undefined` where that would change its segments. */
+function unescaped(route: string): string | undefined {
+  try {
+    const raw = route.split("/");
+    const parts = raw.map(part => /^\{[^{}]+\}$/.test(part) ? part : decodeURIComponent(part));
+    return parts.some((part, at) => at > 0 && !/^\{[^{}]+\}$/.test(raw[at]!) && /[/{}]/.test(part)) ? undefined : parts.join("/");
+  } catch {
+    return undefined;
+  }
 }
 
 export type Compiled = {
@@ -372,14 +428,15 @@ export function compile(doc: Node, policy: AnyPolicy, source: string): Compiled 
     at = route;
     const operation = operations.get(route);
     if (!operation) {
-      const path = route.split(" ")[1];
-      const near = [...operations.keys()].filter(known => known.split(" ")[1]?.replace(/\{[^{}]+\}/g, "{}") === path?.replace(/\{[^{}]+\}/g, "{}"));
+      const near = [...operations.keys()].filter(known =>
+        templateOf(known).replace(/\{[^{}]+\}/g, "{}") === templateOf(route).replace(/\{[^{}]+\}/g, "{}"));
       problem(`the API describes no such route${near.length > 0 ? `. It has ${near.join(", ")}` : ""}`);
       continue;
     }
     const made = compileRoute(operation, doc, requests, problem, note);
+    if (route.startsWith("TRACE ")) problem("is a TRACE, which `fetch` never sends");
     // The gate refuses a path with such a part, or reads it as other text than this.
-    if (route.split(" ")[1] !== "/" && route.split(" ")[1]!.split("/").slice(1).some(part => /^\.{0,2}$|[%?#\\\p{Cc}]/u.test(part))) {
+    if (templateOf(route) !== "/" && templateOf(route).split("/").slice(1).some(part => /^\.{0,2}$|[%?#\\\p{Cc}]/u.test(part))) {
       problem("its path has an empty, relative or escaped segment, which the gate always refuses");
     }
     const unsent = policy.writes?.[route]?.unsent;
@@ -391,8 +448,9 @@ export function compile(doc: Node, policy: AnyPolicy, source: string): Compiled 
       if (schemas.length > 0) refusals[route] = { anyOf: schemas.map(schema => errors.read(schema)) };
     }
     if (!rule || rule.text) continue;
-    const schema = responseSchema(operation, doc);
+    const { schema, bodiless } = responseSchema(operation, doc);
     if (schema !== undefined) answers[route] = responses.read(schema);
+    if (bodiless) made.empty = true;
   }
   // Only whole segments can be reserved at runtime. One that mixes text and a parameter, such as
   // `search(q='{q}')`, is a problem where an offered route could hold it. Text that differs cannot.
@@ -414,10 +472,17 @@ export function compile(doc: Node, policy: AnyPolicy, source: string): Compiled 
     if (overlaps) problems.push(`${route}: path parameters must occupy a whole segment`);
   }
   const denied = [...operations.keys()].filter(route => !named.includes(route)).toSorted();
+  const reserved = denied.flatMap(route => {
+    // Compared as a request's path is, decoded: `/caf%C3%A9` is what `/café` spells.
+    const plain = unescaped(route);
+    if (!named.some(offered => couldSpell(offered, plain ?? route))) return [];
+    if (plain === undefined) problems.push(`${route}: an offered route could hold this path, whose escaped text the gate cannot compare`);
+    return plain ?? route;
+  });
   return {
     routes: {
       source, definitions: requests.definitions, routes: compiled,
-      reserved: denied.filter(route => named.some(offered => couldSpell(offered, route))),
+      reserved,
     },
     testing: { definitions: responses.definitions, responses: answers, denied },
     refusals: { definitions: errors.definitions, responses: refusals },

@@ -4,7 +4,7 @@
  * for. What the plugin has to know of the gate goes in `x-gate`, since a document is all it is given.
  */
 
-import { bindSources, type AnyPolicy } from "../../src/policy.ts";
+import { bindSources, partsOf, templateOf, type AnyPolicy } from "../../src/policy.ts";
 import type { GateFacts } from "../plugin/facts.ts";
 import { WRITTEN } from "../plugin/types.ts";
 import { filesOf } from "../../src/schema.ts";
@@ -97,6 +97,8 @@ export function describe(doc: Node, policy: AnyPolicy, compiled: Compiled, sessi
     }
     const made = Object.fromEntries(Object.entries(value).map(([key, inner]) =>
       [key, ["example", "examples", "default", "enum", "const"].includes(key) ? inner
+        // A field can be called `default` or `enum` too, and is a schema all the same.
+        : ["properties", "patternProperties", "dependentSchemas", "$defs"].includes(key) && isNode(inner) ? Object.fromEntries(Object.entries(inner).map(([name, field]) => [name, copy(field, inside)]))
         : key === "description" && typeof inner === "string" ? guidance(inner) : copy(inner, inside)]));
     // Both hold, and one type is made of them: the last one read would win.
     if (Array.isArray(made.enum) && "const" in made) {
@@ -129,8 +131,10 @@ export function describe(doc: Node, policy: AnyPolicy, compiled: Compiled, sessi
     }
     const reserved = name.split(".").find(part => RESERVED.has(part.toLowerCase()));
     if (reserved) { say(`"${reserved}" in "${name}" already means something on an RPC stub. Give it another name`); continue; }
+    // Without case, as the generator puts its own on them: `getURL` comes out as `getUrl`.
+    const plain = `${name.toLowerCase()}.`;
     const taken = [...names].find(([, other]) =>
-      other === name || other.startsWith(`${name}.`) || name.startsWith(`${other}.`));
+      plain.startsWith(`${other.toLowerCase()}.`) || `${other.toLowerCase()}.`.startsWith(plain));
     if (taken) { say(`is called "${name}", and ${taken[0]} is "${taken[1]}". Give one of them another name`); continue; }
     names.set(route.route, name);
 
@@ -156,7 +160,7 @@ export function describe(doc: Node, policy: AnyPolicy, compiled: Compiled, sessi
       "x-forge-group-name": name.split(".").slice(0, -1).join(".") || undefined,
       "x-forge-method-name": name.split(".").at(-1),
       // Only those the gate lets through: it refuses a header, and a form it cannot check.
-      parameters: parameters.filter(({ name: param, in: where }) =>
+      parameters: parameters().filter(({ name: param, in: where }) =>
         Object.hasOwn(where === "path" ? route.path : where === "query" ? route.query : {}, String(param))
         && (where === "path" || offers(String(param))))
         .map(({ style: _, explode: __, content: ___, examples: ____, ...param }) => copy({ schema: {}, ...param })),
@@ -193,14 +197,14 @@ export function describe(doc: Node, policy: AnyPolicy, compiled: Compiled, sessi
     }
     // Every one the gate may answer with. `default` is what most call an error, unless nothing else is described.
     const described = Object.keys((node.responses ?? {}) as Node).some(status => status.startsWith("2"));
-    const { schemas: answers, empty } = successes(operation, doc, status => described ? status.startsWith("2") : status === "default");
+    const { schemas: answers, empty, other } = successes(operation, doc, status => described ? status.startsWith("2") : status === "default");
     if (answers.length > 0 && !read?.text) {
       const schema = answers.length > 1 ? { anyOf: answers.map(answer => copy(answer)) } : copy(answers[0]);
       made.responses = { 200: { description: "", content: { "application/json": { schema } } } };
-      if (empty) facts.empty = true;
     }
+    if (empty && (answers.length > 0 || (described && !other))) facts.empty = true;
     made["x-gate"] = facts;
-    const [method, path] = route.route.split(" ") as [string, string];
+    const [method, path] = [partsOf(route.route)[0]!, templateOf(route.route)];
     (paths[path] ??= {})[method.toLowerCase()] = made;
   }
   return {

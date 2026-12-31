@@ -101,6 +101,8 @@ function lookUp(schema: JsonSchema, path: string, definitions: Definitions): "mi
  */
 const RISKY_QUERY = /^(\$?(select|expand|fields|format|callback|alt)|jsonp|\$?\.?xgafv|(access|oauth|auth|api)?[_-]?(token|key)|authorization|password|(client[_-]?)?secret)$/i;
 
+const UNNAMED = "its whole answer, or each entry in it, is marked as a credential, and only a field with a name can be hidden";
+
 /** Every way `policy` fails to fit what was compiled, each naming its route. Adds hints to `compiled.notes`. */
 export function lint(policy: AnyPolicy, { routes, testing, refusals, operations, problems: found, notes }: Compiled): string[] {
   const problems = [...found];
@@ -123,7 +125,14 @@ export function lint(policy: AnyPolicy, { routes, testing, refusals, operations,
   function checkSource(source: string, route: CompiledRoute, response: JsonSchema | undefined, say: (message: string) => void): void {
     const [, where, path, optional] = /^(\w+):(.*?)(\??)$/.exec(source) ?? [];
     if (where === "path") { if (!route.path[path!]) say(`"${source}" is not in its path`); return; }
-    if (where === "query") { if (!route.query[path!]) say(`"${source}" is not one of its query parameters`); return; }
+    if (where === "query") {
+      const rule = policy.reads[route.route] ?? policy.writes?.[route.route];
+      if (!route.query[path!]) say(`"${source}" is not one of its query parameters`);
+      else if (!(rule?.query ? rule.query.includes(path!) : policy.reads[route.route]) && !Object.hasOwn(rule?.fixedQuery ?? {}, path!)) {
+        say(`"${source}" is a parameter that no caller can give. List it in query, or give it in fixedQuery`);
+      }
+      return;
+    }
     if (where === "binding") {
       if (!known.has(path!)) say(`"${source}" is not in bind, pin or everyRead, so nothing says the binding has it`);
       return;
@@ -166,6 +175,10 @@ export function lint(policy: AnyPolicy, { routes, testing, refusals, operations,
         fromResponse ||= source.startsWith("response:");
         if (kind === "write" && source.startsWith("response:")) say(`"${source}" is known only once the change is made. Use { read, from }`);
         else checkSource(source, route, response, say);
+      };
+      const shown = (source: string): void => {
+        if (source.includes("[*]")) say(`"${source}" uses [*], which only bind has. Every entry is already meant by []`);
+        check(source);
       };
       for (const [bound, source] of bindSources(rule.bind)) {
         const from = typeof source === "string" ? source : source.from;
@@ -222,10 +235,10 @@ export function lint(policy: AnyPolicy, { routes, testing, refusals, operations,
         }
         for (const one of read.subresources === "everyRead" ? [] : read.subresources ?? []) {
           if (typeof one === "function") fromResponse = true;
-          else for (const source of Object.values(one)) check(source as string);
+          else for (const source of Object.values(one)) shown(source as string);
         }
         if (policy.writes?.[name]) say("is both a read and a write");
-        if (!read.text && !response) say("the API describes no JSON answer, so nothing in it can be checked. Describe it in an overlay, or set text");
+        if (!read.text && !response && !route.empty) say("the API describes no JSON answer, so nothing in it can be checked. Describe it in an overlay, or set text");
         const statuses = Object.keys((operations.get(name)?.node.responses ?? {}) as object);
         if (read.redirectTo && !read.text) say("can follow a redirect only with text");
         if (!read.redirectTo && statuses.length > 0 && !statuses.some(status => status.startsWith("2") || status === "default")) {
@@ -235,7 +248,8 @@ export function lint(policy: AnyPolicy, { routes, testing, refusals, operations,
         if (byList && !read.check) {
           notes.push(`${name}: only the entries it answers with are held to the binding, so a count or an empty page can tell of others. Add a check of its query if it can name them. If the list is what an item belongs to, write [*]`);
         }
-        const sensitive = response ? sensitivePaths(response, testing.definitions) : [];
+        if (response && isMarked(response, testing.definitions)) say(UNNAMED);
+    const sensitive = response ? sensitivePaths(response, testing.definitions) : [];
         const covers = (key: string, { path, name: field }: { path: string; name: string }): boolean =>
         key === path || key === `*.${field}`;
         const open = sensitive.filter(one => !(policy.redact ?? []).includes(one.name)
@@ -254,7 +268,7 @@ export function lint(policy: AnyPolicy, { routes, testing, refusals, operations,
         if (typeof write.autoApprovable !== "boolean" && typeof write.autoApprovable !== "function") say("has no autoApprovable");
         if (write.retryPolicy !== "never" && write.retryPolicy !== "idempotent") say('has no retryPolicy, "never" or "idempotent"');
         if (typeof write.card !== "function") say("has no card");
-        for (const one of write.subresources ?? []) for (const source of Object.values(one)) check(source);
+        for (const one of write.subresources ?? []) for (const source of Object.values(one)) shown(source);
         for (const [field, use] of Object.entries(write.unsent ?? {})) if (!use) say(`unsent.${field} has to say what to put in it`);
         if (write.unsent && !write.check) say("has unsent fields, which only a check can use");
         if ((write.compare || write.check) && !write.subresources) {
@@ -262,6 +276,7 @@ export function lint(policy: AnyPolicy, { routes, testing, refusals, operations,
         }
         for (const shown of Object.keys(write.overlay ?? {})) {
           if (!policy.reads[shown]) say(`overlay names "${shown}", which is not one of the policy's reads`);
+        else if (policy.reads[shown].text) say(`overlay names "${shown}", which answers with text, and only JSON can be changed`);
           // Runs only where these agree, and an ID of a page and one of a space never do: it would be silent.
           const before = (path: string, param: string): string => path.slice(path.indexOf("/"), path.indexOf(`{${param}}`));
           const apart = Object.keys(route.path).filter(param => shown.includes(`{${param}}`) && before(shown, param) !== before(name, param));
@@ -273,6 +288,7 @@ export function lint(policy: AnyPolicy, { routes, testing, refusals, operations,
       }
       // The gate hides these by the names in `redact` and by what looks like a credential, and no more.
       const refusal = refusals.responses[name];
+      if (refusal && isMarked(refusal, refusals.definitions)) say(`${UNNAMED}, in a refusal that providerErrors passes on`);
       const passed = refusal ? sensitivePaths(refusal, refusals.definitions).filter(one => !SENSITIVE_NAME.test(one.name) && !policy.redact?.includes(one.name)) : [];
       if (passed.length > 0) say(`providerErrors passes on what could be a credential: ${passed.map(({ path }) => path).join(", ")}. List the name in redact`);
       if (rule.providerErrors && fromResponse) {
