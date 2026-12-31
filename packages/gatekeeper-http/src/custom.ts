@@ -6,6 +6,7 @@
 import type { ActionContext, ActionDefinition, TaggedAction } from "@gadgets/gatekeeper-kit/actions";
 import type { GateCall, GateReply } from "./gate";
 import type { Read } from "./policy";
+import type { ProviderResponse } from "./send";
 
 /** What a custom action's handler may do at the provider through the gate. */
 export type GateHost = {
@@ -17,7 +18,8 @@ export type GateHost = {
   /**
    * Sends one of the policy's write routes now, under the decision being carried out. The route's
    * schema, query rules, pins, bounds, `check`, `retryPolicy` and `refusedBy` all apply. Its `card`,
-   * `state` and `overlay` do not. Throws `SendFailed` for anything but success. Refused in `describe` and `recover`.
+   * `state` and `overlay` do not. Throws `SendFailed` for anything but success.
+   * Refused in `describe`, `recover` and `reject`: none of them has an approval to send under.
    * A generated session class takes this as its gate, for the same calls by name.
    */
   request(call: GateCall): Promise<GateReply>;
@@ -30,12 +32,15 @@ export class SendFailed extends Error {
   readonly outcome: "refused" | "not-sent" | "unknown";
   /** What the provider answered, if it did. */
   readonly status?: number;
+  /** The whole of that answer. What a message says of it stays on the action, for everyone who can see that. */
+  readonly response?: ProviderResponse;
 
-  constructor(outcome: SendFailed["outcome"], message: string, status?: number) {
+  constructor(outcome: SendFailed["outcome"], message: string, status?: number, response?: ProviderResponse) {
     super(message);
     this.name = "SendFailed";
     this.outcome = outcome;
     if (status !== undefined) this.status = status;
+    if (response) this.response = response;
   }
 }
 
@@ -50,6 +55,15 @@ export type RevertOutcome = void | { message?: string; canRetry?: boolean; resta
  * short stays unknown unless its `recover` can tell what became of it.
  */
 export type GateAction<P> = Omit<ActionDefinition<P, GateHost>, "claimBeforeApply"> & {
+  /**
+   * What makes two payloads the same change, compared as JSON. While the user can still say whether
+   * an earlier one happened -- it is being sent, got no answer, or the Workshop never confirmed
+   * holding it -- `submit` refuses the same one, since approving both could do it twice. Leave out
+   * live state, which the change may itself have altered. Only a chat that sees the
+   * earlier one, and so can have it denied, is refused. One that is only waiting is not refused:
+   * see `pending`. Without this, or where it returns `undefined`, nothing is compared.
+   */
+  identity?(payload: P): unknown;
   /**
    * Undoes an applied change, under the sign-in that made it: after a reconnect it is refused. Declaring
    * it keeps the record, with what `apply` returned as `action`. One cut short, or that throws an

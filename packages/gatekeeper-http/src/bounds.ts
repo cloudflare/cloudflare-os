@@ -1,8 +1,8 @@
 /** Keeps a request inside what the binding is to. */
 
 import { bindSources, type AnyPolicy, type Bind, type Read, type Refusal } from "./policy";
-import { fillPath, MissingValue, parseRequest, readSource, type CompiledRoute, type CompiledRoutes, type Values } from "./routes";
-import { baseOf, NotSent, saysMissing, send, type Connection, type Fetch } from "./send";
+import { fillPath, isId, MissingValue, parseRequest, readSource, type CompiledRoute, type CompiledRoutes, type Values } from "./routes";
+import { baseOf, isLimited, NotSent, saysMissing, send, type Connection, type Fetch } from "./send";
 import { isObject } from "./schema";
 
 /** The item is another binding's, or is not there. Both get one answer, so neither can be probed. */
@@ -14,10 +14,13 @@ export class OutOfBounds extends NotSent {
   }
 }
 
+/** A check's own read answered in a way only an item that exists does. An outage or a wrong request is not one. */
+export class Unproven extends Error {}
+
 /** Why a `check` refuses. Throws where it says the item is not there. */
-export function refusalOf(checked: Refusal): string | undefined {
+export function refusalOf(checked: Refusal): { refuse: string; subresources?: readonly string[] } | undefined {
   if (checked && "missing" in checked) throw new OutOfBounds();
-  return checked?.refuse;
+  return checked ?? undefined;
 }
 
 /**
@@ -44,12 +47,15 @@ export function reader(connection: Connection, policy: AnyPolicy, fetch: Fetch, 
     });
     // "You may not see it" gets the answer of "it is not yours", in a hook as in a binding. An outage stays an outage.
     if (saysMissing({ status, headers, text })) throw new OutOfBounds();
-    if (status !== 200 || text === undefined) throw new Error(`a check of what is live answered HTTP ${status}`);
+    if (status < 200 || status >= 300 || text === undefined) {
+      const about = status < 500 && !isLimited({ status, headers, text }) && ![400, 401, 422].includes(status);
+      throw new (about ? Unproven : Error)(`a check of what is live answered HTTP ${status}`);
+    }
     try {
       return JSON.parse(text);
     } catch {
       // A parser's own message quotes the text, and this one reaches logs and approval cards.
-      throw new Error("A check of what is live was not answered with JSON.");
+      throw new Unproven("A check of what is live was not answered with JSON.");
     }
   }) as Reader;
   read.used = false;
@@ -61,10 +67,18 @@ export function reader(connection: Connection, policy: AnyPolicy, fetch: Fetch, 
     const parsed = await parseRequest(new Request(base + fillPath(route, path)), base, routes,
       name => policy.reads[name] ?? {}, { maxBodyBytes: 0, maxFiles: 0 });
     if ("refuse" in parsed || parsed.compiled.route !== route) throw new OutOfBounds();
-    return await read(parsed.target);
+    // Written as a URL writes it: the description can spell a path in plain text.
+    return await read(new URL(base + parsed.target).href.slice(base.length));
   };
   return read;
 }
+
+/** The first limited name that a rule neither finds in its requests nor waives, so that the binding refuses them all. */
+export const unheldName = (
+  { bind = {}, unbound }: { bind?: Bind; unbound?: Readonly<Record<string, string>> }, compiled: CompiledRoute,
+  policy: Pick<AnyPolicy, "bind">, binding: Values["binding"],
+): string | undefined => [...policy.bind ?? [], ...Object.keys(bind)].find(name => Object.hasOwn(binding, name) && binding[name] !== undefined
+  && !Object.hasOwn(compiled.path, name) && !bindSources(bind).some(([held]) => held === name) && !(unbound && Object.hasOwn(unbound, name) && unbound[name]));
 
 /**
  * Compares each value the binding fixes with the request's, asking the provider where only it knows.
@@ -148,7 +162,7 @@ function expectAll(source: `response:${string}`, values: Values, fixed: string, 
  * has to be the value, and an item that belongs to nothing is not the binding's.
  */
 function holds(value: unknown, [step, ...rest]: readonly string[], fixed: string, inItem: boolean): boolean {
-  if (step === undefined) return (typeof value === "string" || typeof value === "number") && String(value) === fixed;
+  if (step === undefined) return isId(value) && String(value) === fixed;
   if (step === "[*]") return Array.isArray(value) && value.some(one => holds(one, rest, fixed, true));
   if (step === "[]") {
     return Array.isArray(value) && (value.length > 0 || !inItem) && value.every(one => holds(one, rest, fixed, true));

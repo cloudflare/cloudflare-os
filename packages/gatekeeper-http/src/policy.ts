@@ -69,6 +69,12 @@ export const bindSources = (bind: Bind = {}): (readonly [string, BindSource<Sour
 /** What the binding is to, by name. A name it does not limit is there as `undefined`. */
 export type Binding = Readonly<Record<string, string | undefined>>;
 
+/** A route's path. It can hold a space of its own. */
+export const templateOf = (route: string): string => route.slice(route.indexOf(" ") + 1);
+
+/** A route's method and the segments of its path. A decoded segment can hold a space of its own. */
+export const partsOf = (route: string): string[] => route.replace(" ", "").split("/");
+
 /** Every name a policy takes from the binding. Only the ones in `bind` or `pin` can be `undefined`. */
 export const bindingNames = (policy: Pick<AnyPolicy, "bind" | "pin" | "everyRead">): { name: string; required: boolean }[] => {
   const required = new Set((policy.everyRead ?? []).flatMap(rule => Object.values(rule)).map(source => source.slice("binding:".length)));
@@ -82,7 +88,7 @@ export const bindingNames = (policy: Pick<AnyPolicy, "bind" | "pin" | "everyRead
 
 /**
  * Reads the provider with the connection's credentials, for a hook's own use: a path under the base
- * URL, with its query. Throws unless the provider answers 200 with JSON.
+ * URL, with its query. Throws unless the provider answers a success with JSON.
  */
 export type Read = (path: string) => Promise<unknown>;
 
@@ -179,9 +185,11 @@ export type ReadRule<S, O> = RouteRule & {
 
 /**
  * Why a request is refused, or nothing to let it through. `missing` answers as for an item that is not
- * there, which is the only answer that does not tell a caller it exists outside the binding.
+ * there, which is the only answer that does not tell a caller it exists outside the binding. Once
+ * the check has read what is live, `refuse` is shown only beside `subresources`: what it was read
+ * from, or `[]` where the rule's own already cover that. Without them a fixed reason is given.
  */
-export type Refusal = { refuse: string } | { missing: true } | undefined | void;
+export type Refusal = { refuse: string; subresources?: readonly string[] } | { missing: true } | undefined | void;
 
 /** A route that changes something, queued until someone approves it. */
 export type WriteRule<S, O> = RouteRule & {

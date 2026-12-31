@@ -90,14 +90,22 @@ function first<T, R>(items: readonly T[], find: (item: T, index: number) => R | 
 /** What describes an object's fields, across the schemas it combines. */
 type Fields = { named: Map<string, JsonSchema[]>; others: JsonSchema[]; open: boolean };
 
-export function fieldsOf(schema: JsonSchema, definitions: Definitions): Fields {
+/** The alternatives a value is one of, since a field of another says nothing about it. All of them when it is none. */
+function fitting(parts: readonly JsonSchema[], value: unknown, definitions: Definitions): readonly JsonSchema[] {
+  if (value === undefined) return parts;
+  const fit = parts.filter(part => mismatch(part, value, "", definitions) === undefined);
+  return fit.length > 0 ? fit : parts;
+}
+
+/** Those of the alternatives that `value` is one of, where one is given. */
+export function fieldsOf(schema: JsonSchema, definitions: Definitions, value?: unknown): Fields {
   const { properties = {}, additionalProperties, allOf = [], anyOf = [], oneOf = [] } =
     resolveSchema(schema, definitions);
   const named = new Map(Object.entries(properties).map(([name, field]) => [name, [field]]));
   const others = isObject(additionalProperties) ? [additionalProperties] : [];
   let open = additionalProperties === true;
-  for (const part of [...allOf, ...anyOf, ...oneOf]) {
-    const more = fieldsOf(part, definitions);
+  for (const part of [...allOf, ...fitting(anyOf, value, definitions), ...fitting(oneOf, value, definitions)]) {
+    const more = fieldsOf(part, definitions, value);
     for (const [name, found] of more.named) named.set(name, [...(named.get(name) ?? []), ...found]);
     others.push(...more.others);
     open ||= more.open;
@@ -106,11 +114,11 @@ export function fieldsOf(schema: JsonSchema, definitions: Definitions): Fields {
 }
 
 /** What describes a list's items, across the schemas it combines. */
-function itemsOf(schema: JsonSchema, definitions: Definitions): JsonSchema[] {
+function itemsOf(schema: JsonSchema, definitions: Definitions, value?: unknown): JsonSchema[] {
   const { items, allOf = [], anyOf = [], oneOf = [] } = resolveSchema(schema, definitions);
   return [
     ...(items ? [items] : []),
-    ...[...allOf, ...anyOf, ...oneOf].flatMap(part => itemsOf(part, definitions)),
+    ...[...allOf, ...fitting(anyOf, value, definitions), ...fitting(oneOf, value, definitions)].flatMap(part => itemsOf(part, definitions, value)),
   ];
 }
 
@@ -139,12 +147,12 @@ function unknownField(
   // Combined schemas may each describe the value. One that knows all of it is enough.
   const problems = schemas.map(schema => {
     if (Array.isArray(value)) {
-      const items = itemsOf(schema, definitions);
+      const items = itemsOf(schema, definitions, value);
       if (items.length === 0) return undefined;
       return first(value, (item, i) => unknownField(items, item, `${at}[${i}]`, definitions));
     }
     if (!isObject(value)) return undefined;
-    const { named, others, open } = fieldsOf(schema, definitions);
+    const { named, others, open } = fieldsOf(schema, definitions, value);
     return first(Object.entries(value), ([name, inner]) => {
       const path = at ? `${at}.${name}` : name;
       const known = named.get(name) ?? others;
@@ -208,9 +216,9 @@ function mismatch(schema: JsonSchema, value: unknown, at: string, definitions: D
       && !(Object.hasOwn(properties, field) && isReadOnly(properties[field]!, definitions)));
     if (missing) return `${at ? `${at}.` : ""}${missing} is required`;
     // `unknownField` takes the fields of every form together, so a body could mix two forms that each
-    // refuse the other's: a page's parent and a database's. A schema that combines others is left to
-    // it, since the fields those parts name are not among its own.
-    const extra = additionalProperties === false && !s.allOf && !s.anyOf && !s.oneOf
+    // refuse the other's: a page's parent and a database's. JSON Schema counts only a schema's own
+    // fields here, not those its parts name.
+    const extra = additionalProperties === false
       ? Object.keys(value).find(field => !Object.hasOwn(properties, field)) : undefined;
     if (extra !== undefined) return `${at ? `${at}.` : ""}${extra} cannot be set together with the rest`;
     const problem = first(Object.entries(value), ([field, inner]) => {
@@ -236,9 +244,14 @@ function isDeeper(value: unknown, levels: number): boolean {
   return levels === 0 || Object.values(value).some(inner => isDeeper(inner, levels - 1));
 }
 
+/** Whether a value holds a whole number that reading it as JSON may already have rounded, as it does a 64-bit ID. */
+export const isInexact = (value: unknown): boolean => typeof value === "number" ? !Number.isFinite(value) || Number.isInteger(value) && !Number.isSafeInteger(value)
+  : typeof value === "object" && value !== null && Object.values(value).some(isInexact);
+
 /** Why a body does not fit its schema, or `undefined` when it does. */
 export function bodyProblem(schema: JsonSchema, body: unknown, definitions: Definitions): string | undefined {
   if (isDeeper(body, MAX_DEPTH)) return `the body is nested more than ${MAX_DEPTH} levels deep`;
+  if (isInexact(body)) return "the body holds a whole number too large to send exactly. Write it as text, if the API takes that";
   const unknown = unknownField([schema], body, "", definitions);
   return unknown === undefined ? mismatch(schema, body, "", definitions) : `the body cannot set ${unknown}`;
 }

@@ -1,8 +1,8 @@
 /** Reads a request against the compiled routes, and finds the values that rules name in it. */
 
 import { pathSegment } from "@gadgets/gatekeeper-kit/endpoint";
-import type { FileInfo, Input, ReadRule, Source, Subresource } from "./policy";
-import { bodyProblem, filesOf, isObject, queryProblem, textProblem, type Definitions, type JsonSchema, type Param } from "./schema";
+import { partsOf, type FileInfo, type Input, type ReadRule, type Source, type Subresource } from "./policy";
+import { bodyProblem, filesOf, isInexact, isObject, queryProblem, textProblem, type Definitions, type JsonSchema, type Param } from "./schema";
 import { formatSubresourceId } from "@gadgets/gatekeeper-kit/subresource-ids";
 
 /** What the compiler keeps of one operation the policy names. */
@@ -13,6 +13,8 @@ export type CompiledRoute = {
   query: Record<string, Param>;
   /** Headers the description requires. A request is refused while the connection does not supply them. */
   headers?: string[];
+  /** The description says that a success has no body, so none is shown. */
+  empty?: true;
   /**
    * `type` is the JSON media type to send where it is not `application/json`. `unsentOnly` is for a
    * route that takes no body, whose policy adds fields for `check` alone.
@@ -75,8 +77,7 @@ export function findRoute(
 ): { compiled: CompiledRoute; path: Record<string, string> } | undefined {
   /** The route's own segments, if the path is one of its paths in any case. */
   const match = (route: string): string[] | undefined => {
-    const [verb, path = ""] = route.split(" ");
-    const template = path.split("/").slice(1);
+    const [verb, ...template] = partsOf(route);
     const fits = verb === method && template.length === segments.length
       && template.every((s, i) => paramName(s) !== undefined || s.toLowerCase() === segments[i]!.toLowerCase());
     return fits ? template : undefined;
@@ -127,10 +128,12 @@ async function readForm(
     if (typeof part === "string") {
       if (takes) return { refuse: `${field} has to be a file` };
       if (Object.hasOwn(body, field)) return { refuse: `${field} is given more than once` };
+      // With the line ends a form is sent with, or what was approved would not be what is sent.
+      const text = part.replace(/\r\n?|\n/g, "\r\n");
       // A form writes numbers and objects as text, so a value is read as what its schema allows.
-      let value: unknown = part;
-      if (bodyProblem(described, part, definitions) !== undefined) {
-        try { value = JSON.parse(part); } catch { /* Stays text, which the schema then refuses. */ }
+      let value: unknown = text;
+      if (bodyProblem(described, text, definitions) !== undefined) {
+        try { value = JSON.parse(text); } catch { /* Stays text, which the schema then refuses. */ }
       }
       body[field] = value;
       continue;
@@ -206,7 +209,8 @@ export async function parseRequest(
   const root = new URL(base);
   const prefix = root.pathname.replace(/\/$/, "");
   if (url.origin !== root.origin || !url.pathname.startsWith(`${prefix}/`) || url.username || url.password) {
-    return { refuse: `only ${base} can be reached from here` };
+    // Without the address: a self-hosted one can hold a credential.
+    return { refuse: "that address is outside the API this connection reaches" };
   }
   const segments = decodePath(url.pathname.slice(prefix.length));
   if (!segments) return { refuse: "the path is ambiguous" };
@@ -319,8 +323,9 @@ function valuesAt(source: Source, { input, binding, response }: Values): { found
   return { found, optional };
 }
 
-const isId = (value: unknown): value is string | number =>
-  (typeof value === "string" && value !== "") || typeof value === "number";
+/** Whether a value names something. A number JSON has rounded may name something else. */
+export const isId = (value: unknown): value is string | number =>
+  (typeof value === "string" && value !== "") || (typeof value === "number" && !isInexact(value));
 
 /** A rule named a value that is not there, so nothing can say whose data this is. */
 export class MissingValue extends Error {}

@@ -1,4 +1,4 @@
-import { expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { ActionApplyError, ActionOutcomeUnknownError } from "@gadgets/gatekeeper-kit/actions";
 import { ActionFileStore } from "@gadgets/gatekeeper-kit/action-files";
 import { reader as readerOf } from "../src/bounds";
@@ -719,9 +719,487 @@ it("does not offer to run an undo again that was done in part", async () => {
 it("queues no change while reads are made together, and still says what its check does", async () => {
   const { session, queue } = await over({ reads: { "GET /a": everything }, writes: { "POST /a": change, "POST /b": { ...change, check: async () => ({ refuse: "Only as an action" }) } } },
     { "GET /a": {}, "POST /a": {}, "POST /b": {} });
-  const ask = (route: string) => session.readTogether(async gate => { await gate.request({ route }); return { report: { title: "", description: "" }, answer: 1 }; });
+  const ask = (route: string) => session.readTogether(async gate => { await gate.request({ route }); return { report: { title: "", description: "", subresources: [] }, answer: 1 }; });
   await expect(ask("POST /a")).rejects.toThrow("cannot be queued while reads are made together");
   await expect(ask("POST /b")).rejects.toThrow("Only as an action");
   await expect(ask("GET /a")).resolves.toBe(1);
   expect(queue.submitted).toEqual([]);
+});
+
+it("gives a reject hook no way to send, since nothing it could send was approved", async () => {
+  const fetch = vi.fn(async () => Response.json({}));
+  let refused: unknown;
+  const actions = { edit: {
+    kind: { tag: "edit", label: "Edit" }, autoApprovable: false, delivery: "await-decision" as const,
+    describe: () => ({ title: "Edit", description: "", implementsRevert: false }), apply: async () => {},
+    reject: async (_: unknown, host: any) => { await host.request({ route: "POST /items", query: { p: "one" } }).catch((error: unknown) => { refused = error; }); },
+  } };
+  const { gate, session } = await setup({ actions, fetch } as Partial<HttpGateOptions>);
+  await (session as any).submit(() => ({ kind: "edit", payload: {} }));
+  await gate.rejectAction(1);
+  expect(String(refused)).toContain("only while it is applied");
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it("does not apply, or undo, a custom action at another base than it was built for", async () => {
+  const apply = vi.fn(async () => {});
+  const revert = vi.fn(async () => {});
+  const storage = memoryStorage();
+  const actions = { edit: {
+    kind: { tag: "edit", label: "Edit" }, autoApprovable: false, delivery: "await-decision" as const,
+    describe: () => ({ title: "Edit", description: "", implementsRevert: true }), revert,
+    apply: async (_: unknown, host: any) => { await host.read("/items"); await apply(); },
+  } };
+  const at = (baseUrl: string) => setup({ storage, actions, connect: async () => ({ ...connection, baseUrl }) } as Partial<HttpGateOptions>);
+  const here = await at("https://one.test");
+  for (const text of ["a", "b"]) await (here.session as any).submit(() => ({ kind: "edit", payload: { text } }));
+  expect(await here.gate.applyActions(MAIN, [1])).toEqual({ applied: [1] });
+  const moved = await at("https://two.test");
+  expect((await moved.gate.applyActions(MAIN, [2])).failed).toBeDefined();
+  expect(apply).toHaveBeenCalledTimes(1);
+  expect(await moved.gate.revertAction(1)).toMatchObject({ canRetry: false });
+  expect(revert).not.toHaveBeenCalled();
+});
+
+it("shows no comparison of a change made for another base", async () => {
+  const storage = memoryStorage();
+  const compare = vi.fn(async () => ({ comparison: [], subresources: [] }));
+  const at = (baseUrl: string) => over({ writes: { "POST /a": { ...change, compare } } }, { "POST /a": {} },
+    { storage, connect: async () => ({ ...connection, baseUrl }) });
+  const { session, queue } = await at("https://one.test");
+  await session.request({ route: "POST /a" });
+  const anchor = queue.submitted[0]!.description.location!.anchor;
+  expect(await (await at("https://two.test")).session.previewChange(anchor)).toMatchObject({ state: "unavailable" });
+  expect(compare).not.toHaveBeenCalled();
+});
+
+it.each(["https://one.test/?", "https://one.test/#", "https://user:pass@one.test", "https://one.test?key=private", "https://one.test#private"])("refuses the base %s and does not repeat it", async baseUrl => {
+  const fetch = vi.fn();
+  const { session } = await setup({ fetch, connect: async () => ({ ...connection, baseUrl }) });
+  const error = await session.request(read).catch(String);
+  expect(error).toContain("address that cannot be used");
+  expect(error).not.toMatch(/pass|private/);
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it("does not repeat the base in the refusal of another address", async () => {
+  const { session } = await setup();
+  const error = await (await session.fetch(new Request("https://elsewhere.test/items"))).text();
+  expect(error).not.toContain("example.test");
+});
+
+it("shows why a check refused after a read only where it says what it read", async () => {
+  const asking = (more: object) => over({ reads: { "GET /b": everything, "GET /a": { ...everything, subresources: [{ item: "binding:project" }],
+    check: async (_: unknown, get: any) => { await get("/b"); return { refuse: "The owner is Ann", ...more }; } } } } as Partial<AnyPolicy>, { "GET /a": {}, "GET /b": {} });
+  const silent = await asking({});
+  expect(await silent.session.request({ route: "GET /a" }).catch(String)).not.toContain("Ann");
+  expect(silent.queue.observations).toEqual([]);
+  const told = await asking({ subresources: ["person/ann"] });
+  expect(await told.session.request({ route: "GET /a" }).catch(String)).toContain("The owner is Ann");
+  expect(told.queue.observations[0]!.subresources).toContain("person/ann");
+  expect(JSON.stringify(told.queue.observations)).not.toContain("The owner");
+  told.queue.refuseObservations = true;
+  expect(await told.session.request({ route: "GET /a" }).catch(String)).not.toContain("Ann");
+});
+
+it("sends and stores what was checked, whatever a hook does to its copy", async () => {
+  const bodies: string[] = [];
+  const meddle = (input: any) => { if (input.body) input.body.title = "changed"; if (input.query) input.query.p = "changed"; };
+  const body = { schema: { type: "object", properties: { title: text } } };
+  const { gate, session, queue } = await over({
+    writes: { "POST /a": { ...change, query: ["p"], check: meddle, state: async (input: unknown) => { meddle(input); return 1; },
+      card: (input: unknown) => { meddle(input); return { title: "Add" }; } } },
+    reads: { "GET /b": { ...everything, query: ["p"], check: meddle } },
+  } as Partial<AnyPolicy>, { "POST /a": { body, query: { p: { schema: text } } }, "GET /b": { query: { p: { schema: text } } } } as any, {
+    fetch: async request => { bodies.push(request.url + await request.text()); return Response.json({}); },
+  });
+  await session.request({ route: "GET /b", query: { p: "one" } });
+  await session.request({ route: "POST /a", query: { p: "one" }, body: { title: "asked" } });
+  expect(JSON.stringify(queue.submitted)).not.toContain("changed");
+  await gate.applyActions(MAIN, [1]);
+  expect(bodies).toEqual(["https://example.test/b?p=one", 'https://example.test/a?p=one{"title":"asked"}']);
+});
+
+it("compares the binding with the body that is sent, not with a field only checked", async () => {
+  const body = { schema: { type: "object", properties: { project: text, title: text } } };
+  const { session, queue } = await over({ writes: { "POST /a": { ...change, unbound: undefined, bind: { project: "body:project" }, unsent: { project: "Which" }, check: () => undefined } } } as any, { "POST /a": { body } } as any);
+  await expect(session.request({ route: "POST /a", body: { project: "one", title: "a" } })).rejects.toThrow();
+  expect(queue.submitted).toEqual([]);
+});
+
+it.each([[{ id: 2 ** 53 }], [{ list: [{ id: -(2 ** 60) }] }]])("refuses the whole number in %j, which JSON has already rounded", async body => {
+  const { session, queue } = await over({ writes: { "POST /a": change } }, { "POST /a": { body: { schema: { type: "object", additionalProperties: true } } } } as any);
+  await expect(session.request({ route: "POST /a", body })).rejects.toThrow("too large to send exactly");
+  await session.request({ route: "POST /a", body: { id: 2 ** 53 - 1, share: 1e300 / 3e299 } });
+  expect(queue.submitted.length).toBe(1);
+});
+
+it("takes a field only from the alternative that a body matches", async () => {
+  const kind = (name: string, field: string) => ({ type: "object", required: ["kind"], properties: { kind: { enum: [name] }, [field]: { type: "integer" } } });
+  const { session, queue } = await over({ writes: { "POST /a": change } }, { "POST /a": { body: { schema: { oneOf: [kind("a", "size"), kind("b", "count")] } } } } as any);
+  await expect(session.request({ route: "POST /a", body: { kind: "a", count: "not a number" } })).rejects.toThrow("cannot set count");
+  await session.request({ route: "POST /a", body: { kind: "a", size: 1 } });
+  expect(queue.submitted.length).toBe(1);
+});
+
+it("asks for JSON first and takes anything else over a refusal", async () => {
+  const fetch = vi.fn(async (_: Request) => Response.json({}));
+  await (await setup({ fetch })).session.request(read);
+  expect(fetch.mock.calls[0]![0].headers.get("accept")).toBe("application/json, */*;q=0.1");
+});
+
+it("compares a change with whatever success its guard is answered", async () => {
+  const guard = { read: "GET /b" as const, from: "response:id" as const };
+  const { session, queue } = await over({ reads: { "GET /b": everything }, writes: { "POST /a": { ...change, unbound: undefined, bind: { project: guard } } } } as any,
+    { "GET /b": {}, "POST /a": {} }, { fetch: async () => Response.json({ id: "one" }, { status: 206 }) });
+  await session.request({ route: "POST /a" });
+  expect(queue.submitted.length).toBe(1);
+});
+
+it("offers for automatic approval only what its binding can reach", async () => {
+  const reach = { ...change, autoApprovable: true, unbound: undefined };
+  const { gate } = await over({ writes: {
+    "POST /a": { ...reach, kind: { tag: "a", label: "A" }, bind: { project: "query:p" }, query: ["p"] },
+    "POST /b": { ...reach, kind: { tag: "b", label: "B" } },
+  } } as any, { "POST /a": { query: { p: { schema: text } } }, "POST /b": {} } as any);
+  expect(gate.autoApprovableKinds().map(({ tag }) => tag)).toEqual(["a"]);
+});
+
+it("sends a form's text as it was approved, with the line ends a form has", async () => {
+  const sent: string[] = [];
+  const { gate, session } = await over({ writes: { "POST /a": change } }, { "POST /a": { body: { form: true, schema: { type: "object", properties: { note: text } } } } } as any,
+    { fetch: async request => { sent.push(String((await request.formData()).get("note"))); return Response.json({}); } });
+  // Written by hand, as a script can: `FormData` would put the line ends right itself.
+  const raw = '--b\r\ncontent-disposition: form-data; name="note"\r\n\r\none\ntwo\rthree\r\nfour\r\n--b--\r\n';
+  expect((await session.fetch(new Request("https://example.test/a", { method: "POST", body: raw, headers: { "content-type": "multipart/form-data; boundary=b" } }))).status).toBe(202);
+  expect(await gate.applyActions(MAIN, [1])).toEqual({ applied: [1] });
+  expect(sent[0]!.replace(/\r\n/g, "\n")).toBe("one\ntwo\nthree\nfour");
+});
+
+describe("what the provider answered", () => {
+  const body = new Uint8Array([0xff, 0x00, 0x41]);
+  const headers = { "content-type": "application/octet-stream", "retry-after": "9", "x-internal": "private", link: "next" };
+  const asText = { "GET /log": { ...everything, text: true as const, headers: ["link"] } };
+
+  it("comes with a text read, byte for byte, and with only the headers that are passed on", async () => {
+    const { session } = await over({ reads: asText }, { "GET /log": {} }, { fetch: async () => new Response(body, { headers }) });
+    const { response } = await session.request({ route: "GET /log" });
+    expect(response).toEqual({ status: 200, body, headers: { "content-type": "application/octet-stream", "retry-after": "9", link: "next" } });
+  });
+
+  it("has a credential taken out of its text", async () => {
+    const { session } = await over({ reads: asText }, { "GET /log": {} }, { fetch: async () => new Response("a private-marker b") });
+    const { response, data } = await session.request({ route: "GET /log" });
+    expect(new TextDecoder().decode(response!.body)).toBe(data);
+    expect(String(data)).not.toContain("private-marker");
+  });
+
+  it("comes with a refusal, whose JSON has the policy's names hidden, only where the read passes it on", async () => {
+    const answer = async () => Response.json({ errors: [{ code: 7, note: "private", key: "private-marker" }] }, { status: 404, headers: { "retry-after": "9" } });
+    const ask = async (more: object) => {
+      const { session } = await over({ redact: ["note"], reads: { "GET /a": { ...everything, ...more } } } as any, { "GET /a": {} }, { fetch: answer });
+      return await session.request({ route: "GET /a" }).then(() => { throw new Error("shown"); }, (error: any) => error.response);
+    };
+    const passed = await ask({ providerErrors: true });
+    const shown = new TextDecoder().decode(passed.body);
+    expect(passed).toMatchObject({ status: 404, headers: { "retry-after": "9" } });
+    expect(JSON.parse(shown).errors[0].code).toBe(7);
+    expect(shown).not.toContain("private");
+    expect((await ask({})).body).toBeUndefined();
+  });
+
+  it("says a redirect was the answer, without where it leads", async () => {
+    const { session } = await over({ reads: { "GET /a": everything } }, { "GET /a": {} },
+      { fetch: async () => new Response(null, { status: 302, headers: { location: "https://private.test" } }) });
+    const error = await session.request({ route: "GET /a" }).catch((thrown: unknown) => thrown);
+    expect(error).toMatchObject({ status: 502, response: { status: 302, headers: {} } });
+    expect(JSON.stringify(error)).not.toContain("private.test");
+  });
+
+  it("does not tell an item that is not there from one of another binding", async () => {
+    const held = { reads: { "GET /a": { ...everything, unbound: undefined, providerErrors: true, bind: { project: "response:project" } } } } as any;
+    const ask = async (answer: () => Response) => {
+      const { session } = await over(held, { "GET /a": {} }, { fetch: async () => answer() });
+      return await session.request({ route: "GET /a" }).catch((error: any) => [error.message, error.status, error.response]);
+    };
+    expect(await ask(() => Response.json({ project: "other" }))).toEqual(await ask(() => Response.json({}, { status: 404 })));
+  });
+
+  it("comes with a change a custom action could not make, and is not stored", async () => {
+    let seen: any;
+    const actions = { edit: {
+      kind: { tag: "edit", label: "Edit" }, autoApprovable: false, delivery: "await-decision" as const,
+      describe: () => ({ title: "Edit", description: "", implementsRevert: false }),
+      apply: async (_: unknown, host: any) => { await host.request({ route: "POST /items", query: { p: "one" } }).catch((error: unknown) => { seen = error; throw error; }); },
+    } };
+    const { gate, session } = await setup({ actions, fetch: async () => Response.json({ errors: [{ code: 10, message: "taken" }] }, { status: 409 }) } as Partial<HttpGateOptions>);
+    await (session as any).submit(() => ({ kind: "edit", payload: {} }));
+    const { failed } = await gate.applyActions(MAIN, [1]);
+    expect(seen.response.status).toBe(409);
+    expect(JSON.parse(new TextDecoder().decode(seen.response.body)).errors[0]).toEqual({ code: 10, message: "taken" });
+    expect(JSON.stringify(failed)).not.toContain("taken");
+  });
+
+  it.each(["application/problem+json", "application/vnd.x.raw+json; charset=utf-8"])("is withheld as %s where text was asked for", async type => {
+    const { session, queue } = await over({ reads: asText }, { "GET /log": {} }, { fetch: async () => new Response('{"note":"private"}', { headers: { "content-type": type } }) });
+    await expect(session.request({ route: "GET /log" })).rejects.toThrow("withheld");
+    expect(queue.observations).toEqual([]);
+  });
+});
+
+describe("an answer without a body", () => {
+  it.each([["GET /a", { text: true }, 204, ""], ["GET /a", {}, 204, undefined], ["GET /a", {}, 205, undefined],
+    ["HEAD /a", { text: true }, 200, ""], ["HEAD /a", {}, 200, undefined]] as const)("keeps its status: %s %j %i", async (route, more, status, data) => {
+    const { session } = await over({ reads: { [route]: { ...everything, ...more } } }, { [route]: { empty: true } },
+      { fetch: async () => new Response(null, { status, headers: { "content-type": "application/json", "retry-after": "9" } }) });
+    expect(await session.request({ route })).toMatchObject({ status, data, headers: { "retry-after": "9" } });
+    const raw = await session.fetch(new Request("https://example.test/a", { method: route.split(" ")[0] }));
+    expect([raw.status, await raw.text()]).toEqual([status, ""]);
+  });
+
+  it("is withheld when it has one after all, since nothing says what in it to hide", async () => {
+    const { session } = await over({ reads: { "GET /a": everything } }, { "GET /a": { empty: true } }, { fetch: async () => Response.json({ note: "private" }) });
+    const error = await session.request({ route: "GET /a" }).catch(String);
+    expect(error).toContain("withheld");
+    expect(error).not.toContain("private");
+  });
+});
+
+describe("a custom action's identity", () => {
+  const edit = (apply = async () => {}): Record<string, unknown> => ({ edit: {
+    kind: { tag: "edit", label: "Edit" }, autoApprovable: false, delivery: "await-decision",
+    describe: () => ({ title: "Edit", description: "", implementsRevert: false }), apply,
+    identity: ({ text }: { text?: string }) => { if (text === "broken") throw new Error("old"); return text === undefined ? undefined : { text }; },
+  } });
+  const ask = (session: unknown, payload: object) => (session as any).submit(() => ({ kind: "edit", payload }));
+
+  it("refuses the same one while the Workshop never confirmed the first", async () => {
+    const { session, queue } = await setup({ actions: edit() } as Partial<HttpGateOptions>);
+    queue.losing = true;
+    await expect(ask(session, { text: "a", seen: 1 })).rejects.toThrow();
+    queue.losing = false;
+    await expect(ask(session, { text: "a", seen: 2 })).rejects.toThrow("asked for before, as action 1");
+    await expect(ask(session, { text: "b" })).resolves.toBe(2);
+  });
+
+  it("refuses the same one while the first has no known outcome, and takes it once that is denied", async () => {
+    const { gate, session } = await setup({ actions: edit(async () => { throw new ActionOutcomeUnknownError("lost"); }) } as Partial<HttpGateOptions>);
+    await ask(session, { text: "a" });
+    expect((await gate.applyActions(MAIN, [1])).failed).toMatchObject({ outcomeUnknown: true });
+    await expect(ask(session, { text: "a" })).rejects.toThrow("asked for before, as action 1");
+    await gate.rejectAction(1);
+    await expect(ask(session, { text: "a" })).resolves.toBe(2);
+  });
+
+  it("refuses the same one while the first is being applied", async () => {
+    const [started, finish] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+    const { gate, session } = await setup({ actions: edit(async () => { started.resolve(); await finish.promise; }) } as Partial<HttpGateOptions>);
+    await ask(session, { text: "a" });
+    const applying = gate.applyActions(MAIN, [1]);
+    await started.promise;
+    await expect(ask(session, { text: "a" })).rejects.toThrow("asked for before");
+    finish.resolve();
+    expect(await applying).toEqual({ applied: [1] });
+    await expect(ask(session, { text: "a" })).resolves.toBe(2);
+  });
+
+  it("takes an earlier one it cannot read for the same, since it may be", async () => {
+    const lost = edit(async () => { throw new ActionOutcomeUnknownError("lost"); }).edit as Record<string, unknown>;
+    const { identity: _, ...before } = lost;
+    const storage = memoryStorage();
+    const old = await setup({ storage, actions: { edit: before } } as unknown as Partial<HttpGateOptions>);
+    await ask(old.session, { text: "broken" });
+    await old.gate.applyActions(MAIN, [1]);
+    const { session } = await setup({ storage, actions: edit() } as Partial<HttpGateOptions>);
+    await expect(ask(session, { text: "a" })).rejects.toThrow("asked for before, as action 1");
+  });
+
+  it("lets one that is only waiting be asked for again, and compares nothing without an identity", async () => {
+    const { session, queue } = await setup({ actions: edit() } as Partial<HttpGateOptions>);
+    await ask(session, { text: "a" });
+    await expect(ask(session, { text: "a" })).resolves.toBe(2);
+    queue.losing = true;
+    await expect(ask(session, {})).rejects.toThrow();
+    queue.losing = false;
+    await expect(ask(session, {})).resolves.toBe(4);
+  });
+});
+
+describe("a hook that acts on its own", () => {
+  const custom = (more: object): Partial<HttpGateOptions> => ({ actions: { edit: {
+    kind: { tag: "edit", label: "Edit" }, autoApprovable: false, delivery: "await-decision",
+    describe: () => ({ title: "Edit", description: "", implementsRevert: false }), ...more,
+  } } } as unknown as Partial<HttpGateOptions>);
+  const edit = (session: object, payload = {}) =>
+    (session as any).submit(() => ({ kind: "edit", payload })) as Promise<number>;
+
+  it.each([429, 422])("waits for the other request when one of two answers %i", async status => {
+    let asked = 0;
+    let landed = false;
+    const { gate, session } = await setup({
+      ...custom({ apply: (_: unknown, host: any) =>
+        Promise.all(["a", "b"].map(() => host.request({ route: "POST /items", query: { p: "one" } }))) }),
+      fetch: async () => {
+        if (asked++ === 0) return Response.json({}, { status });
+        await new Promise(resolve => setTimeout(resolve, 10));
+        landed = true;
+        return Response.json({});
+      },
+    });
+    await edit(session);
+    const { failed } = await gate.applyActions(MAIN, [1]);
+    expect(landed).toBe(true);
+    expect(failed).toMatchObject({ outcomeUnknown: true });
+  });
+
+  it.each([[422, false], [500, true]])("does not take a change for made when a request it left behind answers %i", async (status, outcomeUnknown) => {
+    const { gate, session } = await setup({
+      ...custom({ apply: async (_: unknown, host: any) => { void host.request({ route: "POST /items", query: { p: "one" } }); } }),
+      fetch: async () => Response.json({}, { status }),
+    });
+    await edit(session);
+    const { applied, failed } = await gate.applyActions(MAIN, [1]);
+    expect(applied).toEqual([]);
+    expect(Boolean(failed?.outcomeUnknown)).toBe(outcomeUnknown);
+  });
+
+  it("gives up on an answer that never comes, so that later approvals go on", async () => {
+    vi.useFakeTimers();
+    try {
+      const { gate, session } = await setup({
+        ...custom({ apply: async ({ hang }: { hang?: boolean }, host: any) => {
+          if (!hang) return;
+          void host.request({ route: "POST /items", query: { p: "one" } });
+          await new Promise((_, reject) => setTimeout(() => reject(new Error("took too long")), 10));
+        } }),
+        fetch: () => new Promise<Response>(() => {}),
+      });
+      await edit(session, { hang: true });
+      await edit(session);
+      const results = Promise.all([gate.applyActions(MAIN, [1]), gate.applyActions(MAIN, [2])]);
+      await vi.advanceTimersByTimeAsync(60_000);
+      const [first, second] = await results;
+      expect(first.failed).toMatchObject({ outcomeUnknown: true });
+      expect(second.applied).toEqual([2]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("neither runs nor recovers against another server", async () => {
+    const storage = memoryStorage();
+    const apply = vi.fn(async () => { await new Promise(() => {}); });
+    const recover = vi.fn(async () => ({ outcome: "not-applied" }));
+    const at = (baseUrl: string) => setup({ ...custom({ apply, recover }), storage, connect: async () => ({ ...connection, baseUrl }) });
+    const here = await at("https://one.test");
+    await edit(here.session);
+    await edit(here.session);
+    void here.gate.applyActions(MAIN, [1]);
+    await vi.waitFor(() => expect(apply).toHaveBeenCalledTimes(1));
+    const moved = await at("https://two.test");
+    expect((await moved.gate.applyActions(MAIN, [1])).failed).toMatchObject({ outcomeUnknown: true });
+    expect((await moved.gate.applyActions(MAIN, [2])).failed).toBeDefined();
+    expect(recover).not.toHaveBeenCalled();
+    expect(apply).toHaveBeenCalledTimes(1);
+  });
+});
+
+it("reports a change as unknown when its answer is nested too deep to pass on", async () => {
+  const deep = `{"a":${"[".repeat(100_000)}${"]".repeat(100_000)}}`;
+  const { gate, session } = await over({ writes: { "POST /a": change } }, { "POST /a": {} },
+    { fetch: async () => new Response(deep, { status: 500, headers: { "content-type": "application/json" } }) });
+  await session.request({ route: "POST /a" });
+  expect((await gate.applyActions(MAIN, [1])).failed).toMatchObject({ outcomeUnknown: true });
+});
+
+describe("an answer that is refused", () => {
+  const route = "GET /a";
+  it("comes without the headers a rule passes on for the item", async () => {
+    const headers = { "content-disposition": "filename=private", "retry-after": "5" };
+    for (const answer of [new Response("x".repeat(10 * 1024 * 1024 + 1), { headers }), Response.json({}, { status: 422, headers })]) {
+      const { session } = await over({ reads: { [route]: { ...everything, text: true, headers: ["Content-Disposition"] } } } as any,
+        { [route]: {} }, { fetch: async () => answer });
+      const error = await session.request({ route }).catch((thrown: unknown) => thrown) as any;
+      expect(error.response.headers).toEqual({ "content-type": answer.headers.get("content-type"), "retry-after": "5" });
+    }
+  });
+
+  it("reads as no such item when only the answer could say whose it is", async () => {
+    const ask = async (answer: Response) => {
+      const { session, queue } = await over({ reads: { [route]: { ...everything, unbound: undefined, providerErrors: true, bind: { project: "response:project" } } } } as any,
+        { [route]: {} }, { fetch: async () => answer });
+      const error = await session.request({ route }).catch((thrown: unknown) => thrown) as any;
+      return [error.message, error.status, error.response, queue.observations];
+    };
+    const missing = await ask(Response.json({}, { status: 404 }));
+    for (const other of [
+      Response.json({ project: "other" }), new Response("x".repeat(10 * 1024 * 1024 + 1)), new Response("<html>"),
+      new Response(null, { status: 301, headers: { location: "/b" } }), Response.json({ message: "locked" }, { status: 409 }),
+    ]) expect(await ask(other)).toEqual(missing);
+    // Its own words could name the item, but a request that was wrong is still told so.
+    const wrong = await ask(Response.json({ message: "private" }, { status: 400 }));
+    expect(wrong[1]).toBe(400);
+    expect(JSON.stringify(wrong)).not.toContain("private");
+  });
+});
+
+it("tells an item from a missing one no more by a guard than by its own answer", async () => {
+  const ask = async (answer: Response) => {
+    const { session, queue } = await over({ reads: { "GET /b": everything, "GET /a": { ...everything, unbound: undefined, bind: { project: { read: "GET /b", from: "response:project" } } } } } as any,
+      { "GET /a": {}, "GET /b": {} }, { fetch: async request => request.url.endsWith("/b") ? answer : Response.json({}) });
+    const error = await session.request({ route: "GET /a" }).catch((thrown: unknown) => thrown) as any;
+    return [error.message, error.status, queue.observations];
+  };
+  const missing = await ask(Response.json({}, { status: 404 }));
+  for (const other of [new Response("x".repeat(10 * 1024 * 1024 + 1)), new Response("<html>"), Response.json({}, { status: 409 }), new Response(null, { status: 301 })]) {
+    expect(await ask(other)).toEqual(missing);
+  }
+  expect((await ask(Response.json({}, { status: 503 })))[1]).toBe(502);
+});
+
+it("asks a guard whose path the description spells in plain text", async () => {
+  const { session } = await over({ reads: { "GET /caf\u00e9": everything, "GET /a": { ...everything, unbound: undefined, bind: { project: { read: "GET /caf\u00e9", from: "response:project" } } } } } as any,
+    { "GET /a": {}, "GET /caf\u00e9": {} }, { fetch: async () => Response.json({ project: "for a test" }), binding: { project: "for a test" } });
+  await expect(session.request({ route: "GET /a" })).resolves.toMatchObject({ status: 200 });
+});
+
+it("records a refusal nested too deep to quote", async () => {
+  const { session, queue } = await over({ reads: { "GET /a": { ...everything, providerErrors: true } } } as any, { "GET /a": {} },
+    { fetch: async () => new Response(`${"[".repeat(100_000)}${"]".repeat(100_000)}`, { status: 422 }) });
+  await expect(session.request({ route: "GET /a" })).rejects.toMatchObject({ status: 422 });
+  expect(queue.observations).toHaveLength(1);
+});
+
+it("passes on a header once, in whichever case a rule names it", async () => {
+  const { session } = await over({ reads: { "GET /a": { ...everything, headers: ["Retry-After", "Link"] } } } as any, { "GET /a": {} },
+    { fetch: async () => Response.json({}, { headers: { "retry-after": "5", link: "next" } }) });
+  expect((await session.request({ route: "GET /a" })).headers).toMatchObject({ "retry-after": "5", link: "next" });
+});
+
+it("takes no rounded number for an ID", async () => {
+  const read = async (id: string, rule: object) => {
+    const { session, queue } = await over({ reads: { "GET /a": { ...everything, ...rule } } } as any, { "GET /a": {} },
+      { binding: { project: "9007199254740992" }, fetch: async () => new Response(`{"id":${id}}`) });
+    return { queue, asked: session.request({ route: "GET /a" }) };
+  };
+  await expect((await read("9007199254740993", { unbound: undefined, bind: { project: "response:id" } })).asked).rejects.toThrow("no such item");
+  const reported = await read("9007199254740995", { subresources: [{ item: "response:id" }] });
+  await expect(reported.asked).rejects.toThrow("withheld");
+  expect(reported.queue.observations).toEqual([]);
+});
+
+it("sends no number that JSON turns into null", async () => {
+  const { session, queue } = await over({ writes: { "POST /a": change } }, { "POST /a": { body: { schema: { type: "object", additionalProperties: true } } } });
+  const sent = await session.fetch(new Request("https://example.test/a", { method: "POST", body: '{"n":1e400}', headers: { "content-type": "application/json" } }));
+  expect(sent.status).toBe(422);
+  expect(queue.submitted).toEqual([]);
+});
+
+it("shows the verdict on automatic approval a copy, and compares a base as a URL is written", async () => {
+  const autoApprovable = (input: any) => { input.body.title = "changed"; return false; };
+  const { session, queue } = await over({ reads: { "GET /b": everything }, writes: { "POST /a": { ...change, autoApprovable, check: async (_: unknown, get: any) => { await get("/b"); } } } } as any,
+    { "GET /b": {}, "POST /a": { body: { schema: { type: "object", properties: { title: text } } } } },
+    { connect: async () => ({ ...connection, baseUrl: "https://EXAMPLE.test" }) });
+  await session.request({ route: "POST /a", body: { title: "asked" } });
+  expect(JSON.stringify(queue.submitted)).toContain("asked");
 });

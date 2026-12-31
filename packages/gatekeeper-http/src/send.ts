@@ -31,14 +31,31 @@ export type Outgoing = { method: string; url: string; body?: BodyInit; contentTy
 /** The most of an answer to hold. */
 export const MAX_RESPONSE_BYTES = 10 * 1024 * 1024;
 
-/** What came back. `text` is `undefined` when it was over the limit, which does not mean it failed. */
-export type Answer = { status: number; headers: Headers; text: string | undefined };
+/** What came back. `text` and `bytes` are `undefined` when it was over the limit, which does not mean it failed. */
+export type Answer = { status: number; headers: Headers; text: string | undefined; bytes: Uint8Array | undefined };
+
+/**
+ * What the provider answered, as far as the gate passes it on: never the credentials, no header but
+ * its type, its rate limits and those the route lists, and no body where one would show what the
+ * gate hides. A read of text has the bytes as they came. A refusal has its JSON with the hidden
+ * fields hidden, for a read only where the route sets `providerErrors`. JSON of a success is `data`.
+ */
+export type ProviderResponse = { status: number; headers: Readonly<Record<string, string>>; body?: Uint8Array };
+
+const RESPONSE_HEADERS = ["retry-after", "ratelimit", "ratelimit-policy", "x-ratelimit-reset", "x-ratelimit-remaining"];
+
+/** The headers of an answer that a caller may see: those of a rate limit, and `more`. */
+export const passedHeaders = (from: Headers, more: readonly string[] = []): Record<string, string> =>
+  Object.fromEntries([...RESPONSE_HEADERS, ...more].map(name => name.toLowerCase()).flatMap(name => from.has(name) ? [[name, from.get(name)!]] : []));
+
+/** Whether a media type is JSON, by its own name or by the `+json` it ends in. */
+export const isJsonType = (type: string | null): boolean => /^[^;]*[/+]json\s*(?:;|$)/i.test(type ?? "");
 
 /** Sends one request with the credentials, once, and returns the answer without any echo of them. */
 export async function send(out: Outgoing, connection: Connection, fetch: Fetch): Promise<Answer> {
   // Built here rather than copied from the caller, whose own headers could override the method or
   // name another tenant.
-  const headers = new Headers({ accept: out.accept ?? "application/json" });
+  const headers = new Headers({ accept: out.accept ?? "application/json, */*;q=0.1" });
   for (const [name, value] of Object.entries(connection.headers)) headers.set(name, value);
   // The type belongs to the body, which was approved with it. `fetch` writes that of a form itself.
   if (out.body !== undefined) headers.delete("content-type");
@@ -55,16 +72,18 @@ export async function send(out: Outgoing, connection: Connection, fetch: Fetch):
   }
   try {
     const bytes = await readBytesCapped(response, MAX_RESPONSE_BYTES);
-    const text = clean(new TextDecoder().decode(bytes), connection.secrets);
-    return { status: response.status, headers: safeHeaders, text };
+    const plain = new TextDecoder().decode(bytes);
+    const text = clean(plain, connection.secrets);
+    // As they came unless a credential was taken out, since text cannot hold every file's bytes.
+    return { status: response.status, headers: safeHeaders, text, bytes: text === plain ? bytes : new TextEncoder().encode(text) };
   } catch (error) {
     if (!(error instanceof ResponseTooLargeError)) throw error;
-    return { status: response.status, headers: safeHeaders, text: undefined };
+    return { status: response.status, headers: safeHeaders, text: undefined, bytes: undefined };
   }
 }
 
 /** Whether the provider refused for now, having done nothing. Some say so with a 403, in a header or only in words. */
-export const isLimited = ({ status, headers, text = "" }: Answer): boolean => status === 429 || (status === 403 && (
+export const isLimited = ({ status, headers, text = "" }: Omit<Answer, "bytes">): boolean => status === 429 || (status === 403 && (
   headers.has("retry-after") || /rate limit/i.test(text)
   || ["x-ratelimit-remaining", "ratelimit-remaining"].some(name => headers.get(name) === "0")));
 
@@ -72,7 +91,7 @@ export const isLimited = ({ status, headers, text = "" }: Answer): boolean => st
  * Whether the provider says there is no such item, or none for this account. Taking a rate limit for
  * that would drop an approved change that only had to wait.
  */
-export const saysMissing = (answer: Answer): boolean =>
+export const saysMissing = (answer: Omit<Answer, "bytes">): boolean =>
   answer.status === 404 || answer.status === 410 || (answer.status === 403 && !isLimited(answer));
 
 /** Removes the credentials from an answer, also where its JSON spells them with escapes. */
@@ -102,5 +121,8 @@ export async function follow(
 }
 
 /** The URL a connection's paths are under, without a trailing slash. */
-export const baseOf = (connection: Connection, baseUrl: string): string =>
-  (connection.baseUrl ?? baseUrl).replace(/\/$/, "");
+export function baseOf(connection: Connection, baseUrl: string): string {
+  const base = connection.baseUrl ?? baseUrl;
+  // As a request's own URL is written, with its host in lower case, since the two are compared.
+  return (URL.parse(base)?.href ?? base).replace(/\/$/, "");
+}

@@ -19,6 +19,8 @@ export type FormRequest = { [name: string]: Json | FormFile[] | undefined };
 /** Where the plugin says each part of a method's request goes. */
 export type CallShape = {
   route: string;
+  /** It queues a change, so what it returns is the receipt. */
+  change?: true;
   path?: readonly string[];
   query?: readonly string[];
   /** `fields`: whatever is left is the body. `whole`: the body is under `body`, as one value. */
@@ -65,10 +67,10 @@ export async function call(session: GateCaller, shape: CallShape, request: FormR
   // Dropped, it would look as if it had been heeded.
   if (left.size > 0) throw new NotSent(`this takes no "${[...left.keys()].join('", "')}"`);
 
-  const { status, data, headers } = await session.request({
+  const { data, headers } = await session.request({
     route: shape.route, path, query, ...(body !== undefined && { body }), ...(files && { files }),
   });
-  if (!shape.route.startsWith("GET ") && status === 202 && (data as { queued?: unknown } | null)?.queued === true) return data;
+  if (shape.change) return data;
   return {
     data,
     ...(shape.headers && { headers: Object.fromEntries(shape.headers.flatMap(name => {

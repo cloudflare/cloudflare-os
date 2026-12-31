@@ -12,17 +12,17 @@ import type {
   ActionJournal, ActionRejection, JournalEntry, TaggedAction,
 } from "@gadgets/gatekeeper-kit/actions";
 import type { AnyAction, GateActions, RevertOutcome } from "./custom";
-import { checkBounds, checkPins, OutOfBounds, reader, refusalOf } from "./bounds";
+import { checkBounds, checkPins, OutOfBounds, reader, refusalOf, Unproven } from "./bounds";
 import { bindingNames, bindSources, type Binding, type Compared, type Comparison, type Input, type Read, type ReadRule, type Source, type Subresource } from "./policy";
 import { HIDDEN, redact } from "./redact";
-import { encodeBody, fillPath, MissingValue, misnamed, parseRequest, subresourceIds, type Limits, type Parsed, type QueryRule, type Values } from "./routes";
+import { encodeBody, fillPath, MissingValue, misnamed, parseRequest, subresourceIds, withoutUnsent, type Limits, type Parsed, type QueryRule, type Values } from "./routes";
 import { canonical } from "./schema";
-import { baseOf, follow, NotSent, saysMissing, send, type Connection, type Fetch } from "./send";
+import { baseOf, follow, isJsonType, isLimited, NotSent, passedHeaders, saysMissing, send, type Connection, type Fetch, type ProviderResponse } from "./send";
 import {
-  asPending, createWrites, parse, pendingId, PENDING_ID, providerDetail, whileAsked, type GateDeps, type QueuedWrite,
+  asPending, createWrites, lent, parse, pendingId, PENDING_ID, providerDetail, refusalBody, whileAsked, type GateDeps, type QueuedWrite,
 } from "./writes";
 
-export { NotSent, type Connection, type Fetch } from "./send";
+export { NotSent, type Connection, type Fetch, type ProviderResponse } from "./send";
 export type { CompiledRoutes, Limits, UploadedFile } from "./routes";
 export type { QueuedWrite } from "./writes";
 export { Retry, SendFailed, type AnyAction, type GateAction, type GateActions, type GateHost, type RevertOutcome } from "./custom";
@@ -57,7 +57,11 @@ export type GateCall = {
   /** Files of a form, whose other fields are in `body`. */
   files?: { field: string; name: string; type: string; bytes: Uint8Array }[];
 };
-export type GateReply = { status: number; data: unknown; headers: Record<string, string> };
+export type GateReply = {
+  status: number; data: unknown; headers: Record<string, string>;
+  /** What the provider answered, for one that was asked: a change that was only queued has none. */
+  response?: ProviderResponse;
+};
 
 /** What the page an approval card opens shows about its change. */
 export type ChangePreview =
@@ -65,6 +69,10 @@ export type ChangePreview =
   /** Approved, denied or never there. */
   | { state: "settled" }
   | { state: "unavailable"; reason: string };
+
+/** What was read. `subresources` names whose data it is, or is `[]` where it is only `everyRead`'s: left out, nobody could tell. */
+export type Observed = ObservationDescription & { subresources: string[] };
+type Seen = { response?: ProviderResponse };
 
 /** What one caller holds. Dispose it with the session: nothing it started is recorded or sent after. */
 export type GateSession<M extends Record<string, unknown> = {}> = Disposable & {
@@ -92,24 +100,27 @@ export type GateSession<M extends Record<string, unknown> = {}> = Disposable & {
    * Reports a read made beside the gate, such as of a log or a git pack, adding the policy's
    * `everyRead`. Call it before showing any of the answer: it throws once the session has ended.
    */
-  observe(description: ObservationDescription): Promise<void>;
+  observe(description: Observed): Promise<void>;
   /**
    * Makes several reads and reports them as one, for a method whose answer takes more than one or is
    * reworked before it is shown. `run` gives the report and the answer. Every ID the reads found is
    * added to the report, and nothing is returned until the workspace allows it. A read whose error
    * `run` catches counts too. Do not show anything from inside `run`.
    */
-  readTogether<T>(run: (gate: GateCaller) => Promise<{ report: ObservationDescription; answer: T }>): Promise<T>;
+  readTogether<T>(run: (gate: GateCaller) => Promise<{ report: Observed; answer: T }>): Promise<T>;
 };
 
 /** Why `request` failed, with the HTTP status a caller of `fetch` would see. */
 export class Refused extends Error {
   readonly status: number;
+  /** What the provider answered, where that is why and it was asked. */
+  readonly response?: ProviderResponse;
 
-  constructor(message: string, status: number) {
+  constructor(message: string, status: number, response?: ProviderResponse) {
     super(message);
     this.name = "Refused";
     this.status = status;
+    if (response) this.response = response;
   }
 }
 
@@ -142,7 +153,6 @@ function valuesIn({ path, ...rest }: Input): unknown[] {
 const LIMITS: Limits = { maxBodyBytes: 5 * 1024 * 1024, maxFiles: 20 };
 // Not a 401, 403, 408, 429 or 5xx, which clients take as a reason to sign in again or to retry.
 const REFUSED = 422;
-const RESPONSE_HEADERS = ["retry-after", "ratelimit", "ratelimit-policy", "x-ratelimit-reset", "x-ratelimit-remaining"];
 
 const refusal = (why: string, status = REFUSED): Response =>
   Response.json({ error: `Not sent: ${why}.` }, { status });
@@ -166,6 +176,11 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
         throw new NotSent(`the ${options.policy.provider} sign-in could not be read. Try again`);
       }
       if (!connection) throw new NotSent(`the ${options.policy.provider} account is disconnected. Ask the user to reconnect it`);
+      const base = URL.parse(baseOf(connection, options.policy.baseUrl));
+      // A credential kept in the address would be sent, stored and shown as part of every request.
+      if (!base || base.username || base.password || /[?#]/.test(base.href)) {
+        throw new NotSent(`the ${options.policy.provider} account has an address that cannot be used. Ask the user to reconnect it`);
+      }
       return connection;
     },
   };
@@ -230,14 +245,17 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
     }
 
     /** Refuses, recording it first when the reason comes from something that was read. */
-    async function refuse(why: string, read: { used: boolean }, ids: readonly string[] | undefined, authorize: Report): Promise<Response> {
+    async function refuse(
+      { refuse: why, subresources }: { refuse: string; subresources?: readonly string[] }, read: { used: boolean },
+      ids: readonly string[] | undefined, authorize: Report,
+    ): Promise<Response> {
       if (read.used) {
-        // Without the IDs of what the reason may quote, no one can be checked for access to it.
-        if (!ids) return refusal("what is live rules it out");
+        // The hook can have read anything. Only it knows whose data its reason quotes.
+        if (!subresources) return refusal("what is live rules it out");
         try {
           await authorize({
-            title: "What is live, to check a request", description: `The request was refused. ${why}`,
-            subresources: [...everyRead, ...ids],
+            title: "What is live, to check a request", description: "The request was refused.",
+            subresources: [...new Set([...everyRead, ...ids ?? [], ...subresources])],
           });
         } catch {
           return refusal("the workspace may not show why");
@@ -246,7 +264,7 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
       return refusal(why);
     }
 
-    async function answerRead(connection: Connection, parsed: Parsed, rule: ReadRule<unknown, unknown>, authorize: Report): Promise<Response> {
+    async function answerRead(connection: Connection, parsed: Parsed, rule: ReadRule<unknown, unknown>, authorize: Report, seen: Seen): Promise<Response> {
       // Listed before the provider is asked: a change approved while this read runs then shows for a
       // moment as both, never as neither, which would have the caller ask for it again.
       // Only what could still be sent under this sign-in: another account's answer is not what a change
@@ -254,12 +272,14 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
       const waiting = session.pending().filter(({ id, action }) => action.kind.includes(" ")
         && writes.isCurrent(id, action.payload, connection));
       const read = reader(connection, policy, sending, routes);
+    // Apart from the bindings' reads, which no reason can quote.
+    const asked = reader(connection, policy, sending, routes);
       const values: Values = { input: parsed.input, binding };
       await checkBounds(rule, parsed.compiled, policy, values, read);
       await checkPins(policy, binding, read);
       const ofRequest = requestIds(rule.subresources, values);
-      const refused = refusalOf(await rule.check?.(parsed.input as never, read, binding));
-      if (refused !== undefined) return refuse(refused, read, ofRequest, authorize);
+      const refused = refusalOf(await rule.check?.(lent(parsed.input), asked, binding));
+      if (refused !== undefined) return refuse(refused, asked, ofRequest, authorize);
 
       const [method] = parsed.compiled.route.split(" ");
       let answer = await send({
@@ -270,7 +290,12 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
       if (rule.redirectTo && answer.status >= 300 && answer.status < 400) {
         answer = await follow(answer.headers.get("location"), rule.redirectTo, connection, sending) ?? answer;
       }
-      const { status, headers, text } = answer;
+      const { status, headers, text, bytes } = answer;
+      // The rule's own headers can describe the item, such as its file name, so
+      // they go only with an answer that is reported as the item's.
+      const see = (body?: Uint8Array, more: readonly string[] = []): void => {
+        seen.response = { status, headers: passedHeaders(headers, ["content-type", ...more]), ...(body && { body }) };
+      };
       const title = sanitizeTitle(fillTitle(rule.title, parsed.input));
       const details = buildDescription("This only reads. Nothing was changed.")
         .inline("Request", `${parsed.compiled.route}`).inline("Response", `HTTP ${status}`);
@@ -281,29 +306,39 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
         return authorize({ title, description, fields, subresources: [...everyRead, ...ids] });
       };
 
+      // Where only the answer tells whose the item is, one that cannot be read is
+      // refused as if there were none: being too large, moved or not JSON says it
+      // exists. A malformed request or an outage is no answer about an item.
+      const byAnswer = bindSources(rule.bind).some(([name, source]) =>
+        typeof source === "string" && source.startsWith("response:") && binding[name] !== undefined);
+      const about = !isLimited({ status, headers, text }) && status < 500 && ![400, 401, 422].includes(status);
+      if (byAnswer && about && (text === undefined || status >= 300)) throw new OutOfBounds();
       if (status < 200 || status >= 300) {
         const missing = saysMissing({ status, headers, text });
         // What it says can be about the item. One that is not there is never named: that would shut
-        // out everyone who cannot be shown to have access to it.
-        const detail = rule.providerErrors && !missing && ofRequest ? providerDetail(text, policy) : "";
+        // out everyone who cannot be shown to have access to it. So it is passed on only where the
+        // rule has no item to name.
+        const says = rule.providerErrors && !byAnswer && ofRequest !== undefined && (!missing || ofRequest.length === 0);
+        const detail = says ? providerDetail(text, policy) : "";
         await record(detail ? ofRequest! : []);
-        if (status >= 300 && status < 400) return refusal(`${policy.provider} answered with a redirect, which is not followed`, 502);
-        // The same answer as for an item of another binding, which only its content tells apart.
-        const byAnswer = bindSources(rule.bind).some(([name, source]) =>
-          typeof source === "string" && source.startsWith("response:") && binding[name] !== undefined);
-        if (missing && byAnswer) throw new OutOfBounds();
+        if (status >= 300 && status < 400) {
+          see();
+          return refusal(`${policy.provider} answered with a redirect, which is not followed`, 502);
+        }
+        see(says ? refusalBody(text, policy) : undefined);
         return Response.json({ error: `${policy.provider} answered HTTP ${status}${detail}` },
-          { status, headers: pick(headers, RESPONSE_HEADERS) });
+          { status, headers: passedHeaders(headers) });
       }
       if (text === undefined) {
         await record([]);
+        see();
         return refusal("the answer is too large. Ask for less at a time", 413);
       }
       let shown: unknown;
       let ids: string[];
       if (rule.text) {
         // A provider that answers one route with either would get its fields past `redact` this way.
-        if (/^application\/json\b/i.test(headers.get("content-type") ?? "")) {
+        if (text !== "" && isJsonType(headers.get("content-type"))) {
           throw new NotSent(`${policy.provider} answered with JSON where text was asked for, so it was withheld`);
         }
         ids = reportedIds(rule.subresources, values, text);
@@ -313,19 +348,24 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
         try {
           data = text === "" ? undefined : JSON.parse(text);
         } catch {
+          if (byAnswer) throw new OutOfBounds();
           throw new NotSent(`${policy.provider} did not answer with JSON, so it was withheld`);
+        }
+        // Nothing the compiler could look through for credentials.
+        if (parsed.compiled.empty && data !== undefined) {
+          throw new NotSent(`${policy.provider} answered with a body that its description does not have, so it was withheld`);
         }
         await checkBounds(rule, parsed.compiled, policy, { ...values, response: data ?? null }, read);
         // From the answer as it came: an overlay can move an item elsewhere, and hiding can hide an ID.
         ids = reportedIds(rule.subresources, values, data);
         for (const { id, action: { payload } } of waiting) {
-        // One left over from an earlier release, whose route is gone. It is refused when it is applied.
-        if (!own(policy.writes ?? {}, payload.route)) continue;
+          // One left over from an earlier release, whose route is gone. It is refused when it is applied.
+          if (!own(policy.writes ?? {}, payload.route)) continue;
           const { overlay = {}, subresources = [] } = writes.ruleOf(payload.route);
           const show = own(overlay, parsed.compiled.route) as ((...given: unknown[]) => unknown) | undefined;
           if (!show || !agrees(payload.input.path, parsed.input.path)) continue;
           const copy = structuredClone(data);
-          const next = show(copy, asPending(id, payload), parsed.input) ?? copy;
+          const next = show(copy, structuredClone(asPending(id, payload)), structuredClone(parsed.input)) ?? copy;
           // Reported anyway, an edit of a private item would keep people from every list it is not in.
           if (canonical(next) === canonical(data)) continue;
           data = next;
@@ -337,7 +377,8 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
       // Neither says that an item another read vouched for is still where it was.
       if (bindSources(rule.bind).some(([, source]) => typeof source !== "string")) await checkBounds(rule, parsed.compiled, policy, values, read);
       await record(ids);
-      const passed = pick(headers, [...RESPONSE_HEADERS, ...(rule.headers ?? [])]);
+      see(rule.text ? bytes : undefined, rule.headers);
+      const passed = passedHeaders(headers, rule.headers);
       // These statuses allow no body, not even an empty one.
       if (rule.text) return new Response(status === 204 || status === 205 ? null : shown as string, { status, headers: { ...passed, "content-type": "text/plain" } });
       return shown === undefined ? new Response(null, { status, headers: passed })
@@ -347,13 +388,17 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
     async function queueWrite(connection: Connection, parsed: Parsed, authorize: Report, together: boolean): Promise<Response> {
       const rule = writes.ruleOf(parsed.compiled.route);
       const read = reader(connection, policy, sending, routes);
+    // Apart from the bindings' reads, which no reason can quote.
+    const asked = reader(connection, policy, sending, routes);
       const values = { input: parsed.input, binding };
+      // A field that is only checked does not reach the provider, so it cannot say where the change goes.
+      const sent = { input: { ...parsed.input, ...(rule.unsent && { body: withoutUnsent(parsed.input.body, rule.unsent, parsed.compiled) }) }, binding };
       const ids = (rule.subresources ?? []).flatMap(one => subresourceIds(one, values));
-      await checkBounds(rule, parsed.compiled, policy, values, read);
+      await checkBounds(rule, parsed.compiled, policy, sent, read);
       await checkPins(policy, binding, read);
-      const refused = refusalOf(await rule.check?.(parsed.input as never, read, binding));
-      if (refused !== undefined) return refuse(refused, read, rule.subresources && ids, authorize);
-      const state = await rule.state?.(parsed.input as never, read, binding);
+      const refused = refusalOf(await rule.check?.(lent(parsed.input), asked, binding));
+      if (refused !== undefined) return refuse(refused, asked, rule.subresources && ids, authorize);
+      const state = await rule.state?.(lent(parsed.input), read, binding);
       // It would stay queued if what was read with it may then not be shown. Last, since asking for a
       // change that its `check` always refuses is how a caller has one checked without queueing it.
       if (together) throw new NotSent("a change cannot be queued while reads are made together");
@@ -361,7 +406,7 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
       return Response.json(queued, { status: 202 });
     }
 
-    async function answer(request: Request, report: Report, snapshot?: Connection, named?: string): Promise<Response> {
+    async function answer(request: Request, report: Report, snapshot?: Connection, named?: string, seen: Seen = {}): Promise<Response> {
       try {
         live();
         const connection = snapshot ?? await connect();
@@ -369,12 +414,14 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
         if ("refuse" in asked) return refusal(asked.refuse, asked.status);
         if (named !== undefined && asked.compiled.route !== named) return refusal(misnamed(named, asked.compiled.route));
         const rule = own(policy.reads, asked.compiled.route);
-        return await (rule ? answerRead(connection, asked, rule, report) : queueWrite(connection, asked, report, report !== authorize));
+        return await (rule ? answerRead(connection, asked, rule, report, seen) : queueWrite(connection, asked, report, report !== authorize));
       } catch (error) {
         if (error instanceof OutOfBounds) return refusal(error.message, 404);
         if (error instanceof NotSent) return refusal(error.message);
         deps.onError?.(new Error("Gate request failed."));
-        if (error instanceof MissingValue) return refusal("whose data the answer is could not be told, so it was withheld");
+        // As a missing item is refused, or the difference would say that this one exists.
+      if (error instanceof Unproven) return refusal(new OutOfBounds().message, 404);
+      if (error instanceof MissingValue) return refusal("whose data the answer is could not be told, so it was withheld");
         // The cause can quote what a check read, or a request with its credentials.
         return Response.json({ error: "Not done: the request could not be checked, sent or shown here. Try again." }, { status: 502 });
       }
@@ -382,11 +429,12 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
 
     const requestWith = async (call: GateCall, report: Report): Promise<GateReply> => {
       const snapshot = await connect().catch((error: Error) => { throw new Error(`Not sent: ${error.message}.`); });
-      const response = await answer(toRequest(call, routes, baseOf(snapshot, policy.baseUrl)), report, snapshot, call.route);
+      const seen: Seen = {};
+      const response = await answer(toRequest(call, routes, baseOf(snapshot, policy.baseUrl)), report, snapshot, call.route, seen);
       const text = await response.text();
       const data = response.headers.get("content-type")?.startsWith("text/plain") ? text : parse(text);
-      if (!response.ok) throw new Refused((data as { error: string }).error, response.status);
-      return { status: response.status, data, headers: pick(response.headers, [...response.headers.keys()]) };
+      if (!response.ok) throw new Refused((data as { error: string }).error, response.status, seen.response);
+      return { status: response.status, data, headers: Object.fromEntries(response.headers), ...seen };
     };
 
     return {
@@ -420,7 +468,7 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
         });
       },
       pending: () => writes.customOf(session.pending()) as unknown as (JournalEntry<TaggedAction<M>> & { generation?: string })[],
-      observe: description => authorize({ ...description, subresources: [...everyRead, ...description.subresources ?? []] }),
+      observe: description => authorize({ ...description, subresources: [...everyRead, ...description.subresources] }),
       async previewChange(anchor) {
         const found = await writes.find(anchor, session.undecided());
         if (!found) return { state: "settled" };
@@ -434,7 +482,7 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
         let compared: Compared;
         try {
           const connection = await connect();
-          if (generation !== connection.generation) {
+          if (generation !== connection.generation || baseOf(connection, policy.baseUrl) !== write.base) {
             return unavailable(`The ${policy.provider} account was reconnected after this was asked for, so approving it will not send it.`);
           }
           const absent = absentHeader(write.route, connection);
@@ -442,17 +490,17 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
           const read = reader(connection, policy, sending, routes);
           await checkPins(policy, binding, read);
           await checkBounds({ bind, unbound }, routes.routes.find(({ route }) => route === write.route)!, policy,
-            writes.valuesOf(write), read);
+            writes.sentValuesOf(write), read);
           // What a hook holds can move out while the change waits, and its values must not show then.
-          if (refusalOf(await writes.ruleOf(write.route).check?.(write.input as never, read, binding)) !== undefined) {
+          if (refusalOf(await writes.ruleOf(write.route).check?.(lent(write.input), read, binding)) !== undefined) {
             return unavailable("What is live now rules this change out.");
           }
-          const stale = state !== undefined && canonical(await state(write.input as never, read, binding)) !== write.state;
-          compared = await compare(write.input as never, read, binding);
+          const stale = state !== undefined && canonical(await state(lent(write.input), read, binding)) !== write.state;
+          compared = await compare(lent(write.input), read, binding);
           // The hooks read a while after the first check, and what they read may have moved since.
           await checkPins(policy, binding, read);
           await checkBounds({ bind, unbound }, routes.routes.find(({ route }) => route === write.route)!, policy,
-            writes.valuesOf(write), read);
+            writes.sentValuesOf(write), read);
           preview = {
             state: "waiting", title, stale,
             comparison: compared.comparison.map(({ label, before, after }) => ({ label, before: String(before), after: String(after) })),
@@ -503,9 +551,6 @@ function checkedBinding({ policy, binding }: Pick<HttpGateOptions, "policy" | "b
 
 const own = <T>(rules: Readonly<Record<string, T>>, name: string): T | undefined =>
   Object.hasOwn(rules, name) ? rules[name] : undefined;
-
-const pick = (from: Headers, names: readonly string[]): Record<string, string> =>
-  Object.fromEntries(names.flatMap(name => from.has(name) ? [[name, from.get(name)!]] : []));
 
 /** Whether two paths name the same values for the parameters they share. */
 const agrees = (a: Input["path"], b: Input["path"]): boolean =>
