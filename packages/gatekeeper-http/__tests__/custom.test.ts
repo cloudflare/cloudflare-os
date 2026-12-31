@@ -789,3 +789,92 @@ describe("the files of a custom action", () => {
     expect([kept(storage), queue.submitted.length]).toEqual([0, 0]);
   });
 });
+
+describe("the provider's own words for a failed change", () => {
+  const refusal = { errors: [{ message: "Name is taken" }], token: "hidden-field" };
+  const direct = { ...append, apply: async (_: unknown, host: any) => { await host.request({ route: "PUT /pages/{id}", path: { id: "1" }, body: { body: "z" } }); } };
+  const asking = (auto: boolean, more = {}) =>
+    ({ ...rules, writes: { "PUT /pages/{id}": { ...rules.writes["PUT /pages/{id}"], autoApprovable: auto, ...more } } });
+  const failure = async (kind: "route" | "custom", status: number, explain?: any, onError?: any, auto = false) => {
+    const { gate, session } = await start({ append: { ...direct, autoApprovable: auto } } as any, request => (request.method === "PUT" ? Response.json(refusal, { status }) : undefined), {
+      connect: async () => ({ generation: "one", headers: { authorization: "s3cret-value" }, secrets: ["s3cret-value"] }),
+      ...(explain && { explain }), ...(onError && { onError }),
+    }, asking(auto));
+    const id = kind === "custom" ? (await session.submit(add("b")))!
+      : ((await session.request({ route: "PUT /pages/{id}", path: { id: "1" }, body: { body: "z" } })).data as { actionId: number }).actionId;
+    return (await gate.applyActions(MAIN, [id])).failed as any;
+  };
+  const words = (response: any) => (JSON.parse(new TextDecoder().decode(response.body)) as typeof refusal).errors[0]!.message;
+
+  for (const kind of ["route", "custom"] as const) {
+    it.each(["route", "custom"] as const)("are left out of a %s change that needs no approval, whose failure is logged", async kind => {
+    const explain = vi.fn(words);
+    const failed = await failure(kind, 422, explain, undefined, true);
+    expect(failed).toMatchObject({ retryable: false });
+    expect(failed.message).not.toContain("taken");
+    expect(explain).not.toHaveBeenCalled();
+  });
+
+  it.each([401, 403, 408, 409, 422, 429, 500, 503])(`are added to what the gate says of a ${kind} change, and change nothing else, for %s`, async status => {
+      const { message, ...plain } = await failure(kind, status);
+      const { message: explained, ...same } = await failure(kind, status, words);
+      expect(same).toEqual(plain);
+      expect(explained.replace(" V said: Name is taken.", "")).toBe(message);
+      expect(explained).toContain("V said: Name is taken.");
+    });
+  }
+
+  it("come from an answer with what is hidden still hidden", async () => {
+    const all = await failure("custom", 422, (response: any) => new TextDecoder().decode(response.body));
+    expect(all.message).toContain("Name is taken");
+    expect(all.message).not.toContain("hidden-field");
+  });
+
+  it.each<[string, (response: any) => unknown]>([
+    ["throws", () => { throw new Error("s3cret-value"); }],
+    ["says nothing", () => undefined],
+    ["answers later", async () => "Later"],
+    ["fails later", async () => { throw new Error("Later."); }],
+    ["quotes the credential", () => "Bad key s3cret-value"],
+    ["quotes the credential as a URL would", () => "Bad key %53%33cret-value"],
+    ["changes the answer", response => { response.status = 429; response.headers["retry-after"] = "1"; }],
+  ])("are left out when explain %s", async (_, explain) => {
+    const onError = vi.fn();
+    expect(await failure("custom", 422, explain, onError)).toEqual(await failure("custom", 422));
+    for (const [error] of onError.mock.calls) expect(String(error)).not.toContain("s3cret-value");
+  });
+
+  it("are not missed when there are none", async () => {
+    const onError = vi.fn();
+    await failure("custom", 422, () => undefined, onError);
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it.each([422, 500])("cannot change the outcome when both hooks throw, for %s", async status => {
+    const fail = () => { throw new Error("Broken."); };
+    expect(await failure("custom", status, fail, vi.fn(fail))).toEqual(await failure("custom", status));
+  });
+
+  it("are worked out on a copy of the answer", async () => {
+    const seen: unknown[] = [];
+    const apply = async (_: unknown, host: any) => {
+      await host.request({ route: "PUT /pages/{id}", path: { id: "1" }, body: { body: "z" } }).catch((error: any) => { seen.push(error.response.status); throw error; });
+    };
+    const { gate, session } = await start({ append: { ...append, apply } } as any, request => (request.method === "PUT" ? Response.json(refusal, { status: 422 }) : undefined),
+      { explain: (response: any) => { response.status = 429; return "No."; } });
+    await gate.applyActions(MAIN, [(await session.submit(add("b")))!]);
+    expect(seen).toEqual([422]);
+  });
+
+  it("are added to a refusal inside a 200", async () => {
+    const refusing = asking(false, { refusedBy: ({ errors }: any) => (errors ? "it said no" : undefined) });
+    const { gate, session } = await start({ append: { ...direct, autoApprovable: false } } as any, request => (request.method === "PUT" ? Response.json(refusal) : undefined), { explain: words }, refusing);
+    const id = (await session.submit(add("b")))!;
+    expect((await gate.applyActions(MAIN, [id])).failed).toMatchObject({ retryable: false, message: expect.stringContaining("V said: Name is taken.") });
+  });
+
+  it("leave room for what the gate says after them", async () => {
+    const { message } = await failure("custom", 422, () => "x".repeat(5000));
+    expect(message).toContain("Deny this request before approving newer ones.");
+  });
+});

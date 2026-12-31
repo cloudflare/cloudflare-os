@@ -194,7 +194,7 @@ export class TrackerGatekeeper extends DurableObject<Env, Props> implements Gate
 
 Create the gate once per Durable Object, never per session. `binding` needs every name in `bind`, `pin` and `everyRead`; `undefined` says this binding is not limited by it. A missing name throws.
 
-Callers get fixed text when a hook or the sign-in fails. Use `onError` to log a fixed event with sanitized metadata only. Inspect errors only in tests with fake data.
+Callers get fixed text when a hook or the sign-in fails. `explain(response)` is the exception: it returns the provider's own words for why a change failed, which the gate adds to its message for routes and custom actions. It is not asked about a change that was queued as needing no approval: the Workshop logs why that one failed, and a log must not hold what a provider answered. It cannot change whether the change happened or may be sent again. Everyone who can see the action reads them. Use `onError` to log a fixed event with sanitized metadata only. Inspect errors only in tests with fake data.
 
 A session ends when it is disposed. `open(queue, branch, { deadline, signal, generation })` ends one sooner, for a script with a time limit: past `deadline` (milliseconds since 1970) or once `signal` aborts, it starts, shows and queues nothing, which is checked again right before a change is submitted. `generation` keeps it to the sign-in it was started under.
 

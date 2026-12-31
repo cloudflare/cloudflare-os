@@ -14,7 +14,7 @@ import { Retry, SendFailed, type GateAction, type GateHost, type RevertOutcome, 
 import type { GateCall, GateReply } from "./gate";
 import { checkBounds, checkPins, OutOfBounds, reader, refusalOf, unheldName } from "./bounds";
 import type { AnyPolicy, Comparison, Input, PendingWrite, Read, WriteRule } from "./policy";
-import { redact } from "./redact";
+import { redact, spells } from "./redact";
 import { canonical } from "./schema";
 import { encodeBody, misnamed, withoutUnsent, type CompiledRoutes, type Limits, type Parsed, type UploadedFile, type Values } from "./routes";
 import { type Answer, baseOf, type Connection, digestOf, type Fetch, isLimited, NotSent, type Outgoing, passedHeaders, type ProviderResponse, send, sha256, Unanswered } from "./send";
@@ -65,6 +65,13 @@ export type GateDeps = {
   vendorId: string;
   /** Receives a fixed diagnostic identifying the failed step, never a raw cause, credentials or provider data. */
   onError?: (error: Error) => void;
+  /**
+   * The provider's own words for why it did not make a change, from an answer with `redact`'s fields
+   * hidden, added to the gate's message. Whether the change happened or may be sent again is settled
+   * without it. Everyone who can see the action reads it, so leave out what its card does not show.
+   * Not asked about a change that needs no approval, whose failure the Workshop logs.
+   */
+  explain?: (response: ProviderResponse) => string | undefined;
   limits: Limits;
 };
 
@@ -76,6 +83,8 @@ export const PENDING_ID = /^waiting-for-approval-\d+$/;
 /** Per undone action: `true` once undone, `"started"` while an undo may have reached the provider. */
 const REVERTED = "http-gate:reverted:";
 const FILE_GRACE_MS = 60 * 60 * 1000;
+/** Leaves room in the 1024 characters the kit keeps of a failure for what the gate says of it. */
+const MAX_EXPLAINED = 400;
 const DENY_FIRST = "Deny this request before approving newer ones.";
 
 
@@ -213,7 +222,7 @@ export function createWrites(
    */
   async function dispatch(
     name: string, write: SavedWrite, connection: Connection, generation: string | undefined,
-    bytesOf: (index: number) => Promise<Uint8Array>, unasked = false, sending: Fetch = fetch,
+    bytesOf: (index: number) => Promise<Uint8Array>, unasked = false, sending: Fetch = fetch, explains = !unasked,
   ): Promise<{ status: number; data: unknown; response: ProviderResponse }> {
     const rule = ruleOf(write.route);
     const stop = (why: string): never => { throw new GateFailed("refused", `${name} was not sent: ${why}.`); };
@@ -290,7 +299,7 @@ export function createWrites(
     const failed = (outcome: SendFailed["outcome"], message: string): SendFailed => {
       const body = refusalBody(text, policy);
       const response = answer && { ...answered(answer), ...(body && { body }) };
-      return new GateFailed(outcome, message, status, response);
+      return new GateFailed(outcome, `${message}${response && explains ? explained(response, connection) : ""}`, status, response);
     };
     const unknown = (how: string): SendFailed => failed("unknown",
       `${name} may or may not have happened: ${policy.provider} ${how}. Check what is live, then deny this request.`);
@@ -322,6 +331,25 @@ export function createWrites(
     }
     // Without what it says: this stays on the action, for people no one checked can see the item.
     throw failed("refused", `${name} was refused by ${policy.provider}, so nothing changed: HTTP ${status}.`);
+  }
+
+  /**
+   * What `explain` says of an answer. It is asked once the outcome is decided, and cannot change it. Not
+   * for a change the Workshop may send on its own: it logs why that failed, and no log may hold an answer.
+   */
+  function explained(response: ProviderResponse, { secrets }: Connection): string {
+    try {
+      const words: unknown = deps.explain?.(lent(response));
+      // A promise is too late to be used, and its failure is no one else's to handle.
+      if (words instanceof Promise) words.catch(() => {});
+      if (typeof words !== "string" || words.trim() === "" || spells(words, secrets)) return "";
+      const said = sanitizeTitle(words.trim(), MAX_EXPLAINED);
+      return ` ${policy.provider} said: ${said}${/[.!?]$/.test(said) ? "" : "."}`;
+    } catch {
+      // What it throws would replace the outcome, and one that is unknown could be sent again.
+      try { deps.onError?.(new Error("Explaining a failed change failed.")); } catch { /* the outcome stands */ }
+      return "";
+    }
   }
 
   /** What the kit is told of a failure. `landed` is whether an earlier step of the same change may have happened. */
@@ -389,7 +417,7 @@ export function createWrites(
             // Nobody waits for this any more, and the change may be approved a second time.
             if (run.closed) throw new NotSent("its action is over");
             return fetch(request);
-          });
+          }, fence.autoApprovable === false);
         run.landed++;
         return { ...reply, headers: {} };
       } catch (error) {
