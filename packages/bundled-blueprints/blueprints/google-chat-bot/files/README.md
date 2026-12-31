@@ -20,7 +20,8 @@ messages logged since it was last open.
   @mention or Always listening is chosen there, when it is connected, not in this gadget.
   `getMetadata()` describes the connection as `bot`: `connectionId`, which another connection never
   shares, even one to the same conversation; `appName`, the Google Chat app people @mention;
-  `botName`, which signs the replies; and `listenAll`, left out for a direct message.
+  `botName`, which signs the replies; `slug`, which addresses this bot when written `slug:` after
+  the @mention; and `listenAll`, left out for a direct message.
 - `LLM`: a language model, `run({ systemPrompt, prompt })`. It writes the replies and runs the
   optional AI check on overheard messages.
 

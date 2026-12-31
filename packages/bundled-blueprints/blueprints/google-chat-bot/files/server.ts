@@ -66,7 +66,7 @@ type ChatConversation = {
 export type ChatDelivery = { info: ChatMessageInfo; message: ChatMessage; conversation: ChatConversation };
 
 /** The bot that the connection is: another `connectionId` is another connection, with a hook of its own. */
-type ChatBotInfo = { connectionId: string; appName: string; botName: string; listenAll?: boolean };
+type ChatBotInfo = { connectionId: string; appName: string; botName: string; slug?: string; listenAll?: boolean };
 type ChatSpace = {
   getMetadata(): Promise<Pick<SpaceSummary, "id" | "type" | "url" | "memberCount"> & { name?: string; bot?: ChatBotInfo }>;
   subscribeNewMessages(hook: unknown): Promise<void>;
@@ -155,7 +155,7 @@ export class Gadget extends DurableObject<GadgetEnv> {
   /** Grows by one with every change to the log in #room, from 0 at each start. */
   #activityRevision = 0;
   readonly #inFlight = new Map<string, Promise<void>>();
-  /** The ids of messages being worked on whose reply is not queued yet, which pausing the bot drops. */
+  /** The ids of messages being worked on. Pausing the bot marks them as seen, so that no retry after a failed send or a restart is answered once it is resumed. */
   readonly #preQueue = new Set<string>();
   readonly #subscribers = new Set<SubscriberStub>();
   /** Unprompted replies being written, which count towards the limit before they are posted. */
@@ -412,11 +412,16 @@ export class Gadget extends DurableObject<GadgetEnv> {
       // The conversation is about to be told of its notes, so they are its own even if nothing can be stored afterwards.
       if (this.#config.knowledge && !this.#roomStored) this.#save({ room: {} });
       const { text: replyText, options } = outcome.answer;
-      this.#preQueue.delete(info.id);
       try {
         release(info.threadId ? await message.reply(replyText, options) : await conversation.post(replyText, options));
       } catch {
-        throw new Error("Could not queue Google Chat reply");
+        const reason = "Could not queue Google Chat reply";
+        // A retry could come after the bot is resumed, and be answered.
+        if (wasPaused()) {
+          console.error("Could not handle a message:", reason);
+          return this.#finish(info.id, this.#logged({ ...entry, outcome: "error", reason }));
+        }
+        throw new Error(reason);
       }
       // At-least-once: Chat takes no request id, so a crash between the post above and this repeats the reply.
       const changes: Partial<Room> = this.#logged({ ...entry, outcome: "replied", reason: outcome.reason, reply: excerpt(replyText, 600) });

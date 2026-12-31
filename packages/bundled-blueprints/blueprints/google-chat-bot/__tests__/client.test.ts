@@ -244,6 +244,16 @@ describe("setup", () => {
     expect($(".copy-row code").textContent).toBe("@Acme Bot what can you help me with?");
   });
 
+  it.each<[string, NonNullable<SetupState["space"]>, string]>([
+    ["a room of @mentions", { ...SPACE, listenAll: false }, "@Cloudflare OS release-bot: what can you help me with?"],
+    ["a room whose app has its own name", { ...SPACE, appName: "Acme Bot", listenAll: false }, "@Acme Bot release-bot: what can you help me with?"],
+    ["an Always listening room", { ...SPACE, listenAll: true }, "@Cloudflare OS release-bot: what can you help me with?"],
+    ["a direct message", DIRECT, "What can you help me with?"],
+  ])("puts the bot's slug in the message to send in a room, and leaves it out in a direct message (%s)", async (_where, space, message) => {
+    await open(fakeGadget({ hookRegisteredAt: 1, space: { ...space, slug: "release-bot" } }));
+    expect($(".copy-row code").textContent).toBe(message);
+  });
+
   it("asks for a hook registered again to be turned on, and still says when a message last arrived", async () => {
     await open(fakeGadget(ACTIVE));
     expect(steps()[2]).toBe("done");

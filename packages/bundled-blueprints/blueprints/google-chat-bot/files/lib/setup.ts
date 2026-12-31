@@ -208,8 +208,9 @@ export function createSetup(onRegister: () => Promise<void>, onEnsure: () => Pro
       else outlook.replaceChildren("The last message arrived ", timeAgo(setup.lastDeliveryAt), ", before this hook was registered.");
       mentioning.hidden = direct;
       mention.textContent = appName ? `@${appName}` : "the app";
-      // In a direct message there is nobody else to tell the bot from.
-      testMessage.textContent = direct || !appName ? "What can you help me with?" : `@${appName} what can you help me with?`;
+      // A room may have other bots, which the slug tells it from.
+      const slug = setup.space?.slug ? `${setup.space.slug}: ` : "";
+      testMessage.textContent = direct || !appName ? "What can you help me with?" : `@${appName} ${slug}what can you help me with?`;
       const url = chatUrl(setup.space);
       if (url) chatLink.href = url;
       setHidden(chatLink, !url, enableTitle);

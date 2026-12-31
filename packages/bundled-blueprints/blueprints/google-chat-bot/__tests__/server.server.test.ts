@@ -28,7 +28,7 @@ const hook = { [Symbol.dispose]: vi.fn() };
 const restoreStub = vi.fn(async (_params: unknown) => hook);
 const ROOM = {
   id: "spaces/A", name: "Launch room", type: "space" as const, url: "https://chat.google.com/room/A", memberCount: 4,
-  bot: { connectionId: "conn1", appName: "cfos-staging", botName: "Release Bot", listenAll: true },
+  bot: { connectionId: "conn1", appName: "cfos-staging", botName: "Release Bot", slug: "release-bot", listenAll: true },
 };
 /** What storage holds of a conversation. */
 type StoredRoom = { knowledge: string; activity: unknown[]; replyTimestamps: number[]; seenIds: string[] };
@@ -115,7 +115,7 @@ describe("setup", () => {
     await setUp();
     expect(restoreStub).toHaveBeenCalledExactlyOnceWith({ type: "chat-hook", registrationId: expect.any(String) });
     expect(chat.subscribeNewMessages).toHaveBeenCalledExactlyOnceWith(hook);
-    expect((await (await settled()).getState()).setup).toMatchObject({ hookRegisteredAt: expect.any(Number), lastDeliveryAt: null, space: { connectionId: "conn1", name: "Launch room", type: "space", listenAll: true, appName: "cfos-staging", botName: "Release Bot" } });
+    expect((await (await settled()).getState()).setup).toMatchObject({ hookRegisteredAt: expect.any(Number), lastDeliveryAt: null, space: { connectionId: "conn1", name: "Launch room", type: "space", listenAll: true, appName: "cfos-staging", botName: "Release Bot", slug: "release-bot" } });
   });
 
   it("registers one hook for two clicks at once", async () => {
@@ -1133,16 +1133,24 @@ describe("a paused bot", () => {
     expect(await outcomes(gadget)).toEqual([["error", "Storage is down"]]);
   });
 
-  it("never logs a message as ignored when posting its reply fails while it is paused", async () => {
+  it.each([[[true]], [[true, false]]])("logs a message as an error, not as ignored, and never answers it later, when posting its reply fails after it is paused (paused: %j)", async (changes) => {
+    const sending = Promise.withResolvers<void>();
+    reply.mockReturnValueOnce(sending.promise);
     const gadget = await setUp();
-    reply.mockImplementationOnce(async () => {
-      await gadget.updateConfig({ paused: true });
-      throw new Error("Quota");
-    });
-    await expect(receive(gadget, { prompt: "hi" })).rejects.toThrow("Could not queue Google Chat reply");
+    const received = receive(gadget, { prompt: "hi" });
+    await vi.waitFor(() => expect(reply).toHaveBeenCalled());
+    for (const paused of changes) await gadget.updateConfig({ paused });
+    // Stored before the send ends, as the bot may restart first.
+    expect(room().seenIds).toEqual(["m1"]);
+    sending.reject(new Error("Quota"));
+    await received;
     expect(await outcomes(gadget)).toEqual([["error", "Could not queue Google Chat reply"]]);
-    // Its reply was on its way, so pausing did not drop it.
-    expect(room().seenIds).toEqual([]);
+    expect(room().seenIds).toEqual(["m1"]);
+
+    await gadget.updateConfig({ paused: false });
+    await receive(gadget, { prompt: "hi" });
+    expect(reply).toHaveBeenCalledTimes(1);
+    expect(await outcomes(gadget)).toHaveLength(1);
   });
 
   it("can still be tried in the simulator, which says that it is paused", async () => {

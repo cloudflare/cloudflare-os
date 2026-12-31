@@ -49,6 +49,8 @@ export type SpaceSummary = {
   appName?: string;
   /** The name the bot's reply cards are signed with, if the connection says. */
   botName?: string;
+  /** What addresses this bot among a room's others, written `slug:` after the @mention, if the connection says. */
+  slug?: string;
 };
 
 export type SetupState = {
