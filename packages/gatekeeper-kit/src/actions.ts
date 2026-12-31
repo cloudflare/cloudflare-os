@@ -942,7 +942,8 @@ export function defineActions<Host, M extends Record<string, unknown>>(
           // Its own copy: a hook that changes what it was handed must not change what is sent below.
           const found = await recover(id, journal.get(id) ?? record, context);
           if (found.outcome === "applied") return settleApplied(id, record, found.action);
-          if (found.outcome === "unknown") return failOrphanedClaim(id);
+          // A probe that passes on what a provider said can answer neither. Only a clear no may send again.
+        if (found.outcome !== "not-applied") return failOrphanedClaim(id);
           journal.restorePending(id);
         }
 

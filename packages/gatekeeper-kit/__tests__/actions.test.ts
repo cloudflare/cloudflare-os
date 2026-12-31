@@ -1325,6 +1325,14 @@ describe("defineActions", () => {
       expect([host.ran, outcomes]).toEqual([[], ["applied"]]);
     });
 
+    it("takes only a clear no for leave to send again", async () => {
+      const { host, journal, actions, orphan } = withRecover(async () => ({ outcome: "NOT_FOUND" }) as never);
+      const id = await orphan();
+      await expect(actions.apply(id, { generation: "g1" })).rejects.toThrow();
+      expect(host.ran).toEqual([]);
+      expect(journal.get(id)).toMatchObject({ state: "failed", outcome: "unknown" });
+    });
+
     it("keeps the claim when the check fails, so the next apply checks again", async () => {
       const { host, journal, actions, orphan } = withRecover(async () => { throw new Error("down"); });
       const id = orphan();
