@@ -459,6 +459,33 @@ describe("generated policy checks", () => {
 });
 
 describe("generated request and observation controls", () => {
+  it.each([[{ body: {} }], [{ body: { title: "other" } }]])("holds the policy's function to the request that was made: %j", async other => {
+    const seen = vi.fn((_: unknown) => true);
+    const { policy, compiled } = build({ "/a": { post: { ...json(), ...body({ title: text }) } } }, { writes: { "POST /a": { ...write, autoApprovable: (input: any) => seen(input) } } });
+    const real = structuredClone;
+    vi.stubGlobal("structuredClone", (value: any) => { const copy = real(value); return copy && "body" in Object(copy) && "path" in Object(copy) ? { ...copy, ...other } : copy; });
+    try {
+      const cases = createGateSecurityTests({ policy, routes: compiled.routes, testing: compiled.testing, binding: { account: "a" } });
+      await expect(cases.find(({ name }) => name.includes("waits for approval"))!.run()).rejects.toThrow("asked about another request");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("holds the submitted verdict to what the policy's function said", async () => {
+    const { policy, compiled } = build({ "/a": { post: { ...json(), ...body({ title: text }) } } }, { writes: { "POST /a": { ...write, autoApprovable: () => false } } });
+    const submit = FakeQueue.prototype.submitAction;
+    const spy = vi.spyOn(FakeQueue.prototype, "submitAction").mockImplementation(function (this: FakeQueue, id, description) {
+      return submit.call(this, id, { ...description, autoApprovable: true });
+    });
+    try {
+      const cases = createGateSecurityTests({ policy, routes: compiled.routes, testing: compiled.testing, binding: { account: "a" } });
+      await expect(cases.find(({ name }) => name.includes("waits for approval"))!.run()).rejects.toThrow("autoApprovable was sent as true");
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it("checks a bound multipart write with its required file still attached", async () => {
     const route = "POST /teams/{team}/files";
     const schema = { type: "object", required: ["file"], properties: { file: { type: "string", format: "binary" } } };
@@ -565,6 +592,24 @@ describe("generated cases on requests of every shape", () => {
     ["a pinned change", { "/p/{project}": { get: { parameters: [path("project")], ...json({ type: "object", properties: { id: text } }) } }, "/p/{project}/a": { post: { parameters: [path("project")], ...body({ note: text }), ...json() } } },
       { bind: ["project"], pin: { projectId: { read: "GET /p/{project}", from: "response:id" } }, reads: { "GET /p/{project}": read }, writes: { "POST /p/{project}/a": write } },
       { binding: { account: "a", project: "web", projectId: "7" } }],
+    ["a limited list of at least two", { "/a": { get: { parameters: [inQuery("project", { required: true, schema: { ...list(text), minItems: 2 } })], ...json() } } },
+      { bind: ["project"], reads: { "GET /a": { ...read, bind: { project: "query:project" }, query: ["project"] } } },
+      { binding: { account: "a", project: "web" }, samples: { "GET /a": { query: { project: ["web", "web"] } } } }],
+    ["a comparison that names an ID of several lines", { "/i": { get: json(), post: { ...json(), requestBody: { required: true, content: { "multipart/form-data": { schema: { type: "object", required: ["note"], properties: { note: text } } } } } } } },
+      { reads: { "GET /i": read }, writes: { "POST /i": { ...write, subresources: [{ note: "body:note" }], compare: async () => ({ comparison: [{ label: "Note", before: "a", after: "b" }], subresources: [] }) } } },
+      { binding: { account: "a" }, samples: { "POST /i": { body: { note: "one\ntwo" } } } }],
+    ["a change that is asked for without its optional body", { "/refresh": { post: { requestBody: { content: { "application/json": { schema: { type: "object", properties: { note: text } } } } }, ...json() } } },
+      { writes: { "POST /refresh": { ...write, subresources: [], check: ({ body }: any) => body === undefined ? undefined : { refuse: "no note" } } } },
+      { binding: { account: "a" }, samples: { "POST /refresh": { body: undefined } } }],
+    ["a form that is asked for without a body", { "/refresh": { post: { requestBody: { content: { "multipart/form-data": { schema: { type: "object", required: ["label"], properties: { label: text } } } } }, ...json() } } },
+      { writes: { "POST /refresh": write } }, { binding: { account: "a" }, samples: { "POST /refresh": { body: undefined } } }],
+    ["a query and a field called as the suite calls an unknown one", { "/a": {
+      get: { parameters: [inQuery("not_described", { schema: text })], ...json() },
+      post: { ...body({ not_described: { type: "integer" } }), ...json() } } },
+      { reads: { "GET /a": { ...read, query: ["not_described"] } }, writes: { "POST /a": write } }, { binding: { account: "a" } }],
+    ["a header that the suite would hide a secret in", { "/a": { get: json() } }, { reads: { "GET /a": { ...read, headers: ["X-Internal"] } } }, { binding: { account: "a" } }],
+    ["a log that redirects on its own host", { "/café/log": { get: { responses: { 200: { description: "", content: { "text/plain": {} } } } } } },
+      { reads: { "GET /café/log": { ...read, text: true, redirectTo: ["v.test"] } } }, { binding: { account: "a" } }],
     ["a text with a fixed parameter, and an answer without a body", { "/t": { get: { parameters: [inQuery("raw", { schema: text })], ...json() } }, "/n": { get: { responses: { 204: { description: "" } } } } },
       { reads: { "GET /t": { ...read, text: true, fixedQuery: { raw: "1" } }, "GET /n": read } }, { binding: { account: "a" } }],
     ["a comparison", { "/items/{i}": { ...guarded, patch: { parameters: [path("i")], ...body({ title: text }), ...json() } } },

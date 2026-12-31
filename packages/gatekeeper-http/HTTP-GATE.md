@@ -65,19 +65,19 @@ export const policy = definePolicy<Api>()({
 | `unbound` | both | A `bind` name the route holds nowhere, and why it may be used all the same: `{ project: "Priorities are the whole account's" }`. Without it, a binding that `project` limits is refused the route. |
 | `subresources` | both | Whose access rules cover what is shown. `"everyRead"` when the account's do. For a case no path can express: `(input, response) => ["..."]`, built with `formatSubresourceId`. Objects embedded in an answer are shown too: report every kind its schema can hold. On a change: what its overlay and preview show. |
 | `waive` | reads | A field that looks like a credential and is not, with the reason: `{ "*.key": "An issue key" }`. For a map whose names people choose, `"results[].properties.*"` shows every name in it; fields under those are still checked. |
-| `check` | both | Refuse what the schema allows: `(input, read, binding) => ({ refuse: "why" })`, or `({ missing: true })` for an item of another binding, answered as one that is not there. After a read, the reason is shown only beside `subresources`: the IDs it was read from, or `[]` where the rule's own cover them. For a change it runs again before sending. |
+| `check` | both | Refuse what the schema allows: `(input, read, binding) => ({ refuse: "why" })`, or `({ missing: true })` for an item of another binding, answered as one that is not there. After a read, the reason is shown only beside `subresources`: the IDs it was read from, or `[]` where the rule's own cover them. Nothing has been answered yet, so what a `response:` source or a function would name is not among those: list it here. For a change it runs again before sending. |
 | `slashes` | both | Path parameters that can hold `/`, such as a file path. |
 | `symbols` | both | Path parameters that can hold `#`, `%` and `?`, such as a branch name. Only for a provider that decodes a path once. `..`, `\`, control characters and a value like `%2F` are refused either way. In a hook, put such a value in a `read` path with `encodeURIComponent`. |
 | `text` | reads | The answer is text, such as a log. |
 | `redirectTo` | reads | With `text`: hosts a redirect may lead to, as `"*.blob.example.com"`. One redirect is followed, without the credentials. |
-| `headers` | reads | Response headers to pass on, such as `link`. |
-| `providerErrors` | reads | Pass on why the provider refused. Not allowed where `response:` decides whose data it is. |
+| `headers` | reads | Response headers to pass on, such as `link`. One whose name looks like a credential or is in `redact` is hidden unless `waive` names it. |
+| `providerErrors` | reads | Pass on why the provider refused. `true`: a refusal is about the items the request names. `"everyRead"`: it says nothing beyond what `everyRead` covers, though a success can, such as a search whose hits are items. Only for a route whose path is filled by values that `everyRead` names. Not allowed where `response:` decides whose data it is. |
 | `card` | changes | What the approver reads, from the request only. The gate adds the exact URL, body and files itself. |
 | `autoApprovable` | changes | `true`, `false`, or `(input, state) => boolean`, where `state` is what the `state` hook found. Follow the [auto-approval policy](../../.agents/skills/write-gatekeeper/SKILL.md#action-kinds-and-auto-approval) when setting this flag. |
 | `retryPolicy` | changes | `"idempotent"` sends once more after a lost answer. Only for a request that leaves the same result twice. |
 | `state` | changes | What the change relies on: `(input, read, binding)`, read when queued and again before it is sent. Different means not sent, so leave out fields that another waiting change may set: approving the first of two edits would refuse the second. An edit that replaces a whole text overwrites what someone wrote meanwhile: show the old text with `compare`. |
 | `overlay` | changes | How each read looks while this waits. Runs where path parameters of the same name agree. Return it unchanged where the change does not show, or its `subresources` are reported there too. Without one, the agent waits for the decision. |
-| `compare` | changes | Before and after, for the preview the card opens: `{ comparison: [{ label, before, after }], subresources }`. `subresources` holds the ID of everything it or `state` read that the rule's own `subresources` do not name, or `[]`; only people who may see all of them are shown it. |
+| `compare` | changes | Before and after, for the preview the card opens: `{ comparison: [{ label, before, after }], subresources }`. `subresources` holds the ID of everything it or `state` read that the rule's own `subresources` do not name, or `[]`; only people who may see all of them are shown it. Its `read` gives `[hidden]` for what a read would hide. |
 | `refusedBy` | changes | For an API that answers 200 with `ok: false`. |
 | `query` | both | Query parameters a caller may set. A change offers none unless listed. A read offers all unless this is there, and has to have it where one carries a credential or shapes the answer, such as `key` or `fields`. |
 | `fixedQuery` | both | Query parameters the gate always sends, such as `{ supportsAllDrives: "true" }`. The caller cannot set them, and the card shows them. |
@@ -196,7 +196,9 @@ Create the gate once per Durable Object, never per session. `binding` needs ever
 
 Callers get fixed text when a hook or the sign-in fails. Use `onError` to log a fixed event with sanitized metadata only. Inspect errors only in tests with fake data.
 
-**`connect()`** runs in the account's Durable Object and returns one reading of the stored credentials:
+A session ends when it is disposed. `open(queue, branch, { deadline, signal, generation })` ends one sooner, for a script with a time limit: past `deadline` (milliseconds since 1970) or once `signal` aborts, it starts, shows and queues nothing, which is checked again right before a change is submitted. `generation` keeps it to the sign-in it was started under.
+
+**`connect()`** runs in the account's Durable Object and returns one reading of the stored credentials. `baseUrl` has to be `https`:
 
 ```ts
 { generation, headers: { authorization: `Bearer ${accessToken}` }, secrets: [accessToken], baseUrl? }
@@ -238,7 +240,7 @@ actions: {
 - `request` and `SendFailed` carry the provider's `response`: its status, the headers a rule passes on, and the bytes of a text or a refusal, always without credentials. Keep a refusal's text out of what you throw: a message stays on the action.
 - `reject` can read but not send, since nobody approved what it would send.
 - A raw `fetch` in a handler is outside every bound. It has to use `ctx.fence.generation`'s credentials, and throw `ActionOutcomeUnknownError` when an answer is lost.
-- `session.observe({ title, description, subresources })`, with `[]` where only the binding's own data was read, reports a read made beside the gate, such as of a log or a git pack. Call it before showing any of it.
+- `session.observe({ title, description, subresources })`, with `[]` where the policy's `everyRead` covers all it read (a read of one project still needs its ID if `everyRead` names only the account), reports a read made beside the gate, such as of a log or a git pack. Call it before showing any of it.
 - `session.readTogether(async gate => ({ report, answer }))` makes several reads one report, for a wrapper that reworks an answer, such as storage markup into Markdown. Pass `gate` to the generated class inside it.
 - `revert` runs under the sign-in that made the change; after a reconnect it is refused. One cut short, or that throws an unknown outcome, is not run again. Throw `Retry` when nothing happened.
 - An action no read shows needs `delivery: "await-decision"`.
@@ -246,6 +248,17 @@ actions: {
 ## Markers in what an agent sends
 
 A read shows `[hidden]` for a withheld value, and `waiting-for-approval-N` for the ID of something not created yet. A change is refused when a path segment, query value or body value is exactly one of these, since it would overwrite or name the wrong thing. Text that contains one is fine, and reads are never refused for it.
+
+## Known limits
+
+- The compiler looks for credentials in what a schema reaches through `$ref` and the usual keywords. One reached only through `discriminator.mapping` or `$dynamicRef` is not searched: name its fields in `redact`. Fields whose name looks like a credential are hidden either way.
+- A change that may have happened blocks the same change only in chats that can see it. Another chat can ask for it again, and a person decides.
+- A provider has 60 seconds to answer. A handler's own `fetch` has no such limit, and later approvals wait for it.
+- The gate sees a request that a handler left without `await`, but not one inside a helper, or a `Promise.all`, that nobody awaits. Await each of them. One left behind with `then(done, failed)` looks awaited, so its late failure counts: use `catch`.
+- `Retry` is taken at its word about answers the handler could have seen. After requests sent together, wait with `Promise.allSettled` and undo what landed before throwing it.
+- A comparison hides fields by the read they came from. What `compare` writes out in its own words is not searched.
+- A change too large for Durable Object storage is refused before it is submitted, with a general message.
+- Where a number the policy binds is its schema's maximum, the generated tests need a sample.
 
 ## What this does not do
 
