@@ -521,8 +521,8 @@ describe("generated cases on requests of every shape", () => {
     { bind: ["project"], writes: { "POST /items/{project}/files": { ...write, query: ["note"] } } },
     { samples: { "POST /items/{project}/files": { query: { note: "a b" } } } }],
     ["a form of text", { "/notes": { post: { ...json(), requestBody: { required: true, content: { "multipart/form-data": {
-      schema: { type: "object", required: ["note"], properties: { note: text, count: { type: "integer", maximum: 2 ** 63 }, tags: list(text) } } } } } } } },
-    { writes: { "POST /notes": write } }, { binding: { account: "a" }, samples: { "POST /notes": { body: { note: "a", count: 3, tags: ["b"] } } } }],
+      schema: { type: "object", required: ["note"], properties: { note: text, count: { type: "integer", maximum: 2 ** 63 } } } } } } } } },
+    { writes: { "POST /notes": write } }, { binding: { account: "a" }, samples: { "POST /notes": { body: { note: "a", count: 3 } } } }],
     ["several files, each by reference", { "/files": { post: { ...json(), requestBody: { required: true, content: { "multipart/form-data": {
       schema: { type: "object", required: ["files"], properties: { files: { allOf: [{ ...list({ type: "string", format: "binary" }), minItems: 2 }] } } } } } } } } },
     { writes: { "POST /files": write } }, { binding: { account: "a" } }],
@@ -532,6 +532,41 @@ describe("generated cases on requests of every shape", () => {
     }, { reads: { "GET /Items/{i}": { ...read, query: ["ids"] } } }, { binding: { account: "a" } }],
     ["an item only the provider can place", { "/items/{i}": { ...guarded, patch: { parameters: [path("i")], ...body({ title: text }), ...json() } } },
       { bind: ["project"], reads: readItem, writes: { "PATCH /items/{i}": { ...write, bind: inProject } } }],
+    ["a pin read by a name that the route does not hold", { "/p/{project}": { get: { parameters: [path("project")], ...json({ type: "object", properties: { id: text } }) } }, "/stats": { get: json() } },
+      { bind: ["project"], pin: { projectId: { read: "GET /p/{project}", from: "response:id" } }, reads: { "GET /p/{project}": read, "GET /stats": { ...read, subresources: [{ project: "binding:project?" }] } } },
+      { binding: { account: "a", project: "web", projectId: "7" } }],
+    ["a list whose length is limited", { "/a": { post: { ...body({ items: { type: "array", minItems: 3, maxItems: 3, items: { type: "object", required: ["project"], properties: { project: text } } } }), ...json() } } },
+      { bind: ["project"], writes: { "POST /a": { ...write, bind: { project: "body:items[].project" } } } },
+      { binding: { account: "a", project: "web" }, samples: { "POST /a": { body: { items: [{ project: "web" }, { project: "web" }, { project: "web" }] } } } }],
+    ["a name that holds a dot", { "/a": { get: json({ type: "object", properties: { "api.token": text, list: { type: "array", items: { type: "object", properties: { "x.secret": text } } } } }) } }, { redact: ["api.token", "x.secret"], reads: { "GET /a": read } }, { binding: { account: "a" } }],
+    ["a text with a limit no text reaches", { "/a": { get: { parameters: [inQuery("q", { schema: { type: "string", maxLength: 2 ** 31 - 1 } })], ...json() } } }, { reads: { "GET /a": { ...read, query: ["q"] } } }, { binding: { account: "a" } }],
+    ["choices that hold the usual wrong one", { "/a": { get: { parameters: [inQuery("q", { schema: { enum: ["not-one-of-them", "b"] } })], ...json() }, post: { ...body({ kind: { enum: ["not-one-of-them"] }, size: { type: "integer", enum: [1, 2] } }), ...json() } } },
+      { reads: { "GET /a": { ...read, query: ["q"] } }, writes: { "POST /a": write } }, { binding: { account: "a" } }],
+    ["a caller's list joined by commas", { "/a": { get: { parameters: [inQuery("kinds", { explode: false, schema: list(text) })], ...json() } } },
+      { reads: { "GET /a": { ...read, query: ["kinds"], subresources: [{ kind: "query:kinds" }] } } }, { binding: { account: "a" }, samples: { "GET /a": { query: { kinds: "books,games" } } } }],
+    ["files of one field in order, text of two lines and no type", { "/files": { post: { ...json(), requestBody: { required: true, content: { "multipart/form-data": {
+      schema: { type: "object", required: ["files"], properties: { note: text, files: list({ type: "string", format: "binary" }) } } } } } } } },
+    { writes: { "POST /files": write } }, { binding: { account: "a" }, samples: { "POST /files": { body: { note: "one\ntwo" }, files: [
+      { field: "files", name: "z.bin", type: "", bytes: new Uint8Array([0xff, 1]) }, { field: "files", name: "a.bin", type: "image/png", bytes: new Uint8Array([0xfe]) }] } } }],
+    ["a path that is sent with an escape", { "/café": { get: json() } }, { reads: { "GET /café": read } }, { binding: { account: "a" } }],
+    ["an answer of texts", { "/a": { get: json(list(text)) } }, { reads: { "GET /a": read } }, { binding: { account: "a" } }],
+    ["a form whose field takes a number or a text", { "/a": { post: { ...json(), requestBody: { required: true, content: { "multipart/form-data": {
+      schema: { type: "object", required: ["n"], properties: { n: { anyOf: [{ type: "integer" }, text] } } } } } } } } },
+      { writes: { "POST /a": write } }, { binding: { account: "a" } }],
+    ["an ID one rule requires and another does not", { "/a": { get: json({ type: "object", properties: { rows: list({ type: "object", properties: { id: text } }) } }) } },
+      { reads: { "GET /a": { ...read, subresources: [{ row: "response:rows[].id" }, { other: "response:rows[].id?" }] } } }, { binding: { account: "a" } }],
+    ["a list the binding limits", { "/a": { get: { parameters: [inQuery("project", { schema: list(text) })], ...json() },
+      post: { ...body({ rows: list({ type: "object", required: ["project"], properties: { project: text } }) }), ...json() } } },
+      { bind: ["project"], reads: { "GET /a": { ...read, bind: { project: "query:project" }, query: ["project"] } },
+        writes: { "POST /a": { ...write, bind: { project: "body:rows[].project" } } } },
+      { binding: { account: "a", project: "web" }, samples: { "POST /a": { body: { rows: [{ project: "web" }] } } } }],
+    ["a path that holds a space", { "/a b": { get: json(), post: { ...body({ note: text }), ...json() } } },
+      { reads: { "GET /a b": read }, writes: { "POST /a b": write } }, { binding: { account: "a" } }],
+    ["a pinned change", { "/p/{project}": { get: { parameters: [path("project")], ...json({ type: "object", properties: { id: text } }) } }, "/p/{project}/a": { post: { parameters: [path("project")], ...body({ note: text }), ...json() } } },
+      { bind: ["project"], pin: { projectId: { read: "GET /p/{project}", from: "response:id" } }, reads: { "GET /p/{project}": read }, writes: { "POST /p/{project}/a": write } },
+      { binding: { account: "a", project: "web", projectId: "7" } }],
+    ["a text with a fixed parameter, and an answer without a body", { "/t": { get: { parameters: [inQuery("raw", { schema: text })], ...json() } }, "/n": { get: { responses: { 204: { description: "" } } } } },
+      { reads: { "GET /t": { ...read, text: true, fixedQuery: { raw: "1" } }, "GET /n": read } }, { binding: { account: "a" } }],
     ["a comparison", { "/items/{i}": { ...guarded, patch: { parameters: [path("i")], ...body({ title: text }), ...json() } } },
       { bind: ["project"], reads: readItem, writes: { "PATCH /items/{i}": { ...write, bind: inProject, subresources: [{ item: "path:i" }],
         compare: async (_: unknown, live: (path: string) => Promise<{ project: number }>) => ({ comparison: [{ label: "Project", before: String((await live("/items/1")).project), after: "7" }], subresources: ["live/1"] }),
@@ -615,6 +650,18 @@ describe("generated cases on requests of every shape", () => {
       return name === "sort" && (turned = !turned) ? values.toReversed() : values;
     });
     try { await expect(only(cases, "card")).rejects.toThrow("not the request that was made"); } finally { spy.mockRestore(); }
+  });
+
+  it("tries what a function reports while a change shows in the read", async () => {
+    const paths = { "/a": { get: json({ type: "object", properties: { note: text } }), post: { ...body({ note: text }), ...json() } } };
+    let whose = ["person/ann"];
+    const cases = suite(paths, {
+      reads: { "GET /a": { ...read, subresources: [() => whose] } },
+      writes: { "POST /a": { ...write, subresources: [], overlay: { "GET /a": (live: object, { input }: any) => ({ ...live, ...input.body }) } } },
+    }, { binding: { account: "a" }, samples: { "POST /a": { body: { note: "new" } } }, reports: { "GET /a": [{ answer: { note: "x" }, ids: ["person/ann"] }] } });
+    await only(cases, "can show it while it waits");
+    whose = [];
+    await expect(only(cases, "can show it while it waits")).rejects.toThrow('"person/ann", which a function finds');
   });
 
   it("does not take a report that fails for a check that refuses", async () => {

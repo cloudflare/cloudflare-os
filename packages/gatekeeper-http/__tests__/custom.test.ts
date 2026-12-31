@@ -186,7 +186,7 @@ describe("custom actions", () => {
     await expect(both()).rejects.toThrow("Refused by the workspace");
     await expect(session.readTogether(async gate => { await read(gate, "3"); throw new Error("found 3"); })).rejects.toThrow("Refused by the workspace");
     queue.refuseObservations = false;
-    await expect(session.readTogether(async gate => { session[Symbol.dispose](); await read(gate, "1"); return { report: { title: "", description: "" }, answer: 1 }; })).rejects.toThrow("ended");
+    await expect(session.readTogether(async gate => { session[Symbol.dispose](); await read(gate, "1"); return { report: { title: "", description: "", subresources: [] }, answer: 1 }; })).rejects.toThrow("ended");
     expect(queue.observations.length).toBe(2);
   });
   it("say the HTTP status a read failed with", async () => {

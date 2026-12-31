@@ -65,7 +65,7 @@ export const policy = definePolicy<Api>()({
 | `unbound` | both | A `bind` name the route holds nowhere, and why it may be used all the same: `{ project: "Priorities are the whole account's" }`. Without it, a binding that `project` limits is refused the route. |
 | `subresources` | both | Whose access rules cover what is shown. `"everyRead"` when the account's do. For a case no path can express: `(input, response) => ["..."]`, built with `formatSubresourceId`. Objects embedded in an answer are shown too: report every kind its schema can hold. On a change: what its overlay and preview show. |
 | `waive` | reads | A field that looks like a credential and is not, with the reason: `{ "*.key": "An issue key" }`. For a map whose names people choose, `"results[].properties.*"` shows every name in it; fields under those are still checked. |
-| `check` | both | Refuse what the schema allows: `(input, read, binding) => ({ refuse: "why" })`, or `({ missing: true })` for an item of another binding, answered as one that is not there. For a change it runs again before sending. |
+| `check` | both | Refuse what the schema allows: `(input, read, binding) => ({ refuse: "why" })`, or `({ missing: true })` for an item of another binding, answered as one that is not there. After a read, the reason is shown only beside `subresources`: the IDs it was read from, or `[]` where the rule's own cover them. For a change it runs again before sending. |
 | `slashes` | both | Path parameters that can hold `/`, such as a file path. |
 | `symbols` | both | Path parameters that can hold `#`, `%` and `?`, such as a branch name. Only for a provider that decodes a path once. `..`, `\`, control characters and a value like `%2F` are refused either way. In a hook, put such a value in a `read` path with `encodeURIComponent`. |
 | `text` | reads | The answer is text, such as a log. |
@@ -77,11 +77,13 @@ export const policy = definePolicy<Api>()({
 | `retryPolicy` | changes | `"idempotent"` sends once more after a lost answer. Only for a request that leaves the same result twice. |
 | `state` | changes | What the change relies on: `(input, read, binding)`, read when queued and again before it is sent. Different means not sent, so leave out fields that another waiting change may set: approving the first of two edits would refuse the second. An edit that replaces a whole text overwrites what someone wrote meanwhile: show the old text with `compare`. |
 | `overlay` | changes | How each read looks while this waits. Runs where path parameters of the same name agree. Return it unchanged where the change does not show, or its `subresources` are reported there too. Without one, the agent waits for the decision. |
-| `compare` | changes | Before and after, for the preview the card opens: `{ comparison: [{ label, before, after }], subresources }`. `subresources` holds the ID of everything it read that the rule's own `subresources` do not name, or `[]`; only people who may see all of them are shown it. |
+| `compare` | changes | Before and after, for the preview the card opens: `{ comparison: [{ label, before, after }], subresources }`. `subresources` holds the ID of everything it or `state` read that the rule's own `subresources` do not name, or `[]`; only people who may see all of them are shown it. |
 | `refusedBy` | changes | For an API that answers 200 with `ok: false`. |
 | `query` | both | Query parameters a caller may set. A change offers none unless listed. A read offers all unless this is there, and has to have it where one carries a credential or shapes the answer, such as `key` or `fields`. |
 | `fixedQuery` | both | Query parameters the gate always sends, such as `{ supportsAllDrives: "true" }`. The caller cannot set them, and the card shows them. |
 | `unsent` | changes | Text fields for `check` alone, such as `{ confirm: "The project's name" }`. The card says "Checked, not sent". |
+
+**Tenants.** Tracker's IDs are unique across its accounts. Where a provider's are not, start each with the account, as in `{ account: "binding:account", issue: "path:issue" }`, or an observer cannot tell whose `issue/42` it is.
 
 **Lists.** In a `bind`, `response:items[].project.id` holds every item of a page to the binding, and an empty page passes. Write `[*]` for a list one item belongs to: `response:items[].teams[*].id` needs one of the item's teams to be the binding's, so an item with no team is refused.
 
@@ -98,6 +100,8 @@ A pattern for the text as written is not enough. Providers clean text up before 
 **Searches.** `bind` checks the entries of an answer, not its count. If the query can name another project, refuse that in `check`. A count beside the entries tells of other projects too: parse the query strictly, or do not offer it.
 
 A hook's `read(path)` takes a path under `baseUrl`. Put values in with `encodeURIComponent`. A 403, 404 or 410 there refuses the request as "no such item", so nobody learns whether it exists. Any other failure is an error. To go on after one that is not there, such as to try a second kind of item, catch it where `error.name === "NoSuchItem"` and throw the rest again.
+
+Where a rule binds by `response:`, only the answer says whose the item is. One too large, moved, or not JSON is then refused as "no such item" too, since anything else would say that it exists. A 400, 401, 422, rate limit or outage keeps its status, without the provider's words.
 
 Bind to permanent IDs. If the paths use a name that can move to another resource, hold the ID too and add `pin: { repoId: { read: "GET /repos/{owner}/{repo}", from: "response:id" } }`.
 
@@ -149,6 +153,8 @@ for (const { name, run } of cases) test(name, run);
 ```
 
 They cover refusals, credentials, reported IDs, bounds, comparisons, queueing, duplicates, stopped turns, reconnects, crashes and lost answers. They cannot tell whether your policy is *right*. A read with a function in `subresources` fails until `reports` holds answers that make each function find something, and every ID each answer shows beside `everyRead`. Work those out from the answer, not from what the function returns, and give one answer for each kind of object it can hold.
+
+They open the gate without a branch, so run `branchHarnessCases` from `@gadgets/gatekeeper-kit/testing` on your own facet: it shows whether `startSession` passes the branch on.
 
 Test by hand: `canRead`, each `check`, and what an overlay shows.
 
@@ -221,15 +227,18 @@ actions: {
 
 - `session.submit(read => ({ kind: "append", payload }))` queues one. `session.pending()` lists those waiting, to lay over what a read shows: gate reads leave them out. Skip one whose `generation` is not that of the connection you read with: it can no longer be approved.
 - `gate.request` in a handler sends one of the policy's change routes now, with its bounds and `check`. A generated class takes `gate` as its session.
-- It throws `SendFailed`: `refused`, `not-sent` or `unknown`. Left alone, that settles the change. After one step has worked, any failure settles it as unknown. Throw `Retry` only when the handler put everything back or can find it again.
+- It throws `SendFailed`: `refused`, `not-sent` or `unknown`. Left alone, that settles the change. After one step has worked, any failure settles it as unknown. The gate waits up to 30 seconds for requests that a handler left running. One that fails then fails the change, and one with no answer makes it unknown. Throw `Retry` only when the handler put everything back or can find it again.
 - `recover(payload, gate, ctx)` is asked what became of a change cut short: at once when `apply` throws an unknown outcome, or on the next approval after a crash. It only looks, and answers `{ outcome }`:
   - `applied`: all of it happened. Add `action`, as `apply` returns it, so undo works.
   - `not-applied`: none of it happened and none still can. It can then be approved again; after a crash it is sent in the same call.
   - `unknown`: final. Someone has to check and deny it.
   - Throw if the provider cannot be asked now. The next approval asks again.
   - Without `recover`, or after a reconnect, such a change is `unknown`.
+- `identity(payload)` says what makes two the same change, such as `{ id, text }`. `submit` then refuses one while an earlier same one may have happened: it is being sent, has no known outcome, or was never confirmed by the Workshop. Denying that one clears it. Leave out what is live, since the change itself may have altered it. One that is only waiting is yours to find in `pending()`.
+- `request` and `SendFailed` carry the provider's `response`: its status, the headers a rule passes on, and the bytes of a text or a refusal, always without credentials. Keep a refusal's text out of what you throw: a message stays on the action.
+- `reject` can read but not send, since nobody approved what it would send.
 - A raw `fetch` in a handler is outside every bound. It has to use `ctx.fence.generation`'s credentials, and throw `ActionOutcomeUnknownError` when an answer is lost.
-- `session.observe({ title, description, subresources })` reports a read made beside the gate, such as of a log or a git pack. Call it before showing any of it.
+- `session.observe({ title, description, subresources })`, with `[]` where only the binding's own data was read, reports a read made beside the gate, such as of a log or a git pack. Call it before showing any of it.
 - `session.readTogether(async gate => ({ report, answer }))` makes several reads one report, for a wrapper that reworks an answer, such as storage markup into Markdown. Pass `gate` to the generated class inside it.
 - `revert` runs under the sign-in that made the change; after a reconnect it is refused. One cut short, or that throws an unknown outcome, is not run again. Throw `Retry` when nothing happened.
 - An action no read shows needs `delivery: "await-decision"`.
