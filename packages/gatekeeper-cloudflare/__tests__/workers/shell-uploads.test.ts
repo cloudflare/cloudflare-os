@@ -292,3 +292,13 @@ test("an upload that Cloudflare refuses keeps no files", async () => {
   expect((await approve(1)).failed).toMatchObject({ retryable: false });
   expect(await run("true")).toMatchObject({ files: 0 });
 });
+
+test("one Worker's connection uploads by name to that Worker only", async () => {
+  const make = "echo 'export default {};' > main.js; upload-version main.js --worker";
+  const other = await run(`${make} web`, { worker: "api" });
+  expect(other.stderr + other.stdout).toContain("covers only the Worker");
+  expect(other.submitted).toEqual([]);
+  const own = await run(`${make} api`, { worker: "api" });
+  expect(own.stderr + own.stdout).toContain("Queued for approval as action 1");
+  expect(own.submitted).toHaveLength(1);
+});
