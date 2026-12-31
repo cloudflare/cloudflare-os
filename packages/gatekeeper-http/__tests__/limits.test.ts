@@ -859,6 +859,95 @@ describe("what the generated cases take for granted", () => {
       { reads: { "GET /a": { ...read, query: ["tags"] } } }, { samples: { "GET /a": { query: { tags: [] } } } }));
   });
 
+  it("takes a change that answers 204 where it is told to", async () => {
+    const paths = { "/a": { post: { ...body({ note: text }), responses: { 200: { description: "" }, 204: { description: "" } } } } };
+    const refusedBy = (answer: any) => answer === undefined || answer.done ? undefined : "refused";
+    const rules = { writes: { "POST /a": { ...write, refusedBy } } };
+    const { policy, compiled } = build(paths, rules);
+    const cases = (more: object) => createGateSecurityTests({ policy, routes: compiled.routes, testing: compiled.testing, binding: { account: "a" }, ...more });
+    await run(cases({ writeResponses: { "POST /a": undefined } }));
+    await expect(run(cases({}))).rejects.toThrow("not applied");
+  });
+
+  it("tries each read that shows a change with a sample of its own", async () => {
+    const list = { get: { parameters: [query("view", { schema: { type: "string", enum: ["open", "closed"] }, required: true })],
+      ...json({ type: "object", properties: { ids: { type: "array", items: text } } }) } };
+    const paths = { "/n": list, "/open": { post: body({ id: text }) }, "/close": { post: body({ id: text }) } } as any;
+    for (const at of ["/open", "/close"]) Object.assign(paths[at].post, json({ type: "object" }));
+    const shows = (view: string) => ({ "GET /n": (live: any, { input }: any, read: any) =>
+      read.query.view === view ? { ids: [...live.ids ?? [], input.body.id] } : live });
+    const rules = { reads: { "GET /n": { ...read, query: ["view"] } }, writes: {
+      "POST /open": { ...write, subresources: [], overlay: shows("open") }, "POST /close": { ...write, subresources: [], overlay: shows("closed") },
+    } };
+    const sample = (id: string) => ({ body: { id } });
+    const samples = { "POST /open": sample("1"), "POST /close": sample("1") };
+    await run(make(paths, rules, { samples: { ...samples, "POST /close, GET /n": { query: { view: "closed" } } } }));
+    await expect(run(make(paths, rules, { samples }))).rejects.toThrow("shows nothing of the change");
+  });
+
+  it("asks what `state` finds at approval, past a check that would refuse first", async () => {
+    const item = { type: "object", properties: { note: text, status: text } };
+    const paths = { "/n/{n}": { get: { parameters: [path("n")], ...json(item) }, put: { parameters: [path("n")], ...body({ note: text }), ...json() } } };
+    const status = async (n: string, look: any) => (await look(`/n/${n}`)).status;
+    const rule = (state: unknown) => ({ reads: { "GET /n/{n}": read }, writes: { "PUT /n/{n}": { ...write, subresources: [], state,
+      check: async ({ path: { n } }: any, look: any) => await status(n, look) === "draft" ? undefined : { refuse: "It is published", subresources: [] } } } });
+    const respond = (_: string, changed: boolean) => ({ note: "a", status: changed ? "published" : "draft" });
+    await run(make(paths, rule(({ path: { n } }: any, look: any) => status(n, look)), { respond }));
+    await expect(run(make(paths, rule(async () => "the same"), { respond }))).rejects.toThrow("found nothing changed");
+  });
+
+  it("keeps an answer it was given when it looks for whose it is", async () => {
+    const paths = { "/d/{d}": { get: { parameters: [path("d")], ...json({ type: "object", properties: { id: text, note: text } }) } } };
+    const check = async ({ path: { d } }: any, look: any) => (await look(`/d/${d}`)).id === d ? undefined : { missing: true };
+    await run(make(paths, { reads: { "GET /d/{d}": { ...read, check, subresources: [{ doc: "response:id" }] } } },
+      { samples: { "GET /d/{d}": { path: { d: "7" } } }, respond: () => ({ id: "7", note: "a" }) }));
+  });
+
+  it.each([[["v.test", "*.elsewhere.test"]], [["*.v.test", "elsewhere.test", "x-elsewhere.test"]], [["*.test"]]])("looks for a host none of %j allows", async redirectTo => {
+    const paths = { "/log": { get: { responses: { 200: { description: "", content: { "text/plain": { schema: text } } } } } } };
+    await run(make(paths, { reads: { "GET /log": { ...read, text: true, redirectTo } } }));
+  });
+
+  it("tries a refusal of the route that a pin reads", async () => {
+    const paths = { "/r/{repo}": { get: { parameters: [path("repo")], ...json({ type: "object", properties: { id: text, note: text } }) } } };
+    const { policy, compiled, problems } = build(paths, { bind: ["repo"], everyRead: [{ repo: "binding:repo" }],
+      pin: { repoId: { read: "GET /r/{repo}", from: "response:id" } }, reads: { "GET /r/{repo}": { ...read, providerErrors: true } } });
+    expect(problems).toEqual([]);
+    const cases = createGateSecurityTests({ policy, routes: compiled.routes, testing: compiled.testing, binding: { repo: "web", repoId: "77" } });
+    expect(cases.map(({ name }) => name)).toContain("GET /r/{repo}: shows why the provider refused only to who may see what it is about");
+    for (const { name, run } of cases) await run().catch(error => { throw new Error(`${name}: ${error}`); });
+  });
+
+  it("tells an upload from a field of the card that looks like one", async () => {
+    const form = { requestBody: { required: true, content: { "multipart/form-data": { schema: {
+      type: "object", required: ["file"], properties: { file: { type: "string", format: "binary" } } } } } }, ...json() };
+    const card = () => ({ title: "T", fields: [{ label: 'File "image" caption', text: "sample.txt" }, { label: 'File "file" caption', text: "mine" }] });
+    await run(make({ "/f": { post: form } }, { writes: { "POST /f": { ...write, card } } }));
+    const png = { field: "file", name: "a.png", type: "image/png", bytes: new Uint8Array([137, 0]) };
+    await run(make({ "/f": { post: form } }, { writes: { "POST /f": { ...write, card } } }, { samples: { "POST /f": { files: [png] } } }));
+  });
+
+  it("holds automatic approval to the whole request", async () => {
+    const paths = { "/f": { post: { parameters: [query("tags", { schema: { type: "array", items: text }, explode: false }), query("notify", { schema: { type: "boolean" } })],
+      requestBody: { required: true, content: { "multipart/form-data": { schema: {
+        type: "object", required: ["file"], properties: { file: { type: "string", format: "binary" }, note: text } } } } }, ...json() } } };
+    const rule = { ...write, query: ["tags"], fixedQuery: { notify: "false" }, autoApprovable: () => true };
+    await run(make(paths, { writes: { "POST /f": rule } }, { samples: { "POST /f": { query: { tags: ["a", "b"] } } } }));
+  });
+
+  it("tries a header the policy hides, and a refusal it passes on", async () => {
+    const note = json({ type: "object", properties: { note: text } });
+    const paths = { "/d/{d}": { get: { parameters: [path("d")], ...note } }, "/all": { get: note } };
+    for (const [route, subresources, providerErrors] of [
+      ["GET /d/{d}", [{ doc: "path:d" }], true], ["GET /d/{d}", "everyRead", { subresources: [{ doc: "path:d" }] }],
+      ["GET /all", [{ note: "response:note" }], "everyRead"], ["GET /all", "everyRead", true],
+    ] as const) {
+      const cases = make(paths, { redact: ["x-trace"], reads: { [route]: { ...read, subresources, providerErrors, headers: ["X-Trace", "x-page"] } } });
+      expect(cases.map(({ name }) => name)).toContain(`${route}: shows why the provider refused only to who may see what it is about`);
+      await run(cases);
+    }
+  });
+
   it("finds the gate's own fields on a card that has some of the same name", async () => {
     const card = () => ({ title: "T", fields: [{ label: "Request body", text: "mine" }, { label: "Exact request, sent once", text: "mine" }] });
     await run(make({ "/a": { post: { ...body({ note: text }), ...json() } } }, { writes: { "POST /a": { ...write, card } } }));

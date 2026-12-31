@@ -306,6 +306,9 @@ describe("a custom action cut short", () => {
 
   it("is applied once more when it is known not to have happened", async () => {
     const { gate, id, world, writes } = await interrupted(landed, async () => {});
+    // First it is only looked for: a reconnect in the meantime has to be seen before it is sent.
+    expect((await gate.applyActions(MAIN, [id])).failed).toMatchObject({ retryable: true, message: expect.stringContaining("did not take effect") });
+    expect(writes()).toBe(0);
     expect(await gate.applyActions(MAIN, [id])).toEqual({ applied: [id] });
     expect([writes(), world.page]).toMatchObject([1, { body: "ab" }]);
   });
