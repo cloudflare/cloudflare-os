@@ -155,8 +155,11 @@ export type ReadRule<S, O> = RouteRule & {
    * Passes on what the provider says when it refuses, redacted. Leave it out where a refusal could
    * describe something the binding does not cover. Not allowed with a `response:` source. A change
    * has no such field: its failure stays on the action, for people no one checked can see the item.
+   * `true`: a refusal is about the items the request names. `"everyRead"`: it says nothing that the
+   * policy's `everyRead` does not cover, though a success can, such as a search whose hits are items.
+   * Only for a route whose path is filled by values that `everyRead` names.
    */
-  providerErrors?: true;
+  providerErrors?: true | "everyRead";
   /**
    * Whose access rules cover what the response shows, beside the policy's `everyRead`. `"everyRead"`
    * says those cover all of it. A function is for what no path can express, such as an ID reported only for

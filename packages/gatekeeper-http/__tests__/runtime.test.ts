@@ -1303,7 +1303,40 @@ describe("what a session, a check and a preview may reach", () => {
   });
 });
 
-describe("an item that leaves while it is asked about", () => {
+describe("a refusal that is about no item", () => {
+  const hits = { title: "Search", unbound: { project: "for a test" }, subresources: [{ item: "response:items[].id" }] } as any;
+  const refused = async (rule: object, status: number, more: object = {}) => {
+    const { session, queue } = await over({ reads: { "GET /find": { ...hits, ...rule } }, ...more }, { "GET /find": {} },
+      { fetch: async () => Response.json({ message: "Query is too short", api_key: "abc" }, { status }) });
+    const error: any = await session.request({ route: "GET /find" }).catch((thrown: unknown) => thrown);
+    return { error, seen: queue.observations.map(({ subresources }) => subresources) };
+  };
+
+  it.each([400, 403, 404, 422])("is passed on for a search once the policy says so (%i), redacted and reported as every read is", async status => {
+    const { error, seen } = await refused({ providerErrors: "everyRead" }, status);
+    expect(error.message).toContain("Query is too short");
+    expect(JSON.stringify([error.message, new TextDecoder().decode(error.response.body)])).not.toContain("abc");
+    expect(seen).toEqual([["project/one"]]);
+  });
+
+  it("stays unsaid by default, and wherever only an answer tells whose it is", async () => {
+    for (const rule of [{}, { providerErrors: true }]) expect((await refused(rule, 422)).error.message).not.toContain("Query");
+    const { error } = await refused({ providerErrors: "everyRead", unbound: undefined, bind: { project: "response:project" } }, 422);
+    expect(error.message).not.toContain("Query");
+  });
+
+  it("keeps its status when whose it is cannot be asked again", async () => {
+    let limited = false;
+    const { session } = await over({ pin: { projectId: { read: "GET /p/{project}", from: "response:id" } }, reads: { "GET /p/{project}": everything, "GET /find": { ...hits, unbound: { project: "x", projectId: "x" }, providerErrors: "everyRead" } } } as any,
+      { "GET /p/{project}": { path: { project: { schema: text } } }, "GET /find": {} }, { binding: { project: "one", projectId: "7" }, fetch: async request => {
+        if (request.url.endsWith("/find")) limited = true;
+        return limited ? Response.json({ message: "Slow down" }, { status: 429, headers: { "retry-after": "5" } }) : Response.json({ id: "7" });
+      } });
+    const error: any = await session.request({ route: "GET /find" }).catch((thrown: unknown) => thrown);
+    expect(error).toMatchObject({ status: 429, response: { headers: { "retry-after": "5" } } });
+    expect(error.message).not.toContain("Slow down");
+  });
+
   it.each(["GET", "POST"])("quotes no item that left while a check read it (%s)", async method => {
     let owner = "one";
     const rule = { bind: { project: { read: "GET /i/{id}", from: "response:project" } }, subresources: [],

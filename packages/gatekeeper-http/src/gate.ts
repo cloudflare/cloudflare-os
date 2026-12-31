@@ -329,7 +329,8 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
         // What it says can be about the item. One that is not there is never named: that would shut
         // out everyone who cannot be shown to have access to it. So it is passed on only where the
         // rule has no item to name.
-        let says = !byAnswer && rule.providerErrors === true && ofRequest !== undefined && (!missing || ofRequest.length === 0);
+        let says = !byAnswer && (rule.providerErrors === "everyRead"
+          || (rule.providerErrors && ofRequest !== undefined && (!missing || ofRequest.length === 0)));
         // The item can have moved while the provider answered, and this would be about where it is now.
         if (says) {
           try {
@@ -342,7 +343,7 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
           }
         }
         const detail = says ? providerDetail(text, policy) : "";
-        await record(detail ? ofRequest! : []);
+        await record(detail ? ofRequest ?? [] : []);
         if (status >= 300 && status < 400) {
           see();
           return refusal(`${policy.provider} answered with a redirect, which is not followed`, 502);
