@@ -36,8 +36,10 @@ export const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
 /** Each file is stored, and has its own line on the approval card. */
 export const MAX_UPLOAD_FILES = 200;
 
-const BY_NAME = { worker_id: "The pin holds the name to its ID." };
-const BY_ID = { script_name: "The pin holds the ID to its name." };
+/** A read about one Worker, which its path names or gives the ID of. */
+const ABOUT_WORKER = { subresources: "everyRead", providerErrors: true } as const;
+const BY_NAME = { ...ABOUT_WORKER, unbound: { worker_id: "The pin holds the name to its ID." } };
+const BY_ID = { ...ABOUT_WORKER, unbound: { script_name: "The pin holds the ID to its name." } };
 
 /** Names that only look like a credential, or that the schema says are never sent back. */
 const waive = (why: string, ...names: string[]) => Object.fromEntries(names.map((name) => [`*.${name}`, why]));
@@ -49,6 +51,7 @@ const MIGRATIONS = waive(
   "renamed_classes", "transferred_classes", "from", "to", "from_script",
 );
 const SECRET_NAME = waive("The name of a secret. Its value is never sent back.", "secret_name");
+const VERSION_FIELDS = { ...MIGRATIONS, ...MOVED, ...SECRET_NAME };
 
 /**
  * By path and not by name, because log entries are whatever a Worker logged: a field called `key` or
@@ -71,6 +74,7 @@ const LOGS = [
     subresourceId({ accountId: path.account_id!, logs: true }),
   ],
 ] as const;
+const OF_LOGS = { subresources: LOGS, providerErrors: { subresources: LOGS } };
 
 /** The Workers in a list, by permanent ID. A name can pass to another Worker. */
 const listed = (field: string) => [{ account: "path:account_id", worker: `response:result[].${field}` }] as const;
@@ -92,57 +96,58 @@ const reads: AnyPolicy["reads"] = {
   [`GET ${WORKERS}/scripts-search`]: { title: "Your Workers", providerErrors: "everyRead", subresources: listed("id") },
   [`GET ${WORKERS}/workers`]: { title: "Your Workers", providerErrors: "everyRead", subresources: listed("id") },
   [`GET ${WORKERS}/scripts/{script_name}`]: {
-    title: 'Source code of Worker "{script_name}"', text: true, subresources: "everyRead", providerErrors: true, unbound: BY_NAME,
+    ...BY_NAME, title: 'Source code of Worker "{script_name}"', text: true,
   },
   [CONTENT]: {
-    title: 'Source code of Worker "{script_name}"', text: true, subresources: "everyRead", providerErrors: true, unbound: BY_NAME,
+    ...BY_NAME, title: 'Source code of Worker "{script_name}"', text: true,
   },
   [`GET ${WORKERS}/scripts/{script_name}/deployments`]: {
-    title: 'Live version of Worker "{script_name}"', subresources: "everyRead", providerErrors: true, unbound: BY_NAME, waive: STRATEGY,
+    ...BY_NAME, title: 'Live version of Worker "{script_name}"', waive: STRATEGY,
   },
   [`GET ${WORKERS}/scripts/{script_name}/deployments/{deployment_id}`]: {
-    title: 'A deployment of Worker "{script_name}"', subresources: "everyRead", providerErrors: true, unbound: BY_NAME, waive: STRATEGY,
+    ...BY_NAME, title: 'A deployment of Worker "{script_name}"', waive: STRATEGY,
   },
   [`GET ${WORKERS}/scripts/{script_name}/schedules`]: {
-    title: 'Schedule of Worker "{script_name}"', subresources: "everyRead", providerErrors: true, unbound: BY_NAME,
+    ...BY_NAME, title: 'Schedule of Worker "{script_name}"',
   },
   [`GET ${WORKERS}/scripts/{script_name}/script-settings`]: {
-    title: 'Settings of Worker "{script_name}"', subresources: "everyRead", providerErrors: true, unbound: BY_NAME,
+    ...BY_NAME, title: 'Settings of Worker "{script_name}"',
   },
   [`GET ${WORKERS}/scripts/{script_name}/settings`]: {
-    title: 'Settings of Worker "{script_name}"', subresources: "everyRead", providerErrors: true, unbound: BY_NAME,
-    waive: { ...MIGRATIONS, ...MOVED, ...SECRET_NAME, ...waive("Durable Object classes, by name.", "exports", "migrations") },
+    ...BY_NAME, title: 'Settings of Worker "{script_name}"',
+    waive: { ...VERSION_FIELDS, ...waive("Durable Object classes, by name.", "exports", "migrations") },
   },
   [`GET ${WORKERS}/scripts/{script_name}/subdomain`]: {
-    title: 'Public address of Worker "{script_name}"', subresources: "everyRead", providerErrors: true, unbound: BY_NAME,
+    ...BY_NAME, title: 'Public address of Worker "{script_name}"',
   },
   [`GET ${WORKERS}/scripts/{script_name}/versions/{version_id}`]: {
-    title: 'A version of Worker "{script_name}"', subresources: "everyRead", providerErrors: true, unbound: BY_NAME,
+    ...BY_NAME, title: 'A version of Worker "{script_name}"',
     waive: { ...MOVED, ...SECRET_NAME },
   },
   // By the ID in the answer, since the path may have the name.
   [WORKER]: {
-    title: 'Settings of Worker "{worker_id}"', // About the account alone: a name that leads to no Worker must not shut collaborators out.
-    providerErrors: { subresources: [({ path }) => [subresourceId({ accountId: path.account_id! })]] }, unbound: BY_ID,
+    ...BY_ID, title: 'Settings of Worker "{worker_id}"',
+    // About the account alone: a name that leads to no Worker must not shut collaborators out.
+    providerErrors: { subresources: [({ path }) => [subresourceId({ accountId: path.account_id! })]] },
     subresources: [{ account: "path:account_id", worker: "response:result.id" }],
   },
   [`GET ${WORKERS}/workers/{worker_id}/versions`]: {
-    title: 'Versions of Worker "{worker_id}"', subresources: "everyRead", providerErrors: true, unbound: BY_ID,
-    waive: { ...MIGRATIONS, ...MOVED, ...SECRET_NAME },
+    ...BY_ID, title: 'Versions of Worker "{worker_id}"',
+    waive: VERSION_FIELDS,
   },
   [`GET ${WORKERS}/workers/{worker_id}/versions/latest`]: {
-    title: 'A version of Worker "{worker_id}"', subresources: "everyRead", providerErrors: true, unbound: BY_ID,
-    waive: { ...MIGRATIONS, ...MOVED, ...SECRET_NAME },
+    ...BY_ID, title: 'A version of Worker "{worker_id}"',
+    waive: VERSION_FIELDS,
   },
   [`GET ${WORKERS}/workers/{worker_id}/versions/{version_id}`]: {
-    title: 'A version of Worker "{worker_id}"', subresources: "everyRead", providerErrors: true, unbound: BY_ID,
-    waive: { ...MIGRATIONS, ...MOVED, ...SECRET_NAME },
+    ...BY_ID, title: 'A version of Worker "{worker_id}"',
+    waive: VERSION_FIELDS,
   },
-  [`GET ${WORKERS}/observability/issues`]: { title: "Worker errors", subresources: LOGS, providerErrors: { subresources: LOGS } },
-  [`GET ${WORKERS}/observability/issues/summary`]: { title: "Summary of Worker errors", subresources: LOGS, providerErrors: { subresources: LOGS } },
-  [`GET ${WORKERS}/observability/issues/{issueId}`]: { title: "A Worker error", subresources: LOGS, providerErrors: { subresources: LOGS } },
+  [`GET ${WORKERS}/observability/issues`]: { ...OF_LOGS, title: "Worker errors" },
+  [`GET ${WORKERS}/observability/issues/summary`]: { ...OF_LOGS, title: "Summary of Worker errors" },
+  [`GET ${WORKERS}/observability/issues/{issueId}`]: { ...OF_LOGS, title: "A Worker error" },
   [TELEMETRY_QUERY]: {
-    title: "Worker logs", subresources: LOGS, providerErrors: { subresources: LOGS }, waive: LOG_FIELD_NAMES,
+    ...OF_LOGS, title: "Worker logs", waive: LOG_FIELD_NAMES,
     unbound: {
       script_name: "telemetry.ts limits the search to the Worker.",
       worker_id: "telemetry.ts keeps only logs of the Worker's own versions.",
@@ -152,8 +157,8 @@ const reads: AnyPolicy["reads"] = {
         ? undefined
         : { refuse: NOT_DRY },
   },
-  [TELEMETRY_KEYS]: { title: "Searchable log fields", subresources: LOGS, providerErrors: { subresources: LOGS }, waive: { "result[].key": "The name of a log field." } },
-  [TELEMETRY_VALUES]: { title: "Values of a log field", subresources: LOGS, providerErrors: { subresources: LOGS }, waive: { "result[].key": "The name of a log field." } },
+  [TELEMETRY_KEYS]: { ...OF_LOGS, title: "Searchable log fields", waive: { "result[].key": "The name of a log field." } },
+  [TELEMETRY_VALUES]: { ...OF_LOGS, title: "Values of a log field", waive: { "result[].key": "The name of a log field." } },
 };
 
 const writes = { [CREATE_DEPLOYMENT]: deployment, [CREATE_VERSION]: upload } as AnyPolicy["writes"];
