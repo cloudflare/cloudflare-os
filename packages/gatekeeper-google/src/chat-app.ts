@@ -24,11 +24,21 @@ export type ChatAppEnv = {
    * behind the shared router, whose origin it defaults to (see workshopUrlFor()).
    */
   WORKSHOP_URL?: string;
+  /**
+   * The display name the deployment's Google Chat app is configured with in Google Cloud, which
+   * people `@mention` it by; "Cloudflare OS" when unset or blank (see chatAppName()).
+   */
+  CHAT_APP_NAME?: string;
 };
 
 /** Whether this deployment has configured the Chat app, without which its endpoint answers 404. */
 export function chatAppConfigured(env: ChatAppEnv): boolean {
   return !!env.CHAT_APP_SERVICE_ACCOUNT_JSON && !!env.CHAT_APP_PROJECT_NUMBER;
+}
+
+/** The display name of the deployment's Chat app. */
+export function chatAppName(env: ChatAppEnv): string {
+  return env.CHAT_APP_NAME?.trim() || "Cloudflare OS";
 }
 
 const TOKEN_URL = "https://oauth2.googleapis.com/token";

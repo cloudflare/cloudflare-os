@@ -3052,25 +3052,69 @@ it("refuses a read on an open Chat bot session once a reconnect drops its grant,
   await expect(Promise.resolve(space.getMetadata())).rejects.toThrow(NOT_GRANTED);
 });
 
-/** What Ada's `connection()` says of its conversation. */
-async function metadata(displayName: string | null, listenAll = false) {
-  const {hooks, facetName, id, props} = await connection("ada", displayName, undefined, listenAll);
+/** What `connected`, a connection of Ada's, says of its conversation. */
+async function metadata({hooks, facetName, id, props}: Awaited<ReturnType<typeof connection>>) {
   const queueId = crypto.randomUUID();
   await hooks.chatStartSession(facetName, id, props, queueId);
   return (await hooks.openChatSession(facetName, id, props, queueId)).getMetadata();
 }
 
-it("tells a room's bot whether it hears every message, and says nothing of it in a direct message or on a user's own connection", async () => {
+/** Runs `run` on a deployment that names its Chat app `name`. */
+async function withAppName(name: string | undefined, run: () => Promise<void>) {
+  testEnv.CHAT_APP_NAME = name;
+  try {
+    await run();
+  } finally {
+    delete testEnv.CHAT_APP_NAME;
+  }
+}
+
+it("tells a room's bot its names and whether it hears every message, leaves the latter out in a direct message, and says neither on a user's own connection", async () => {
   const google = mockGoogle();
-  expect((await metadata("Ping Bot")).listenAll).toBe(false);
-  expect((await metadata("Ping Bot", true)).listenAll).toBe(true);
-  expect(await metadata(null)).not.toHaveProperty("listenAll");
+  const bot = {connectionId: expect.stringMatching(UUID), appName: "Cloudflare OS", botName: "Ping Bot"};
+  expect((await metadata(await connection("ada"))).bot).toEqual({...bot, listenAll: false});
+  expect((await metadata(await connection("ada", "Ping Bot", undefined, true))).bot).toEqual({...bot, listenAll: true});
+  expect(await metadata(await connection("ada", null))).not.toHaveProperty("bot");
 
   google.space = {spaceType: "DIRECT_MESSAGE", spaceThreadingState: "UNTHREADED_MESSAGES"};
   google.appDm = SPACE;
-  const direct = await metadata("Ping Bot");
+  const direct = await metadata(await connection("ada"));
   expect(direct.type).toBe("directMessage");
-  expect(direct).not.toHaveProperty("listenAll");
+  expect(direct.bot).toEqual(bot);
+  expect(direct.bot).not.toHaveProperty("listenAll");
+});
+
+it("tells a connection from the one that replaced it in the same room and mode", async () => {
+  mockGoogle();
+  const [first, second] = [await connection("ada"), await connection("ada")];
+  const id = (await metadata(first)).bot!.connectionId;
+  expect((await metadata(first)).bot!.connectionId).toBe(id);
+  expect((await metadata(second)).bot!.connectionId).not.toBe(id);
+});
+
+it.each([
+  ["cfos-staging", "cfos-staging"],
+  [" Acme Bot ", "Acme Bot"],
+  ["  ", "Cloudflare OS"],
+  [undefined, "Cloudflare OS"],
+])("goes by the name the deployment gives its app, %j, in what it tells the bot and on its hooks", async (name, appName) => {
+  mockGoogle();
+  await withAppName(name, async () => {
+    const mentions = await connection("ada");
+    expect((await metadata(mentions)).bot).toMatchObject({appName, botName: "Ping Bot"});
+    await mentions.hooks.chatSubscribe(mentions.facet);
+    expect(await mentions.hooks.readHookDescription()).toMatchObject({
+      title: `Answer in Google Chat as the ${appName} app`,
+      description: expect.stringContaining(`@mentions the ${appName} app in ${SPACE}`),
+    });
+
+    const listening = await connection("ada", "Ping Bot", undefined, true);
+    await listening.hooks.chatSubscribe(listening.facet);
+    expect(await listening.hooks.readHookDescription()).toMatchObject({
+      title: "Listen to every message in a Google Chat conversation",
+      description: expect.stringContaining(`@mention the ${appName} app.`),
+    });
+  });
 });
 
 it("refuses a read's retry on an open Chat bot session once a reconnect drops its grant while the read waits", async () => {
