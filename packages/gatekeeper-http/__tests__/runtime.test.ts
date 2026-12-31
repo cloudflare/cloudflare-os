@@ -1351,7 +1351,7 @@ describe("a waiting change that a read may show", () => {
       return Response.json(answer);
     } });
     await session.request({ route: "PATCH /item", body: { title: "new" } });
-    onList = () => gate.applyActions(MAIN, [1]);
+    onList = () => (onList = async () => undefined, gate.applyActions(MAIN, [1]));
     expect((await session.request({ route: "GET /items" })).data).toEqual([{ title: "new" }]);
     expect(version).toBe(2);
   });
@@ -1368,6 +1368,177 @@ describe("a waiting change that a read may show", () => {
     for (let i = 0; i < 12; i++) await session.request({ route: "POST /a", query: { q: `${i}` } });
     for (let i = 0; i < 12; i++) live.add(`?q=${i}`);
     expect((await session.request({ route: "GET /a" })).data).toEqual({});
+  });
+});
+
+describe("a waiting change and what happens to it during a read", () => {
+  const id = { route: "", path: { id: "1" } };
+  /** One counter with a title. The next `GET /items/{id}` waits for `during`, after the provider has read or before. */
+  async function counter(rule: object = {}, method = "PUT", owners: object[] = [{ item: "path:id" }]) {
+    const live = { count: 0, title: "old", sent: 0, version: "1", during: undefined as (() => Promise<unknown>) | undefined, late: false,
+      slow: undefined as Promise<unknown> | undefined };
+    const route = `${method} /items/{id}`;
+    const item = { path: { id: { schema: text } } };
+    const world = await over({
+      reads: { "GET /items/{id}": { ...everything, subresources: owners } },
+      writes: { [route]: {
+        ...change, subresources: [], card: (input: any) => ({ title: `Set ${input.body.title ?? input.body.add}` }),
+        overlay: { "GET /items/{id}": (answer: any, { input }: any) =>
+          ({ title: input.body.title ?? answer.title, count: answer.count + (input.body.add ?? 0) }) },
+        ...rule,
+      } },
+    } as any, {
+      "GET /items/{id}": item,
+      [route]: { ...item, body: { required: true, schema: { type: "object", properties: { title: text, add: { type: "integer" } } } } } as any,
+    }, {
+      connect: async () => ({ ...connection, headers: { "x-version": live.version } }),
+      fetch: async request => {
+        if (request.url.endsWith("/gone")) return new Response(null, { status: 404 });
+        if (request.method === "GET") {
+          const before = Response.json({ title: live.title, count: live.count });
+          const { during } = live;
+          live.during = undefined;
+          await during?.();
+          return live.late ? Response.json({ title: live.title, count: live.count }) : before;
+        }
+        const body = await request.json() as any;
+        live.sent++;
+        await live.slow;
+        live.title = body.title ?? live.title;
+        live.count += body.add ?? 0;
+        return Response.json({});
+      },
+    });
+    const ask = async (body: object) => (await world.session.request({ ...id, route, body: body as any })).data as any;
+    const read = async (item = "1") => (await world.session.request({ route: "GET /items/{id}", path: { id: item } })).data as any;
+    return { ...world, live, ask, read };
+  }
+
+  it.each([false, true])("is counted once when it lands while the provider answers (after it: %s)", async late => {
+    const { gate, live, ask, read } = await counter();
+    await ask({ add: 1 });
+    Object.assign(live, { late, during: () => gate.applyActions(MAIN, [1]) });
+    expect(await read()).toEqual({ title: "old", count: 1 });
+    expect(live.sent).toBe(1);
+  });
+
+  it("is shown when it lands after the answer, though its state has moved", async () => {
+    const state = async (_: unknown, get: any) => (await get("/items/2")).count;
+    const { gate, live, ask, read } = await counter({ state });
+    await ask({ add: 1 });
+    const apply = async () => { live.late = true; await gate.applyActions(MAIN, [1]); };
+    live.during = async () => { live.during = apply; };
+    expect([(await read()).count, live.sent]).toEqual([1, 1]);
+  });
+
+  it.each(["refused", "withdrawn"])("is not shown once it was %s while the provider answered", async how => {
+    const state = async (_: unknown, get: any) => (await get("/items/1")).title;
+    const { gate, live, ask, read } = await counter({ state });
+    await ask({ title: "new" });
+    live.during = async () => {
+      if (how === "withdrawn") return gate.rejectAction(1);
+      live.title = "moved";
+      expect((await gate.applyActions(MAIN, [1])).failed).toMatchObject({ retryable: false });
+    };
+    expect((await read()).title).toBe("old");
+    expect(live.sent).toBe(0);
+  });
+
+  it("is not shown once approving it would send something else", async () => {
+    const { gate, live, ask, read } = await counter();
+    await ask({ add: 1 });
+    expect((await read()).count).toBe(1);
+    live.version = "2";
+    expect((await read()).count).toBe(0);
+    expect((await gate.applyActions(MAIN, [1])).failed).toMatchObject({ retryable: false });
+  });
+
+  it("shows a change with files that lands while an earlier change's state is read", async () => {
+    const item = { path: { id: { schema: text } } };
+    const props = { title: text, f: { type: "string", binary: true } };
+    let title = "old", note = "none", onState = async () => {};
+    const { gate, session } = await over({
+      reads: { "GET /items/{id}": everything },
+      writes: {
+        "PUT /items/{id}": { ...change, subresources: [], state: async (_: unknown, get: any) => (await get("/items/2")).title, overlay: { "GET /items/{id}": (a: any) => ({ ...a, note: "set" }) } },
+        "POST /items/{id}": { ...change, subresources: [], overlay: { "GET /items/{id}": (a: any, { input }: any) => ({ ...a, title: input.body.title }) } },
+      } } as any, {
+      "GET /items/{id}": item, "PUT /items/{id}": { ...item, body: { required: true, schema: { type: "object", properties: { note: text } } } } as any,
+      "POST /items/{id}": { ...item, body: { form: true, required: true, schema: { type: "object", properties: props } } } as any,
+    }, { fetch: async request => {
+      if (request.method === "GET") { const now = Response.json({ title: request.url.endsWith("2") ? "x" : title, note }); if (request.url.endsWith("2")) await onState(); return now; }
+      if (request.method === "POST") title = (await request.formData()).get("title") as string; else note = "set";
+      return Response.json({});
+    } });
+    await session.request({ route: "PUT /items/{id}", path: { id: "1" }, body: { note: "set" } });
+    await session.request({ route: "POST /items/{id}", path: { id: "1" }, body: { title: "new" }, files: [{ field: "f", name: "a.txt", type: "text/plain", bytes: new Uint8Array([1]) }] });
+    const read = async () => (await session.request({ route: "GET /items/{id}", path: { id: "1" } })).data as any;
+    expect((await read()).title).toBe("new");
+    let done: any;
+    onState = async () => { onState = async () => {}; done = await gate.applyActions(MAIN, [2]); };
+    const during = await read();
+    expect(done).toEqual({ applied: [2] });
+    expect((await read()).title).toBe("new");
+    expect(during.title).toBe("new");
+  });
+
+  it("is no longer shown once its rule wants a person and it was queued without one", async () => {
+    const storage = memoryStorage();
+    const at = (autoApprovable: boolean) => over({ reads: { "GET /items/{id}": everything }, writes: { "PUT /items/{id}": {
+      ...change, autoApprovable, subresources: [], overlay: { "GET /items/{id}": () => ({ title: "new" }) }, compare: async () => ({ comparison: [], subresources: [] }),
+    } } } as any, { "GET /items/{id}": { path: { id: { schema: text } } }, "PUT /items/{id}": { path: { id: { schema: text } } } }, { storage, fetch: async () => Response.json({ title: "old" }) });
+    const before = await at(true);
+    await before.session.request({ ...id, route: "PUT /items/{id}" });
+    const { anchor } = before.queue.submitted[0]!.description.location!;
+    const { gate, session } = await at(false);
+    expect((await session.request({ ...id, route: "GET /items/{id}" })).data).toEqual({ title: "old" });
+    expect(await session.previewChange(anchor!)).toMatchObject({ state: "unavailable", reason: expect.stringContaining("can no longer be sent") });
+    expect((await gate.applyActions(MAIN, [1])).failed).toMatchObject({ retryable: false });
+  });
+
+  it("reports what its `state` reads with a query that no caller can give", async () => {
+    const { queue, ask, read } = await counter({ state: async (_: unknown, get: any) => (await get("/items/secret?view=full")).title });
+    await ask({ title: "new" });
+    expect((await read()).title).toBe("new");
+    expect(queue.observations.at(-1)!.subresources).toContain("item/secret");
+  });
+
+  it("is waited for when it is still being sent as the provider answers", async () => {
+    const { gate, live, ask, read } = await counter();
+    await ask({ add: 1 });
+    const slow = Promise.withResolvers<void>();
+    live.slow = slow.promise;
+    live.during = async () => {
+      void gate.applyActions(MAIN, [1]);
+      await vi.waitFor(() => expect(live.sent).toBe(1));
+      setTimeout(slow.resolve, 20);
+      // Asked beside the change, the second answer would have it, and be shown it again.
+      Object.assign(live, { late: true, during: () => vi.waitFor(() => expect(live.count).toBe(1)) });
+    };
+    expect((await read()).count).toBe(1);
+  });
+
+  it.each<[string, boolean, object[], string]>([
+    ["/items/secret", true, [{ item: "path:id" }], "item/secret"],
+    ["/items/secret", false, [{ item: "path:id" }], "item/secret"],
+    ["/items/secret", false, [{ title: "response:title" }], "title/moved"],
+    ["/items/gone", true, [{ item: "path:id" }], "item/gone"],
+  ])("reports whose %s is, which its `state` reads, shown or not (%s)", async (path, shown, owners, id) => {
+    const state = async (_: unknown, get: any) => get(path).then(({ title }: any) => title, () => "gone");
+    const { queue, live, ask, read } = await counter({ state }, "PUT", owners);
+    await ask({ title: "new" });
+    if (!shown) live.during = async () => { live.title = "moved"; };
+    expect((await read()).title).toBe(shown ? "new" : "old");
+    expect(queue.observations.at(-1)!.subresources).toContain(id);
+  });
+
+  it.each(["PUT", "POST"])("is asked for again after another %s of the same item", async method => {
+    const { gate, live, ask } = await counter({}, method);
+    const asked = [];
+    for (const title of ["first", "second", "first", "first"]) asked.push(await ask({ title }));
+    expect(asked.map(({ actionId, repeated }) => [actionId, repeated])).toEqual([[1, false], [2, false], [3, false], [3, true]]);
+    expect(await gate.applyActions(MAIN, [1, 2, 3])).toEqual({ applied: [1, 2, 3] });
+    expect(live.title).toBe("first");
   });
 });
 
@@ -1557,7 +1728,7 @@ describe("an outcome that is known", () => {
       { storage, fetch },
     );
     expect((await gate.applyActions(MAIN, [1])).failed)
-      .toMatchObject({ retryable: false, message: expect.stringContaining("changed since it was asked for") });
+      .toMatchObject({ retryable: false, message: expect.stringMatching(/"Add".*changed since it was asked for/) });
     expect(fetch).not.toHaveBeenCalled();
   });
 

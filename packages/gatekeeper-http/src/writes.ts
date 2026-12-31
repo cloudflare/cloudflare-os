@@ -22,6 +22,8 @@ import { type Answer, baseOf, digestOf, type Connection, type Fetch, isLimited, 
 /** A change as it was checked, which is exactly what approving it sends. */
 export type SavedWrite = {
   route: string;
+  /** Its card's title, by which messages name it. A later release's card may not read this record. */
+  title?: string;
   /** Path and query, as the gate built them. */
   target: string;
   /** Where it goes. A connection that has moved to another server does not carry it there. */
@@ -38,6 +40,7 @@ export type SavedWrite = {
   sends?: string;
 };
 type Writes = Record<string, SavedWrite>;
+type RouteAction = TaggedAction<Writes>;
 
 /** Whether a record is a route's. Custom actions share the journal, and their payload can be anything. */
 const isRoute = ({ action }: { action: { kind: string } }): boolean => action.kind.includes(" ");
@@ -122,10 +125,7 @@ export function createWrites(
   const sentValuesOf = (write: SavedWrite): Values => ({ input: { ...write.input, body: sentBody(write) }, binding });
   const nameOf = (write: SavedWrite, id: number): string =>
     `Request ${id}, "${titleOf(write)}" (${write.queuedAt.slice(0, 16).replace("T", " ")} UTC),`;
-  /** A later release's card may not read an earlier one's request, which is then refused by name. */
-  const titleOf = (write: SavedWrite): string => {
-    try { return sanitizeTitle(ruleOf(write.route).card(lent(write.input)).title); } catch { return write.route; }
-  };
+  const titleOf = (write: SavedWrite): string => write.title ?? write.route;
 
   async function describe(write: SavedWrite): Promise<ActionPresentation> {
     const rule = ruleOf(write.route);
@@ -183,6 +183,14 @@ export function createWrites(
     } catch { return undefined; }
   }
 
+  /** What a saved change sends now, or why that is not what was approved. */
+  async function approved(write: SavedWrite, connection: Connection, files: Uint8Array[]): Promise<Outgoing | string> {
+    if (write.sends === undefined) return "it was asked for before this gatekeeper kept what it would send";
+    const out = await rebuilt(write, connection, files);
+    if (!out) return "this gatekeeper's rules for it have changed since it was asked for";
+    return await digestOf(out, connection) === write.sends ? out : "what it would send has changed since it was asked for";
+  }
+
   /**
    * Sends one change, under the sign-in it was asked under. `write.base` is unset for a send that a
    * custom action makes: it was built from this same sign-in.
@@ -200,16 +208,12 @@ export function createWrites(
     const files = await Promise.all(write.input.files.map((_, index) => bytesOf(index))).catch(() => {
       throw new SendFailed("not-sent", `${name} was not sent: a file of it could not be read. If this repeats, deny it and ask for it again.`);
     });
-    // One a custom action makes was built from the policy just now, and nobody approved it alone.
-    if (write.queuedAt && write.sends === undefined) stop("it was asked for before this gatekeeper kept what it would send");
     // Written out before any hook runs: one that changes what it is handed must not change what is sent.
-    const out = write.queuedAt ? await rebuilt(write, connection, files)
+    // One a custom action makes was built from the policy just now, and nobody approved it alone.
+    const out = write.queuedAt ? await approved(write, connection, files)
       : outgoing(compiledFor.get(write.route)!, write.base + write.target, sentBody(write),
         write.input.files.map((file, index) => ({ ...file, bytes: files[index]! })));
-    if (!out) return stop("this gatekeeper's rules for it have changed since it was asked for");
-    if (write.queuedAt && await digestOf(out, connection) !== write.sends) {
-      stop("what it would send has changed since it was asked for");
-    }
+    if (typeof out === "string") return stop(out);
     let stopped: NotSent | undefined;
     const read = reader(connection, policy, request => fetch(request).catch((error: unknown) => {
       if (error instanceof NotSent) stopped = error;
@@ -523,7 +527,7 @@ export function createWrites(
     ): Promise<QueuedWrite> {
       const rule = ruleOf(compiled.route);
       const write: SavedWrite = {
-        route: compiled.route, target, base: baseOf(connection, policy.baseUrl), input,
+        route: compiled.route, title: sanitizeTitle(rule.card(lent(input)).title), target, base: baseOf(connection, policy.baseUrl), input,
         queuedAt: new Date().toISOString(), ...(rule.unsent && { sent: { body: withoutUnsent(input.body, rule.unsent, compiled) } }), ...(rule.state && { state: canonical(state) }),
       };
       write.sends = await digestOf(outgoing(compiled, write.base + target, sentBody(write), files), connection);
@@ -536,12 +540,14 @@ export function createWrites(
         const waiting = session.pending();
         const same = ({ action: { payload } }: (typeof waiting)[number]): boolean =>
           identity(payload) === asked && payload.state === write.state && payload.sends === write.sends;
-        // A second identical update still counts when another change to the same item came between.
-        // A custom action between them may have changed it too, and only its author can tell.
-        const latest = waiting.findLast(one => !isRoute(one) || pathOf(one.action.payload) === pathOf(write));
-        const match = compiled.route.startsWith("POST ") ? waiting.filter(isRoute).find(same)
-          : latest && isRoute(latest) && same(latest) ? latest : undefined;
-        if (match) {
+      // Only the latest change of an item can be repeated: "A, B, A" ends in A. That holds for a
+      // `POST` too, which updates as often as it creates, and a second card is one a person can deny.
+      // A custom action between them may have changed it too, and only its author can tell.
+      // An item is told by its path: nothing says that `/1/close` and `/1/open` are of one, or that
+      // two lists of one parent are not.
+      const latest = waiting.findLast(one => !isRoute(one) || pathOf(one.action.payload) === pathOf(write));
+      const match = latest && isRoute(latest) && same(latest) ? latest : undefined;
+      if (match) {
           if (journal.get(match.id)?.fence?.generation !== connection.generation) {
             throw new NotSent(`the same change is waiting as action ${match.id}, but the ${policy.provider} account was `
               + "reconnected since, so it can no longer be approved. Ask the user to deny it, then run this again");
@@ -674,11 +680,29 @@ export function createWrites(
     isCurrent: (id: number, write: SavedWrite, connection: Connection): boolean =>
       write.sends !== undefined && journal.get(id)?.fence?.generation === connection.generation
         && write.base === baseOf(connection, policy.baseUrl),
+    /** Whether approving a waiting change would still send what was approved. Reads its files. */
+    async stillSends({ kind, payload: write }: RouteAction, connection: Connection): Promise<boolean> {
+      try {
+        const state = write.state === undefined ? undefined : parse(write.state);
+        // Queued as needing no approval, it is refused once its rule wants one.
+        if (kind === definitionName(write.route, true) && !needsNoOne(ruleOf(write.route), write.input, state)) return false;
+        const files = await Promise.all((write.files ?? []).map(({ file }) => store.read(file)));
+        return files.length === write.input.files.length && typeof await approved(write, connection, files) !== "string";
+      } catch { return false; }
+    },
+    /** Where a change that was waiting has got to. One that was sent, or is being sent, has `left`. */
+    progress(id: number): "waiting" | "left" | "gone" {
+      const state = journal.get(id)?.state;
+      if (state === "staged" || state === "pending") return "waiting";
+      return state === "claimed" || state === "applied" || journal.wasApplied(id) ? "left" : "gone";
+    },
+    /** Runs `hook` while no change is being sent. */
+    alone: <T>(hook: () => Promise<T>): Promise<T> => actions.runExclusive(hook),
     /** The waiting change an approval card's anchor names. */
-    async find(anchor: string, entries: readonly JournalEntry<TaggedAction<Writes>>[]): Promise<{ write: SavedWrite; generation?: string } | undefined> {
+    async find(anchor: string, entries: readonly JournalEntry<TaggedAction<Writes>>[]): Promise<{ action: RouteAction; generation?: string } | undefined> {
       for (const { id, action } of entries.filter(isRoute)) {
         if (await anchorOf(action.payload) !== anchor) continue;
-        return { write: action.payload, generation: journal.get(id)?.fence?.generation };
+        return { action, generation: journal.get(id)?.fence?.generation };
       }
       return undefined;
     },

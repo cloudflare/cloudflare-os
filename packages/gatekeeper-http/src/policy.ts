@@ -222,7 +222,10 @@ export type WriteRule<S, O> = RouteRule & {
    * not sent.
    */
   unsent?: Readonly<Record<string, string>>;
-  /** Whose access rules cover what the request says. Reported when a read shows this change. */
+  /**
+   * Whose access rules cover what the request says, and what `state` reads where the policy has no
+   * read for it. Reported when a read would show this change, also when `state` leaves it out.
+   */
   subresources?: readonly Subresource<RequestSource>[];
   check?: (input: InputOf<O>, read: Read, binding: Binding) => Refusal | Promise<Refusal>;
   /** What the change assumes is live. Read when queued and again before sending, which stops if it differs. */

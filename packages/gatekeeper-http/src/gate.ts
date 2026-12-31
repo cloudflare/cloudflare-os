@@ -295,16 +295,34 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
      * Whether a waiting change could still be sent, as far as its `state` tells: approving one whose
      * state has moved sends nothing, so no read shows it as if it would happen. The changes of one
      * answer share their reads, which begin with that answer. One that cannot be checked does not stand.
+     * `ids` gets whose those reads were: a change shown or left out tells what they found.
      */
-    function standing(read: Read, target: string | undefined, answer: unknown): (write: SavedWrite) => Promise<boolean> {
+    function standing(
+      connection: Connection, read: Read, target: string | undefined, answer: unknown, ids: string[],
+    ): (write: SavedWrite) => Promise<boolean> {
       const live = new Map<string, Promise<unknown>>(target === undefined ? [] : [[target, Promise.resolve(answer)]]);
       let left = MAX_STATE_READS;
       let denied = 0;
+      const reported = async (path: string): Promise<unknown> => {
+        const base = baseOf(connection, policy.baseUrl);
+        const parsed = (one: string) => parseRequest(new Request(base + one), base, routes, queryRule, { maxBodyBytes: 0, maxFiles: 0 });
+        let made = await parsed(path);
+        // A hook may give a query that no caller can. It is still of that item.
+        if ("refuse" in made && path.includes("?")) made = await parsed(path.slice(0, path.indexOf("?")));
+        const rule = "refuse" in made ? undefined : own(policy.reads, made.compiled.route);
+        // Only the change's own `subresources` can speak for a read the policy does not offer.
+        if ("refuse" in made || !rule) return read(path);
+        const values = { input: made.input, binding };
+        ids.push(...requestIds(rule.subresources, values) ?? []);
+        const data = await read(path);
+        ids.push(...reportedIds(rule.subresources, values, data));
+        return data;
+      };
       const once = async (path: string): Promise<unknown> => {
         let found = live.get(path);
         if (!found) {
           if (left-- <= 0 && ++denied) throw new Error("Too many reads to check what is waiting.");
-          live.set(path, found = read(path));
+          live.set(path, found = reported(path));
         }
         return structuredClone(await found);
       };
@@ -320,12 +338,6 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
     }
 
     async function answerRead(connection: Connection, parsed: Parsed, rule: ReadRule<unknown, unknown>, authorize: Report, seen: Seen): Promise<Response> {
-      // Listed before the provider is asked: a change approved while this read runs then shows for a
-      // moment as both, never as neither, which would have the caller ask for it again.
-      // Only what could still be sent under this sign-in: another account's answer is not what a change
-      // asked for before a reconnect would alter, and approving that one is refused.
-      const waiting = session.pending().filter(({ id, action }) => action.kind.includes(" ")
-        && writes.isCurrent(id, action.payload, connection));
       const read = reader(connection, policy, sending, routes);
     // Apart from the bindings' reads, which no reason can quote.
     const asked = reader(connection, policy, sending, routes);
@@ -344,14 +356,27 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
       }
 
       const [method] = parsed.compiled.route.split(" ");
-      let answer = await send({
-        method: method!, url: baseOf(connection, policy.baseUrl) + parsed.target,
-        accept: rule.text ? "text/plain, */*;q=0.5" : undefined,
-        ...encodeBody(parsed.compiled, parsed.input.body, parsed.files),
-      }, connection, sending);
-      if (rule.redirectTo && answer.status >= 300 && answer.status < 400) {
-        answer = await follow(answer.headers.get("location"), rule.redirectTo, connection, sending) ?? answer;
-      }
+      const overlayOf = (write: SavedWrite) => agrees(write.input.path, parsed.input.path)
+        ? own(own(policy.writes ?? {}, write.route)?.overlay ?? {}, parsed.compiled.route) as ((...given: unknown[]) => unknown) | undefined
+        : undefined;
+      const ask = async () => {
+        // Listed before the provider is asked, so that one approved meanwhile is not lost from the answer.
+        // Only what could still be sent under this sign-in: another account's answer is not what a change
+        // asked for before a reconnect would alter, and approving that one is refused.
+        const waiting = session.pending().filter(({ id, action }) => action.kind.includes(" ")
+          && writes.isCurrent(id, action.payload, connection) && overlayOf(action.payload));
+        const answer = await send({
+          method: method!, url: baseOf(connection, policy.baseUrl) + parsed.target,
+          accept: rule.text ? "text/plain, */*;q=0.5" : undefined,
+          ...encodeBody(parsed.compiled, parsed.input.body, parsed.files),
+        }, connection, sending);
+        const moved = rule.redirectTo && answer.status >= 300 && answer.status < 400;
+        return { waiting, answer: moved ? await follow(answer.headers.get("location"), rule.redirectTo!, connection, sending) ?? answer : answer };
+      };
+      let { waiting, answer } = await ask();
+      // One sent while the provider answered is in that answer or is not, and nothing tells which: to
+      // show it could count it twice. Asked again while none is being sent, the answer has it once.
+      if (waiting.some(({ id }) => writes.progress(id) === "left")) ({ waiting, answer } = await writes.alone(ask));
       const { status, headers, text, bytes } = answer;
       // The rule's own headers can describe the item, such as its file name, so
       // they go only with an answer that is reported as the item's.
@@ -429,23 +454,25 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
         await checkBounds(rule, parsed.compiled, policy, { ...values, response: data ?? null }, read);
         // From the answer as it came: an overlay can move an item elsewhere, and hiding can hide an ID.
         ids = reportedIds(rule.subresources, values, data);
-        const stands = standing(read, parsed.compiled.route.startsWith("GET ") && !rule.redirectTo ? parsed.target : undefined, data);
-        for (const { id, action: { payload } } of waiting) {
-          // One left over from an earlier release, whose route is gone. It is refused when it is applied.
-          if (!own(policy.writes ?? {}, payload.route)) continue;
-          const { overlay = {}, subresources = [] } = writes.ruleOf(payload.route);
-          const show = own(overlay, parsed.compiled.route) as ((...given: unknown[]) => unknown) | undefined;
+        const stands = standing(connection, read,
+          parsed.compiled.route.startsWith("GET ") && !rule.redirectTo ? parsed.target : undefined, data, ids);
+        for (const { id, action } of waiting) {
+          const { payload } = action;
           // An answer without a body has nothing to change, and its status allows none.
-          if (!show || data === undefined || !agrees(payload.input.path, parsed.input.path)) continue;
+          if (data === undefined) break;
           const copy = structuredClone(data);
-          const next = show(copy, structuredClone(asPending(id, payload)), structuredClone(parsed.input)) ?? copy;
+          const next = overlayOf(payload)!(copy, structuredClone(asPending(id, payload)), structuredClone(parsed.input)) ?? copy;
           // Reported anyway, an edit of a private item would keep people from every list it is not in.
           if (canonical(next) === canonical(data)) continue;
+          // One that was sent meanwhile has let go of its files, so it is told from one that cannot be.
+          if (!await writes.stillSends(action, connection) && writes.progress(id) !== "left") continue;
+          ids.push(...(writes.ruleOf(payload.route).subresources ?? []).flatMap(rule => subresourceIds(rule, writes.valuesOf(payload))));
           // Asked last, as it can cost a request: only of a change this answer would show.
-          // One applied meanwhile moved its own state, and this answer can be from before it.
-          if (!await stands(payload) && ["staged", "pending"].includes(writes.journal.get(id)?.state ?? "")) continue;
-          data = next;
-          ids.push(...subresources.flatMap(rule => subresourceIds(rule, writes.valuesOf(payload))));
+          const stood = await stands(payload);
+          // One sent since then moved its own state, and this answer is from before it. One that was
+          // refused or withdrawn since then changes nothing.
+          const progress = writes.progress(id);
+          if (progress === "left" || (progress === "waiting" && stood)) data = next;
         }
         shown = redact(data, policy.redact ?? [], Object.keys(rule.waive ?? {}));
       }
@@ -576,7 +603,8 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
           // The page a card opens belongs to no chat, and has to find the change of any.
           (branch?.branch ?? null) === null ? writes.journal.listUndecidedAcrossBranches() : session.undecided());
         if (!found) return { state: "settled" };
-        const { write, generation } = found;
+        const { action, generation } = found;
+        const write = action.payload;
       const unavailable = (reason: string): ChangePreview => ({ state: "unavailable", reason });
       if (!own(policy.writes ?? {}, write.route)) return unavailable("This change is no longer offered, so approving it will not send it.");
         const { compare, state, subresources = [], bind, unbound } = writes.ruleOf(write.route);
@@ -588,6 +616,9 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
           const connection = await connect();
           if (generation !== connection.generation || baseOf(connection, policy.baseUrl) !== write.base) {
             return unavailable(`The ${policy.provider} account was reconnected after this was asked for, so approving it will not send it.`);
+          }
+          if (!await writes.stillSends(action, connection)) {
+            return unavailable("It can no longer be sent as it was asked for, so approving it will not send it.");
           }
           const absent = absentHeader(write.route, connection);
           if (absent) return unavailable(`The API requires a "${absent}" header, which the connection does not supply.`);
