@@ -27,7 +27,7 @@ export type Connection = {
 /**
  * Sends a request. The kit has no other way out, so a test can stand in for the provider here.
  * `connection` is the sign-in it is sent under, whose headers it already has. The one for a redirect
- * to another host has no headers.
+ * to another host has no headers or secrets.
  */
 export type Fetch = (request: Request, connection: Connection) => Promise<Response>;
 
@@ -176,7 +176,9 @@ export async function follow(
     && hosts.some(host => host.startsWith("*.") ? url.hostname.endsWith(host.slice(1)) : url.hostname === host);
   if (!listed) return undefined;
   return send({ method: "GET", url: url.href, accept: "text/plain, */*;q=0.5" },
-    { generation: connection.generation, headers: {}, secrets: connection.secrets }, fetch);
+    { generation: connection.generation, headers: {}, secrets: connection.secrets },
+    // The answer is still searched for the secrets. Who sends the request has no need of them.
+    request => fetch(request, { generation: connection.generation, headers: {}, secrets: [] }));
 }
 
 /** The URL a connection's paths are under, without a trailing slash. */

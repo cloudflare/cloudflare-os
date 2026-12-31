@@ -639,7 +639,12 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
     const requestWith = async (call: GateCall, report: Report): Promise<GateReply> => {
       const snapshot = await connect().catch((error: Error) => { throw new NotSent(error.message); });
       const seen: Seen = {};
-      const { request, files } = requestOf(call, snapshot);
+      let made: ReturnType<typeof requestOf>;
+      // `NotSent` is left to say that there is no sign-in, which a caller can offer to repair.
+      try { made = requestOf(call, snapshot); } catch (error) {
+        throw error instanceof NotSent ? new Refused(`Not sent: ${error.message}.`, REFUSED) : error;
+      }
+      const { request, files } = made;
       const response = await answer(request, report, snapshot, call.route, seen, files);
       const text = await response.text();
       const data = response.headers.get("content-type")?.startsWith("text/plain") ? text : parse(text);
@@ -791,7 +796,7 @@ function openReads(): { track<T>(read: () => Promise<T>): Promise<T>; settle(): 
   let over = false;
   return {
     track(read) {
-      if (over) return Promise.reject(new NotSent("reads made together cannot go on once they are answered"));
+      if (over) return Promise.reject(new Refused("reads made together cannot go on once they are answered", REFUSED));
       const started = read();
       open.add(started);
       return started;

@@ -64,7 +64,7 @@ it("uses one connection snapshot per request, including queueing", async () => {
 });
 
 it("hands `fetch` the sign-in each request is sent under, and a redirect one without headers", async () => {
-  const seen: [string, string, object][] = [];
+  const seen: unknown[][] = [];
   let generation = "1";
   const text = { read: "GET /log", policy: { title: "Log", text: true, redirectTo: ["logs.test"], subresources: "everyRead" } } as const;
   const { gate, session } = await setup({
@@ -79,22 +79,32 @@ it("hands `fetch` the sign-in each request is sent under, and a redirect one wit
       apply: async (_: unknown, host: any) => { await host.request(write); },
     } } as any,
     fetch: async (request, sender) => {
-      seen.push([`${request.method} ${new URL(request.url).pathname}`, sender.generation, sender.headers]);
+      seen.push([`${request.method} ${new URL(request.url).pathname}`, sender.generation, sender.headers, sender.secrets]);
       if (request.url.endsWith("/log")) return new Response(null, { status: 302, headers: { location: "https://logs.test/one" } });
       return request.url.endsWith("/one") ? new Response("line") : Response.json({});
     },
   });
-  const headers = { "x-key": "k" };
+  const headers = { "x-key": "k" }, { secrets } = connection;
   await session.request(read);
   await session.request({ route: text.read });
-  expect(seen.splice(0)).toEqual([["GET /items", "1", headers], ["GET /log", "1", headers], ["GET /one", "1", {}]]);
+  expect(seen.splice(0)).toEqual([["GET /items", "1", headers, secrets], ["GET /log", "1", headers, secrets], ["GET /one", "1", {}, []]]);
   await session.request(write);
   await session.submit(async () => ({ kind: "twice", payload: {} }) as never);
   expect((await gate.applyActions({ branch: null }, [1, 2])).applied).toEqual([1, 2]);
-  expect(seen.splice(0)).toEqual([["POST /items", "1", headers], ["POST /items", "1", headers]]);
+  expect(seen.splice(0)).toEqual([["POST /items", "1", headers, secrets], ["POST /items", "1", headers, secrets]]);
   generation = "2";
   await session.request(read);
-  expect(seen).toEqual([["GET /items", "2", headers]]);
+  expect(seen).toEqual([["GET /items", "2", headers, secrets]]);
+});
+
+it("throws something else for a request that cannot be written, which signing in would not help", async () => {
+  const { session } = await setup() as any;
+  const error = await session.request({ route: "POST /items", query: { p: "one" }, body: { count: Number.NaN } }).then(() => undefined, (cause: unknown) => cause);
+  expect(error).not.toBeInstanceOf(NotSent);
+  expect(error).toMatchObject({ name: "Refused", status: 422, message: expect.stringMatching(/^Not sent: .*JSON cannot carry/) });
+  let later: any;
+  await session.readTogether(async (together: any) => { later = together; return { report: { title: "T", description: "" }, answer: 1 }; });
+  await expect(later.request(read)).rejects.toMatchObject({ name: "Refused", status: 422 });
 });
 
 it("throws `NotSent` when there is no sign-in, with the reason a gatekeeper gives", async () => {

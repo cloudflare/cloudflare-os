@@ -4,7 +4,7 @@
  * other caller's, so a wrong sort is refused there and cannot reach further.
  */
 
-import { NotSent, type GateCall, type GateCaller } from "./gate";
+import { Refused, type GateCall, type GateCaller } from "./gate";
 
 export type Json = null | boolean | number | string | Json[] | { [name: string]: Json };
 /** A file of a form, by the field that holds it. */
@@ -66,12 +66,12 @@ function sort(session: GateCaller, shape: CallShape, request: FormRequest): Gate
   for (const [name, limits] of Object.entries(shape.fixed ?? {})) {
     if (left.has(name)) continue;
     // A lookup that found nothing is not a value left out: filled in, `page_id: child?.id` would change the bound page.
-    if (Object.hasOwn(request, name)) throw new NotSent(`"${name}" is undefined`);
+    if (Object.hasOwn(request, name)) throw new Refused(`"${name}" is undefined`, 422);
     const limit = limits.map(held => session.binding[held]).find(value => value !== undefined);
     if (limit !== undefined) left.set(name, shape.numbers?.includes(name) ? Number(limit) : limit);
   }
   const absent = shape.path?.find(name => !left.has(name));
-  if (absent !== undefined) throw new NotSent(`this needs "${absent}"`);
+  if (absent !== undefined) throw new Refused(`this needs "${absent}"`, 422);
   const take = (name: string): unknown => {
     const value = left.get(name);
     left.delete(name);
@@ -90,7 +90,7 @@ function sort(session: GateCaller, shape: CallShape, request: FormRequest): Gate
     left.clear();
   }
   // Dropped, it would look as if it had been heeded.
-  if (left.size > 0) throw new NotSent(`this takes no "${[...left.keys()].join('", "')}"`);
+  if (left.size > 0) throw new Refused(`this takes no "${[...left.keys()].join('", "')}"`, 422);
 
   return { route: shape.route, path, query, ...(body !== undefined && { body }), ...(files && { files }) };
 }

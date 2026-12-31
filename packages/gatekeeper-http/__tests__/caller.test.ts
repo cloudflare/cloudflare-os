@@ -4,7 +4,7 @@ import { compile } from "../forge/gate/compile";
 import { describe as describeForForge } from "../forge/gate/document";
 import { files } from "../forge/plugin/index";
 import { call, type CallShape, type FormRequest } from "../src/caller";
-import { createHttpGate } from "../src/gate";
+import { createHttpGate, NotSent, Refused } from "../src/gate";
 import type { AnyPolicy } from "../src/policy";
 import { FakeQueue, memoryStorage } from "../src/testing";
 
@@ -46,6 +46,16 @@ describe("a generated method's call", () => {
   const rules = { reads: { "GET /i": read }, writes: { "PUT /i/{i}": write, "POST /list": write } };
   const LIST: CallShape = { route: "GET /i", query: ["ids", "q"] };
   const PUT: CallShape = { route: "PUT /i/{i}", change: true, path: ["i"], body: "fields", required: true };
+
+  it("refuses a wrong field as a bad request, not as a missing sign-in", async () => {
+    const session = { binding: {}, request: async () => { throw new Error("Asked."); } } as any;
+    for (const request of [{}, { i: undefined }, { i: "1", more: "x" }]) {
+      const error = await (async () => call(session, { ...PUT, body: undefined, required: undefined } as any, request as any))().catch((cause: unknown) => cause);
+      expect(error).toBeInstanceOf(Refused);
+      expect(error).not.toBeInstanceOf(NotSent);
+      expect(error).toMatchObject({ status: 422 });
+    }
+  });
 
   it("sends each field where it goes, one named `body` included", async () => {
     const { call, queue } = await open(paths, rules);
