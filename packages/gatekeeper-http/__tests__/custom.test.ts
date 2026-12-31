@@ -252,7 +252,7 @@ describe("custom actions", () => {
     ["a lost answer", step(502), { outcomeUnknown: true }, false],
     ["a refusal after a step that worked", async (p, h) => { await step(200)(p, h); await step(400)(p, h); }, { outcomeUnknown: true }, false],
     ["any error after a step that worked", async (p, h) => { await step(200)(p, h); throw new Error("odd"); }, { outcomeUnknown: true }, false],
-    ["a step the handler put back", async (p, h) => { await step(200)(p, h); throw new Retry("put back"); }, { retryable: true, message: "put back" }, true],
+    ["a step the handler put back", async (p, h) => { await step(200)(p, h); throw new Retry("put back"); }, { retryable: true, message: "Its own code stopped it (Error)." }, true],
     ["a raw call that says so", async () => { throw new ActionOutcomeUnknownError("lost"); }, { outcomeUnknown: true }, false],
     ["a send whose refusal it takes as done", async (p, h) => { await step(400)(p, h).catch(error => { if (!(error instanceof SendFailed) || error.status !== 400) throw error; }); }, {}, false],
   ])("settle after %s", async (_name, apply, expected, waits) => {
@@ -275,13 +275,14 @@ async function interrupted(
   recover: GateAction<Actions["append"]>["recover"],
   apply: GateAction<Actions["append"]>["apply"] = append.apply,
 ) {
+  const written = Promise.withResolvers<void>();
   const dead = await start({ append: { ...append, ...(recover && { recover }), apply: async (payload, host, ctx) => {
-    await apply(payload, host, ctx);
+    try { await apply(payload, host, ctx); } finally { written.resolve(); }
     return new Promise(() => {});
   } } });
   const id = (await dead.session.submit(add("b")))!;
   void dead.gate.applyActions(MAIN, [id]);
-  await new Promise(resolve => { setTimeout(resolve, 5); });
+  await written.promise;
   const next = await start({ append: { ...append, ...(recover && { recover }) } }, undefined, { storage: dead.storage });
   Object.assign(next.world, structuredClone(dead.world));
   return { ...next, id };

@@ -442,7 +442,7 @@ describe("generated policy checks", () => {
       writes: { [route]: { ...write, refusedBy: (answer: any) => answer.success === true ? undefined : "Not successful" } },
     });
     expect(problems).toEqual([]);
-    const cases = createGateSecurityTests({ policy, routes: compiled.routes, testing: compiled.testing, binding: { account: "a" }, writeResponses: { [route]: { success: true } } });
+    const cases = createGateSecurityTests({ policy, routes: compiled.routes, testing: compiled.testing, binding: { account: "a" }, writeResponses: { [route]: { success: true } }, refusals: { [route]: { success: false } } });
     await cases.find(({ name }) => name.includes("sends an approved change once"))!.run();
   });
 
@@ -859,12 +859,54 @@ describe("what the generated cases take for granted", () => {
       { reads: { "GET /a": { ...read, query: ["tags"] } } }, { samples: { "GET /a": { query: { tags: [] } } } }));
   });
 
+  it("has a refusal that comes with a success held to be one", async () => {
+    const paths = { "/a": { post: { ...body({ note: text }), ...json() } } };
+    const at = (refusedBy: (answer: any) => string | undefined, more: object = { refusals: { "POST /a": { ok: false } } }) => {
+      const { policy, compiled } = build(paths, { writes: { "POST /a": { ...write, refusedBy } } });
+      return run(createGateSecurityTests({ policy, routes: compiled.routes, testing: compiled.testing, binding: { account: "a" }, ...more }));
+    };
+    await at(answer => answer.ok ? undefined : "no");
+    await expect(at(() => undefined)).rejects.toThrow("was taken as done");
+    await expect(at(answer => answer.ok ? undefined : "no", {})).rejects.toThrow("Add one in refusals");
+  });
+
+  it("pairs two names from one list as the gate does", async () => {
+    const list = { name: "labels", in: "query", schema: { type: "array", items: text } };
+    const paths = { "/a": { get: { parameters: [list], ...json() } } };
+    const { policy, compiled, problems } = build(paths, { reads: { "GET /a": { ...read, query: ["labels"], subresources: [{ label: "query:labels", scope: "query:labels" }] } } });
+    expect(problems).toEqual([]);
+    await run(createGateSecurityTests({ policy, routes: compiled.routes, testing: compiled.testing, binding: { account: "a" }, samples: { "GET /a": { query: { labels: ["draft", "new"] } } } }));
+  });
+
+  it("knows what an empty list and a file without a type are sent as", async () => {
+    const list = { name: "labels", in: "query", schema: { type: "array", items: text } };
+    const form = { requestBody: { required: true, content: { "multipart/form-data": { schema: { type: "object", required: ["file"], properties: { file: { type: "string", format: "binary" } } } } } } };
+    const { policy, compiled, problems } = build({ "/a": { post: { parameters: [list], ...form, ...json() } } },
+      { writes: { "POST /a": { ...write, query: ["labels"], autoApprovable: () => true } } });
+    expect(problems).toEqual([]);
+    for (const bytes of [new Uint8Array([104, 105]), new Uint8Array([137, 0, 255])]) {
+      await run(createGateSecurityTests({ policy, routes: compiled.routes, testing: compiled.testing, binding: { account: "a" },
+        samples: { "POST /a": { query: { labels: [] }, files: [{ field: "file", name: "a.x", type: "", bytes }] } } }));
+    }
+  });
+
+  it("expects the IDs of the answer that the change was asked in", async () => {
+    const paths = { "/n/{n}": { get: { parameters: [path("n")], ...json({ note: text, group: text, state: text }) }, put: { parameters: [path("n")], ...body({ note: text }), ...json() } } };
+    const { policy, compiled } = build(paths, { reads: { "GET /n/{n}": { ...read, subresources: [{ group: "response:group" }] } }, writes: { "PUT /n/{n}": {
+      ...write, subresources: [],
+      check: async ({ path: at }: any, look: any) => (await look(`/n/${at.n}`)).state === "draft" ? undefined : { refuse: "It is published" },
+      overlay: { "GET /n/{n}": (live: any, { input }: any) => ({ ...live, note: input.body.note }) },
+    } } });
+    await run(createGateSecurityTests({ policy, routes: compiled.routes, testing: compiled.testing, binding: { account: "a" },
+      respond: (_at: string, changed: boolean) => changed ? { note: "old", group: "public", state: "published" } : { note: "old", group: "drafts", state: "draft" } }));
+  });
+
   it("takes a change that answers 204 where it is told to", async () => {
     const paths = { "/a": { post: { ...body({ note: text }), responses: { 200: { description: "" }, 204: { description: "" } } } } };
     const refusedBy = (answer: any) => answer === undefined || answer.done ? undefined : "refused";
     const rules = { writes: { "POST /a": { ...write, refusedBy } } };
     const { policy, compiled } = build(paths, rules);
-    const cases = (more: object) => createGateSecurityTests({ policy, routes: compiled.routes, testing: compiled.testing, binding: { account: "a" }, ...more });
+    const cases = (more: object) => createGateSecurityTests({ policy, routes: compiled.routes, testing: compiled.testing, binding: { account: "a" }, refusals: { "POST /a": { done: false } }, ...more });
     await run(cases({ writeResponses: { "POST /a": undefined } }));
     await expect(run(cases({}))).rejects.toThrow("not applied");
   });

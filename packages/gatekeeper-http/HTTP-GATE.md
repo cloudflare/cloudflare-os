@@ -252,7 +252,7 @@ A read shows `[hidden]` for a withheld value, and `waiting-for-approval-N` for t
 ## Known limits
 
 - The compiler looks for credentials in what a schema reaches through `$ref` and the usual keywords. One reached only through `discriminator.mapping` or `$dynamicRef` is not searched: name its fields in `redact`. Fields whose name looks like a credential are hidden either way.
-- A change that may have happened blocks the same change only in chats that can see it. Another chat can ask for it again, and a person decides.
+- A change that may have happened blocks the same change only in chats that can see it. Another chat can ask for it again. That is a new change under the usual approval rules, so one that needs no approval can repeat an effect that already landed.
 - A provider has 60 seconds to answer. A handler's own `fetch` has no such limit, and later approvals wait for it.
 - The gate sees a request that a handler left without `await`, but not one inside a helper, or a `Promise.all`, that nobody awaits. Await each of them. One left behind with `then(done, failed)` looks awaited, so its late failure counts: use `catch`.
 - `Retry` is taken at its word about answers the handler could have seen. After requests sent together, wait with `Promise.allSettled` and undo what landed before throwing it.

@@ -51,6 +51,8 @@ export type GateSecurityOptions = {
    * `{ ok: true }` with `refusedBy`, otherwise `{}`.
    */
   writeResponses?: Readonly<Record<string, unknown>>;
+  /** For each change with `refusedBy`, a JSON body that comes with a success and means it was refused. */
+  refusals?: Readonly<Record<string, unknown>>;
   /**
    * For each route whose `bind` names a `binding:` value, a request for something outside the
    * binding. Comparing the binding with itself passes anything, so only its `check` stands there.
@@ -1014,7 +1016,10 @@ export function createGateSecurityTests(options: GateSecurityOptions): GateCase[
         const asked = given.length > 0 ? given : [undefined];
         const value = where === "binding" ? limits[path] : where === "path" ? call.path?.[path]
           : compiledOf.get(call.route)?.query[path]?.array === "comma" ? asked.flatMap(text => text === undefined ? [] : String(text).split(",")) : asked;
-        for (const one of [value].flat()) use(one, chosen);
+        // Two names from one list are of the same entry, as the gate pairs them.
+        const list = [value].flat(), key = `${where}:${path}`, known = chosen.get(key);
+        if (known !== undefined) return use(list[known], chosen);
+        list.forEach((one, i) => use(one, new Map([...chosen, [key, i]])));
         return;
       }
       const enter = (value: unknown, todo: string[], walked: string, taken: ReadonlyMap<string, number>): void => {
@@ -1079,9 +1084,11 @@ export function createGateSecurityTests(options: GateSecurityOptions): GateCase[
         const shown = description.fields?.findLast(({ label }) => label === "Request body");
         check(shown?.kind === "json" && (shown.truncated || JSON.stringify(JSON.parse(shown.value)) === JSON.stringify(sent)), "The card does not show the exact body");
       }
+      // A form writes a file without a type as this one.
+      const files = (call.files ?? []).map(file => ({ ...file, type: new Blob([], { type: file.type }).type || "application/octet-stream" }));
       // One entry for each, as the gate writes it: the policy's own fields can look like a file's.
       const entries = [...description.fields ?? []];
-      for (const { field, name, type } of call.files ?? []) {
+      for (const { field, name, type } of files) {
         const at = entries.findIndex(entry => entry.label === `File "${field}": ${name} (${type})`
           || (entry.label === `File "${field}"` && entry.kind === "file" && entry.name === name));
         check(at !== -1, `The card does not list the file ${name} of ${field}`);
@@ -1089,7 +1096,8 @@ export function createGateSecurityTests(options: GateSecurityOptions): GateCase[
       }
       check(!card.includes(LIVE) && !card.includes(TOKEN), "The card shows live data, which everyone who reads the log would see");
       check(description.actionKind?.tag === rule.kind.tag && typeof description.autoApprovable === "boolean", "The card has no auto-approval verdict");
-      const texts = (query: object): unknown => Object.fromEntries(Object.entries(query).filter(([, value]) => value !== undefined)
+      // An empty list writes no parameter at all.
+      const texts = (query: object): unknown => Object.fromEntries(Object.entries(query).filter(([, value]) => value !== undefined && [value].flat().length > 0)
         .map(([name, value]) => [name, [value].flat().flatMap(one =>
           compiledOf.get(route)!.query[name]?.array === "comma" ? String(one).split(",") : [String(one)])]));
       const asGiven = (files: readonly object[], size: (file: any) => number): unknown =>
@@ -1097,7 +1105,7 @@ export function createGateSecurityTests(options: GateSecurityOptions): GateCase[
       check(!about || canonical([about.path, about.body, texts(about.query), asGiven(about.files, file => file.size)]) === canonical([
         Object.fromEntries(Object.entries(call.path ?? {}).map(([name, value]) => [name, String(value)])),
         isObject(call.body) ? asRead(route, call.body as Record<string, unknown>) : call.body,
-        texts({ ...call.query, ...rule.fixedQuery }), asGiven(call.files ?? [], file => file.bytes.length),
+        texts({ ...call.query, ...rule.fixedQuery }), asGiven(files, file => file.bytes.length),
       ]), "autoApprovable was asked about another request");
       check(description.autoApprovable === verdict, `autoApprovable was sent as ${description.autoApprovable}, which is not what the policy says`);
     });
@@ -1210,6 +1218,14 @@ export function createGateSecurityTests(options: GateSecurityOptions): GateCase[
     });
 
     if (rule.refusedBy) {
+      add(`${route}: is not done when \`refusedBy\` says that it was refused`, async () => {
+        check(Object.hasOwn(options.refusals ?? {}, route), "No answer here is one that `refusedBy` calls refused. Add one in refusals");
+        const w = await world(sending(() => Response.json(options.refusals![route])));
+        const { actionId } = await queued(w);
+        const { applied, failed } = await w.gate.applyActions(MAIN, [actionId]);
+        check(applied.length === 0 && failed !== undefined, "A change that the provider refused was taken as done");
+        check(failed.retryable === false && !failed.outcomeUnknown, `The refusal was reported as ${JSON.stringify(failed)}`);
+      });
       add(`${route}: reports an answer it cannot read as unknown`, async () => {
         for (const make of [...(compiledOf.get(route)?.empty ? [] : [() => new Response(null, { status: 204 })]), () => new Response("<p>Done</p>")]) {
           const w = await world(sending(make));
@@ -1299,15 +1315,16 @@ export function createGateSecurityTests(options: GateSecurityOptions): GateCase[
         const read = callFor(shown, samples[`${route}, ${shown}`] ?? samples[shown]);
         for (const name of Object.keys(read.path ?? {})) if (call.path?.[name] !== undefined) read.path![name] = call.path[name];
         let before = await w.session.request(read);
-        const readIds = w.queue.observations.at(-1)?.subresources ?? [];
-        // Asked for in the state it was approved in. What the read shows then may rule the change out.
-        // One with a `state` is asked for in what the read shows, or the read would leave it out.
-        w.changed = rule.state !== undefined;
+        let readIds = w.queue.observations.at(-1)?.subresources ?? [];
+        // Asked for in what the read shows: one whose `state` or `check` differs then is left out.
+        const live = rule.state ?? rule.check;
+        w.changed = live !== undefined;
         try { await queued(w); w.changed = true; } catch (error) {
-          if (!rule.state) throw error;
+          if (!live) throw error;
           // Its check wants the item as it was.
           w.changed = false;
           before = await w.session.request(read);
+          readIds = w.queue.observations.at(-1)?.subresources ?? [];
           await queued(w);
         }
         const { status, data } = await w.session.request(read).catch((error: Error) => {
