@@ -542,7 +542,7 @@ type ChatContext = {
    */
   readonly app?: {
     api: ChatApi; appName: string; displayName: string; ownerName?: string; connectionId: string; credentialsId?: string;
-    readonly listenAll?: true;
+    readonly listenAll: boolean;
     /** Refuses once the connected user's credentials were replaced, or no longer grant the connection. */
     checkAccess(): Promise<void>;
     queued(spaceName: string, threadName: string | undefined, queuedAt: number, messageId: string | undefined,
@@ -1431,7 +1431,7 @@ class ChatSpaceImpl extends ChatRpcTarget implements ChatSpace {
       ...info,
       bot: {
         connectionId: app.connectionId, appName: app.appName, botName: app.displayName,
-        ...(info.type !== "directMessage" ? { listenAll: Boolean(app.listenAll) } : {}),
+        ...(info.type !== "directMessage" ? { listenAll: app.listenAll } : {}),
       },
     };
   }
@@ -2274,8 +2274,7 @@ export class GoogleChatGatekeeperImpl
     const ownerName = self.name?.replace(/\s+/g, " ").trim() || undefined;
     const appContext: ChatContext["app"] = app && {
       api: this.#appApi(), appName: chatAppName(this.env), ...(ownerName ? { ownerName } : {}),
-      displayName: app.displayName, connectionId: this.#connectionId(),
-      ...(app.listenAll ? { listenAll: true } : {}),
+      displayName: app.displayName, connectionId: this.#connectionId(), listenAll: !!app.listenAll,
       // The credentials `self` was confirmed under, read together with it.
       credentialsId: this.#tokenCredentialsId, checkAccess: this.#checkCredentials,
       queued: (spaceName, threadName, queuedAt, messageId, actionId) => this.#tellDriver(spaceName,
