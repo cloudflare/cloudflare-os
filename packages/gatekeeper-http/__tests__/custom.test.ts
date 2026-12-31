@@ -164,11 +164,16 @@ describe("custom actions", () => {
     expect(queue.observations[0]!.subresources).toEqual(["account/a", "log/1"]);
   });
   it("can send through a generated session class", async () => {
+    let answer: unknown;
     const { gate, session, sent } = await start(once(async ({ id, text }, host) => {
-      await call(host, { route: "PUT /pages/{id}", path: ["id"], body: "fields", required: true }, { id, body: text });
+      answer = await call(host, { route: "PUT /pages/{id}", change: true, path: ["id"], body: "fields", required: true }, { id, body: text });
     }));
     expect(await gate.applyActions(MAIN, [(await session.submit(add("b")))!])).toEqual({ applied: [1] });
     expect(await sent.at(-1)!.json()).toEqual({ body: "b" });
+    // A session answers a change with its receipt instead.
+    expect(answer).toEqual({ data: { body: "b" } });
+    expect(await call(session, { route: "PUT /pages/{id}", change: true, path: ["id"], body: "fields", required: true }, { id: "1", body: "c" }))
+      .toEqual({ queued: true, actionId: 2, repeated: false });
   });
   it("count in one report with the reads a wrapper makes, which shows nothing until it is allowed", async () => {
     const shown = { reads: { "GET /pages/{id}": { title: "Page", subresources: [{ page: "path:id" }] } } };
@@ -189,6 +194,45 @@ describe("custom actions", () => {
     await expect(session.readTogether(async gate => { session[Symbol.dispose](); await read(gate, "1"); return { report: { title: "", description: "", subresources: [] }, answer: 1 }; })).rejects.toThrow("ended");
     expect(queue.observations.length).toBe(2);
   });
+  it("report a read the wrapper did not wait for, and take none after", async () => {
+    const rules = { reads: { "GET /pages/{id}": { title: "Page", subresources: [{ page: "path:id" }] } } };
+    const { session, queue } = await start({}, undefined, {}, rules);
+    const read = (gate: any, id: string) => gate.request({ route: "GET /pages/{id}", path: { id } });
+    let late: any;
+    const report = { title: "", description: "", subresources: [] };
+    await session.readTogether(async gate => {
+      late = gate;
+      void read(gate, "1").then(() => read(gate, "2"));
+      return { report, answer: 1 };
+    });
+    expect(queue.observations).toMatchObject([{ subresources: ["account/a", "page/1", "page/2"] }]);
+    await expect(read(late, "3")).rejects.toThrow("once they are answered");
+  });
+
+  it("are described only as the sign-in they were prepared under", async () => {
+    let generation = "one";
+    const connect = async () => ({ generation, headers: {}, secrets: [] });
+    const describe = async (_: unknown, gate: any) => {
+      generation = "two";
+      return { title: await gate.read("/pages/1"), description: "" };
+    };
+    const { session, queue } = await start({ append: { ...append, describe } as any }, undefined, { connect });
+    await expect(session.submit(add("b"))).rejects.toThrow("reconnected");
+    expect(queue.submitted).toEqual([]);
+  });
+
+  it("are known to have been received though the account is disconnected", async () => {
+    const up = { is: true };
+    const connect = async () => up.is ? { generation: "one", headers: {}, secrets: [] } : null;
+    const { gate, session, queue } = await start({ append }, undefined, { connect });
+    queue.losing = true;
+    await expect(session.submit(add("b"))).rejects.toThrow();
+    expect(gate.journal.get(1)?.state).toBe("staged");
+    up.is = false;
+    await gate.applyActions(MAIN, [1]);
+    expect(gate.journal.get(1)?.state).toBe("pending");
+  });
+
   it("say the HTTP status a read failed with", async () => {
     const { session } = await start({}, () => Response.json({}, { status: 503 }));
     await expect(session.request({ route: "GET /pages/{id}", path: { id: "1" } })).rejects.toMatchObject({ name: "Refused", status: 503 });

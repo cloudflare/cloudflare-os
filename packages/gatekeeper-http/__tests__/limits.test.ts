@@ -616,6 +616,46 @@ describe("generated cases on requests of every shape", () => {
       { bind: ["project"], reads: readItem, writes: { "PATCH /items/{i}": { ...write, bind: inProject, subresources: [{ item: "path:i" }],
         compare: async (_: unknown, live: (path: string) => Promise<{ project: number }>) => ({ comparison: [{ label: "Project", before: String((await live("/items/1")).project), after: "7" }], subresources: ["live/1"] }),
       } } }],
+    ...[{ type: ["integer", "null"] }, { type: ["string", "null"] }, { anyOf: [{ type: "integer" }, text] }, { oneOf: [text, { type: "null" }] }]
+      .map((project): [string, object, object, object] => [`a limited value that can be ${JSON.stringify(project)}`, { "/a": {
+        get: { parameters: [{ name: "project", in: "query", required: true, schema: project }], ...json({ type: "object" }) },
+        post: { ...body({ project }), ...json() },
+      } }, {
+        bind: ["project"], reads: { "GET /a": { ...read, bind: { project: "query:project" }, query: ["project"] } },
+        writes: { "POST /a": { ...write, bind: { project: "body:project" } } },
+      }, {}]),
+    ["a change whose check refuses the item once it has moved", { "/items/{i}": {
+      get: { parameters: [path("i")], ...json({ type: "object", properties: { status: text, version: { type: "integer" }, title: text } }) },
+      patch: { parameters: [path("i")], ...body({ title: text }), ...json() },
+    } }, { reads: { "GET /items/{i}": read }, writes: { "PATCH /items/{i}": { ...write, subresources: [],
+      check: async ({ path }: any, get: any) => (await get(`/items/${path.i}`)).status === "open" ? undefined : { refuse: "it is closed" },
+      state: async ({ path }: any, get: any) => (await get(`/items/${path.i}`)).version,
+      overlay: { "GET /items/{i}": (one: any, { input }: any) => ({ ...one, title: input.body.title }) },
+    } } }, { binding: { account: "a" }, respond: (_: string, changed: boolean) =>
+      changed ? { status: "closed", version: 2, title: "b" } : { status: "open", version: 1, title: "a" } }],
+    ["a limit that only a check can compare", { "/f": { get: { parameters: [inQuery("in", text)], ...json() } } },
+      { bind: ["drive"], reads: { "GET /f": { ...read, query: ["in"], bind: { drive: "binding:drive" },
+        check: ({ query }: any, _: unknown, { drive }: any) => ((query.in ?? drive) === drive ? undefined : { missing: true }) } } },
+      { binding: { account: "a", drive: "one" }, samples: { "GET /f": { query: { in: "one" } } }, outside: { "GET /f": [{ query: { in: "two" } }] } }],
+    ["a text that the API describes the items of", { "/a": { get: { parameters: [inQuery("sort", { schema: { type: "string", items: { type: "string", enum: ["id"] } } })], ...json({ type: "object" }) } } },
+      { reads: { "GET /a": { ...read, query: [] } } }, { binding: { account: "a" } }],
+    ["a limited number at the end of its range", {
+      "/a": { get: { parameters: [inQuery("project", { schema: { type: "integer", minimum: 0, maximum: 7 } })], ...json() } },
+    }, { bind: ["project"], reads: { "GET /a": { ...read, bind: { project: "query:project" }, query: ["project"] } } }],
+    ["a binding called what the suite calls another", { "/a": { get: json({ type: "object", properties: { kind: text } }) } },
+      { bind: ["kind"], reads: { "GET /a": { ...read, bind: { kind: "response:kind" } } } },
+      { binding: { account: "a", kind: "other" } }],
+    ["a check that reads the route it guards", { "/caf\u00e9": { get: json({ type: "object", properties: { owner: text } }) } },
+      { reads: { "GET /caf\u00e9": { ...read, check: async (_: unknown, live: (path: string) => Promise<any>) =>
+        (await live("/caf%C3%A9")).owner === "me" ? undefined : { missing: true } } } },
+      { binding: { account: "a" }, respond: (path: string) => path === "/caf%C3%A9" ? { owner: "me" } : undefined }],
+    ["a report of a list that is empty", { "/c/{c}": { get: { parameters: [path("c"), inQuery("tags", { schema: list(text) })], ...json() } } },
+      { reads: { "GET /c/{c}": { ...read, query: ["tags"], subresources: [{ catalog: "path:c", tag: "query:tags?" }] } } },
+      { binding: { account: "a" }, samples: { "GET /c/{c}": { query: { tags: [] } } } }],
+    ["a form field that is not given", { "/f": { post: { ...json(), requestBody: { required: true, content: {
+      "multipart/form-data": { schema: { type: "object", properties: { note: text, count: { type: "integer" } } } },
+    } } } } }, { writes: { "POST /f": write } },
+      { binding: { account: "a" }, samples: { "POST /f": { body: { note: "hello", count: undefined } } } }],
   ];
   describe.each(shapes)("%s", (_, paths, rules, options) => {
     for (const { name, run } of suite(paths, rules, options)) it(name, run);
@@ -635,8 +675,18 @@ describe("generated cases on requests of every shape", () => {
   });
 
   it("says so when another value is refused for a reason that is not the binding", async () => {
-    const cases = suite({ "/items": { post: { ...body({ project: { type: "integer", maximum: 7 } }), ...json() } } },
-      { bind: ["project"], writes: { "POST /items": { ...write, bind: { project: "body:project" } } } });
+    // Only the sample's own `mode` goes with this project.
+    const pair = (project: number, mode: string) => ({
+      type: "object", required: ["project", "mode"],
+      properties: { project: { type: "integer", enum: [project] }, mode: { type: "string", enum: [mode] } },
+    });
+    const cases = suite(
+      { "/items": { post: { ...json(), requestBody: { required: true, content: {
+        "application/json": { schema: { oneOf: [pair(7, "a"), pair(8, "b")] } },
+      } } } } },
+      { bind: ["project"], writes: { "POST /items": { ...write, bind: { project: "body:project" } } } },
+      { samples: { "POST /items": { body: { project: 7, mode: "a" } } } },
+    );
     await expect(cases.find(({ name }) => name.includes("refuses another project"))!.run()).rejects.toThrow("proves nothing");
   });
 

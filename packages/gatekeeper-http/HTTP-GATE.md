@@ -257,10 +257,12 @@ A read shows `[hidden]` for a withheld value, and `waiting-for-approval-N` for t
 - The gate sees a request that a handler left without `await`, but not one inside a helper, or a `Promise.all`, that nobody awaits. Await each of them. One left behind with `then(done, failed)` looks awaited, so its late failure counts: use `catch`.
 - `Retry` is taken at its word about answers the handler could have seen. After requests sent together, wait with `Promise.allSettled` and undo what landed before throwing it.
 - A comparison hides fields by the read they came from. What `compare` writes out in its own words is not searched.
-- A read shows a waiting change even once its `state` has changed, though the change would then be refused. The preview says so.
-- An API version header that `connect` supplies is not part of what was approved. Give the sign-in a new `generation` when it changes, so that waiting changes are asked for again.
+- A read leaves out a waiting change whose `state` no longer holds or cannot be read, since approving it would send nothing. Checking them adds at most 10 requests to a read, shared by its changes, and none where `state` reads the same path as the caller. Changes past that are left out too.
+- A change is sent only if the request is still the one that was queued: method, URL, headers, body and files. Headers that hold a value from `secrets` are left out of this, so list every credential there. A header that `connect` makes new each time would refuse every change.
+- That covers a route's change. A custom action can send several requests, or build one from what is live, so what its `apply` sends is not compared with what was approved.
+- A read still shows a waiting change that is refused only because a release or a header changed its request.
 - A change too large for Durable Object storage is refused before it is submitted, with a general message.
-- Where a number the policy binds is its schema's maximum, the generated tests need a sample.
+- A generated method sends no body when every field of an optional one is left out. Where the API tells `{}` from no body, ask with `request({ route, body: {} })`.
 
 ## What this does not do
 
