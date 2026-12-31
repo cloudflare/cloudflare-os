@@ -523,7 +523,8 @@ export type BoundActionSet<M extends Record<string, unknown>> = {
    * `outcomeUnknown` marks an action whose provider effect is uncertain: with `retryable: false`,
    * a later call reports the same failure without dispatching it; with `retryable: true`, an open
    * claim's `recover` probe failed, so the next call retries only the read-only recovery probe
-   * rather than redispatching `apply` unless `recover` proves `"not-applied"`.
+   * rather than redispatching `apply`. A probe that finds it `"not-applied"` puts a fenced action
+   * back to waiting, also retryable, so that sending it reads the sign-in again.
    *
    * An action already applied, by an earlier call whose result was lost, is reported applied
    * again, without a second provider call. One this journal does not hold is left out of the
@@ -966,6 +967,12 @@ export function defineActions<Host, M extends Record<string, unknown>>(
           // A probe that passes on what a provider said can answer neither. Only a clear no may send again.
         if (found.outcome !== "not-applied") return failOrphanedClaim(id);
           journal.restorePending(id);
+        // The sign-in can have changed while `recover` ran, after `context` was read. The next call
+        // reads it again; sending in this one would use an account nobody approved the change for.
+        if (record.fence !== undefined) {
+          await resolved("failed");
+          throw new Error(APPLY_NOT_LANDED_MESSAGE);
+        }
         }
 
         const action = record.action;

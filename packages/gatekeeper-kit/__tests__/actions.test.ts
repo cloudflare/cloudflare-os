@@ -1328,9 +1328,19 @@ describe("defineActions", () => {
       const recover = vi.fn<Recover>(async () => ({ outcome: "not-applied" }));
       const { host, actions, orphan } = withRecover(recover, { format });
       const applying = actions.apply(orphan(claimed), { generation: "g1" });
-      if (asked) await applying;
-      else await expect(applying).rejects.toThrow(APPLY_OUTCOME_UNKNOWN_MESSAGE);
+      await expect(applying).rejects.toThrow(asked ? "did not take effect" : APPLY_OUTCOME_UNKNOWN_MESSAGE);
+      if (asked) await actions.apply(1, { generation: "g1" });
       expect([recover.mock.calls.length, host.ran.length]).toEqual(asked ? [1, 1] : [0, 0]);
+    });
+
+    it("sends nothing under a sign-in that changed while it was asked about", async () => {
+      // The caller read "g1" before the probe; only a new call can see that it is now "g2".
+      const { host, journal, actions, orphan } = withRecover(async () => ({ outcome: "not-applied" }));
+      const id = orphan(true);
+      const { failed } = await actions.applyList({ branch: null }, [id], { generation: "g1" });
+      expect([host.ran, failed?.retryable, journal.get(id)?.state]).toEqual([[], true, "pending"]);
+      await expect(actions.apply(id, { generation: "g2" })).rejects.toThrow("has since been replaced");
+      expect(host.ran).toEqual([]);
     });
 
     it("names the format in the claim it writes", async () => {
