@@ -1,8 +1,9 @@
 /** Reads a request against the compiled routes, and finds the values that rules name in it. */
 
 import { pathSegment } from "@gadgets/gatekeeper-kit/endpoint";
-import { partsOf, type FileInfo, type Input, type ReadRule, type Source, type Subresource } from "./policy";
+import { partsOf, type Input, type ReadRule, type Source, type Subresource, type UploadedFile, type WriteRule } from "./policy";
 import { bodyProblem, filesOf, isInexact, isObject, queryProblem, textProblem, type Definitions, type JsonSchema, type Param } from "./schema";
+import { NotSent } from "./send";
 import { formatSubresourceId } from "@gadgets/gatekeeper-kit/subresource-ids";
 
 /** What the compiler keeps of one operation the policy names. */
@@ -32,9 +33,6 @@ export type CompiledRoutes = {
   reserved: string[];
 };
 
-/** A file as it was given. */
-export type UploadedFile = FileInfo & { bytes: Uint8Array };
-
 export type Limits = {
   /** The most a request can hold, files and all. Defaults to 5 MiB. */
   maxBodyBytes: number;
@@ -45,6 +43,8 @@ export type Limits = {
 };
 
 export type Parsed = {
+  /** What `encode` wrote and the schema allows, which is the body that is sent. */
+  encoded?: string;
   compiled: CompiledRoute;
   input: Input;
   files: UploadedFile[];
@@ -172,12 +172,38 @@ export function withoutFiles(schema: JsonSchema, files: readonly Pick<UploadedFi
   };
 }
 
+/**
+ * JSON that says what `value` does. A `NaN` would be sent as `null`, which clears a field, and a `Map`
+ * as `{}`, so either is refused where `JSON.stringify` would let it through.
+ */
+export function toJson(value: unknown): string {
+  return JSON.stringify(value, (name, inner: unknown) => {
+    const plain = typeof inner !== "object" || inner === null || Array.isArray(inner) || [Object.prototype, null].includes(Object.getPrototypeOf(inner));
+    if (!plain || ["function", "symbol", "bigint"].includes(typeof inner)
+      || (typeof inner === "number" && !Number.isFinite(inner))) {
+      throw new NotSent(`${name ? `"${name}"` : "the body"} holds a value JSON cannot carry`);
+    }
+    return inner;
+  });
+}
+
+/**
+ * What `encode` makes of a body, as the JSON that is sent. `undefined` when it cannot. It is given
+ * copies, so that it cannot change what the card shows and the gate stores.
+ */
+function encoded(encode: NonNullable<QueryRule["encode"]>, body: unknown, files: readonly UploadedFile[]): string | undefined {
+  try { return toJson(encode(structuredClone(body), structuredClone(files))); } catch { return undefined; }
+}
+
+/** The media type a JSON body goes out as. */
+export const encodingOf = ({ body }: CompiledRoute): string => body?.type ?? "application/json";
+
 /** A request's body as its route sends it, whether it reads or changes something. */
 export function encodeBody(
   route: CompiledRoute, body: unknown, files: readonly (Pick<UploadedFile, "field" | "name" | "type"> & { bytes: Uint8Array })[],
 ): { body?: BodyInit; contentType?: string } {
   if (body === undefined && files.length === 0) return {};
-  if (!route.body?.form) return { body: JSON.stringify(body), contentType: route.body?.type ?? "application/json" };
+  if (!route.body?.form) return { body: JSON.stringify(body), contentType: encodingOf(route) };
   const form = new FormData();
   for (const [name, value] of Object.entries((body ?? {}) as Record<string, unknown>)) {
     form.append(name, typeof value === "string" ? value : JSON.stringify(value));
@@ -194,14 +220,15 @@ export function withoutUnsent(body: unknown, unsent: Readonly<Record<string, str
 }
 
 /** What a policy says of a route's path and query. */
-export type QueryRule = Pick<ReadRule<unknown, unknown>, "slashes" | "symbols" | "query" | "fixedQuery">;
+export type QueryRule = Pick<ReadRule<unknown, unknown>, "slashes" | "symbols" | "query" | "fixedQuery">
+  & Pick<WriteRule<unknown, unknown>, "encode">;
 
 /**
  * Checks a request against the route it names. Everything the description does not cover is refused,
  * in words that say what to change.
  */
 export async function parseRequest(
-  request: Request, base: string, compiled: CompiledRoutes, rules: (route: string) => QueryRule, limits: Limits,
+  request: Request, base: string, compiled: CompiledRoutes, rules: (route: string) => QueryRule, limits: Limits, attached: readonly UploadedFile[] = [],
 ): Promise<Parsed | { refuse: string; status?: number }> {
   const url = new URL(request.url);
   const root = new URL(base);
@@ -216,7 +243,7 @@ export async function parseRequest(
   if (!match) return { refuse: `${request.method} ${url.pathname.slice(prefix.length)} is not offered here` };
   const { compiled: route, path } = match;
   const { definitions } = compiled;
-  const { slashes = [], symbols = [], query: offered, fixedQuery = {} } = rules(route.route);
+  const { slashes = [], symbols = [], query: offered, fixedQuery = {}, encode } = rules(route.route);
   for (const [name, value] of Object.entries(path)) {
     if (value.includes("/") && !slashes.includes(name)) return { refuse: `${name} cannot contain "/"` };
     if (/[#%?]/.test(value) && !symbols.includes(name)) return { refuse: `${name} cannot contain "#", "%" or "?"` };
@@ -255,17 +282,33 @@ export async function parseRequest(
         return { refuse: "the body is not JSON" };
       }
     }
-    const problem = bodyProblem(route.body.form ? withoutFiles(route.body.schema, files, definitions) : route.body.schema, body, definitions);
+    const problem = !encode
+      && bodyProblem(route.body.form ? withoutFiles(route.body.schema, files, definitions) : route.body.schema, body, definitions);
     if (problem) return { refuse: problem };
-  } else if (route.body?.required) {
+  } else if (route.body?.required && !encode) {
     return { refuse: "this route needs a body" };
+  }
+  let sent: string | undefined;
+  if (encode && route.body) {
+    // Only what the card shows of a file, or `encode` could send more of it.
+    files = attached.map(({ field, name, type, bytes }) => ({ field, name, type, size: bytes.byteLength, bytes }));
+    if (files.length > limits.maxFiles) return { refuse: `a change can hold at most ${limits.maxFiles} files` };
+    const odd = files.find(({ name }) => !FILE_NAME.test(name));
+    if (odd) return { refuse: `"${odd.field}" needs a plain file name` };
+    sent = encoded(encode, body, files);
+    if (sent === undefined) return { refuse: "its body could not be written for the API" };
+    if (Math.max(new TextEncoder().encode(sent).length, files.reduce((sum, { size }) => sum + size, 0)) > limits.maxBodyBytes) {
+      return { refuse: `a request can hold at most ${limits.maxBodyBytes} bytes`, status: 413 };
+    }
+    const problem = bodyProblem(route.body.schema, JSON.parse(sent), definitions);
+    if (problem) return { refuse: problem };
   }
   // Sorted, so that one request has one spelling to approve and to compare.
   const names = [...new Set(url.searchParams.keys())].toSorted();
   const query = new URLSearchParams(names.flatMap(name => url.searchParams.getAll(name).map(value => [name, value])));
   const search = query.toString().replaceAll("+", "%20");
   return {
-    compiled: route,
+    compiled: route, ...(sent !== undefined && { encoded: sent }),
     input: {
       path, body, files: files.map(({ bytes: _, ...info }) => info),
       query: Object.fromEntries(names.map(name => {

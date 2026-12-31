@@ -6,7 +6,7 @@
 import type { ActionContext, ActionDefinition, ActionPresentation, TaggedAction } from "@gadgets/gatekeeper-kit/actions";
 import type { GateCall, GateReply } from "./gate";
 import type { Read } from "./policy";
-import type { UploadedFile } from "./routes";
+import type { UploadedFile } from "./policy";
 import type { ProviderResponse } from "./send";
 
 /** A file submitted with a custom action. */

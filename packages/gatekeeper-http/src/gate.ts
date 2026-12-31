@@ -14,9 +14,9 @@ import type {
 import type { ActionFile } from "@gadgets/gatekeeper-kit/action-files";
 import type { AnyAction, GateActions, RevertOutcome, StoredFile, Submission } from "./custom";
 import { checkBounds, checkPins, OutOfBounds, reader, refusalOf, Unproven } from "./bounds";
-import { bindingNames, bindSources, type Binding, type Compared, type Comparison, type Input, type Read, type ReadRule, type Source, type Subresource } from "./policy";
+import { bindingNames, bindSources, type Binding, type Compared, type Comparison, type Input, type Read, type ReadRule, type Source, type Subresource, type UploadedFile, type WriteRule } from "./policy";
 import { HIDDEN, redact, spells } from "./redact";
-import { encodeBody, fillPath, MissingValue, misnamed, parseRequest, subresourceIds, withoutUnsent, type Limits, type Parsed, type QueryRule, type Values } from "./routes";
+import { encodeBody, fillPath, MissingValue, misnamed, parseRequest, subresourceIds, toJson, withoutUnsent, type Limits, type Parsed, type QueryRule, type Values } from "./routes";
 import { canonical } from "./schema";
 import { baseOf, follow, isJsonType, isLimited, NotSent, passedHeaders, saysMissing, send, type Connection, type Fetch, type ProviderResponse } from "./send";
 import {
@@ -24,7 +24,8 @@ import {
 } from "./writes";
 
 export { NotSent, type Connection, type Fetch, type ProviderResponse } from "./send";
-export type { CompiledRoutes, Limits, UploadedFile } from "./routes";
+export type { CompiledRoutes, Limits } from "./routes";
+export type { Prepared, UploadedFile } from "./policy";
 export type { QueuedWrite } from "./writes";
 export {
   Retry, SendFailed, type AnyAction, type ChangeFile, type GateAction, type GateActions, type GateHost,
@@ -69,7 +70,7 @@ export type GateReply = {
 
 /** What the page an approval card opens shows about its change. */
 export type ChangePreview =
-  | { state: "waiting"; title: string; stale: boolean; comparison: Comparison }
+  | { state: "waiting"; title: string; stale: boolean; comparison: Comparison; details?: unknown }
   /** Approved, denied or never there. */
   | { state: "settled" }
   | { state: "unavailable"; reason: string };
@@ -227,8 +228,8 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
       ...Object.entries(policy.pin ?? {}).flatMap(([name, { read }]) => binding[name] === undefined ? [] : [read])]);
     return routes.routes.filter(one => asked.has(one.route)).flatMap(({ headers = [] }) => headers).find(name => !supplied.get(name));
   };
-  const parsed = async (request: Request, connection: Connection, limits = deps.limits): Promise<Parsed | { refuse: string; status?: number }> => {
-    const made = await parseRequest(request, baseOf(connection, policy.baseUrl), routes, queryRule, limits);
+  const parsed = async (request: Request, connection: Connection, limits = deps.limits, files?: readonly UploadedFile[]): Promise<Parsed | { refuse: string; status?: number }> => {
+    const made = await parseRequest(request, baseOf(connection, policy.baseUrl), routes, queryRule, limits, files);
     if ("refuse" in made) return made;
     // Without a version header, say, the provider may read the request as another version of it would.
     const absent = absentHeader(made.compiled.route, connection);
@@ -243,8 +244,17 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
   };
   const writes = createWrites(deps, async (call, connection, limits) => {
     if (own(policy.reads, call.route)) return { refuse: `"${call.route}" is a read. Use read` };
-    return parsed(toRequest(call, routes, baseOf(connection, policy.baseUrl)), connection, limits);
+    const { request, files } = requestOf(call, connection);
+    return parsed(request, connection, limits, files);
   });
+  /** A call as a request. Files that `encode` writes into the body travel beside it. */
+  const requestOf = (call: GateCall, connection: Connection): { request: Request; files?: UploadedFile[] } => {
+    const apart = own(policy.writes ?? {}, call.route)?.encode !== undefined;
+    return {
+      request: toRequest(apart ? { ...call, files: undefined } : call, routes, baseOf(connection, policy.baseUrl)),
+      ...(apart && { files: (call.files ?? []).map(file => ({ ...file, size: file.bytes.byteLength })) }),
+    };
+  };
   const everyRead = policy.everyRead.flatMap(rule =>
     subresourceIds(rule, { input: { path: {}, query: {}, body: undefined, files: [] }, binding }));
   const queryRule = (route: string): QueryRule => {
@@ -301,7 +311,7 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
     }
 
     const idsOf = (write: SavedWrite): string[] =>
-      (writes.ruleOf(write.route).subresources ?? []).flatMap(rule => subresourceIds(rule, writes.valuesOf(write)));
+      [...(writes.ruleOf(write.route).subresources ?? []).flatMap(rule => subresourceIds(rule, writes.valuesOf(write))), ...(write.from ?? [])];
 
     /**
      * Whether a waiting change could still be sent, as far as its binding, `check` and `state` tell:
@@ -350,7 +360,7 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
         }) as Read;
         try {
           await checkBounds(rule, routes.routes.find(({ route }) => route === write.route)!, policy, writes.sentValuesOf(write), read);
-          const refused = refusalOf(await rule.check?.(lent(write.input), told, binding));
+          const refused = refusalOf(await rule.check?.(lent(write.asked ?? write.input), told, binding));
           if (refused !== undefined) {
             // Whose data left it out, as asking for the change again would report.
             ids.push(...(refused.subresources ?? []));
@@ -537,19 +547,81 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
         }
         return refuse(refused, asked, rule.subresources && ids, authorize);
       }
-      const state = await rule.state?.(lent(parsed.input), read, binding);
       // It would stay queued if what was read with it may then not be shown. Last, since asking for a
       // change that its `check` always refuses is how a caller has one checked without queueing it.
       if (together) throw new NotSent("a change cannot be queued while reads are made together");
+      if (rule.prepare) return prepareWrite(connection, parsed, rule.prepare, authorize);
+      const state = await rule.state?.(lent(parsed.input), read, binding);
       const queued: QueuedWrite = await writes.queue(session, parsed, state, connection);
       return Response.json(queued, { status: 202 });
     }
 
-    async function answer(request: Request, report: Report, snapshot?: Connection, named?: string, seen: Seen = {}): Promise<Response> {
+    /**
+     * Queues what `prepare` makes of a request. All it says can quote what it read, even why it
+     * failed, so its reads are reported before anything else happens.
+     */
+    async function prepareWrite(
+      connection: Connection, asked: Parsed, prepare: NonNullable<WriteRule<unknown, unknown>["prepare"]>, authorize: Report,
+    ): Promise<Response> {
+      const { route, body: takes } = asked.compiled;
+      const rule = writes.ruleOf(route);
+      const read = reader(connection, policy, sending, routes);
+      const base = baseOf(connection, policy.baseUrl);
+      const ids = new Set<string>();
+      const open = openReads();
+      // Kept, as the hook may catch what its read throws.
+      let failed: unknown;
+      const noted = (path: string): Promise<unknown> => open.track(async () => {
+        try {
+          const made = await parseRequest(new Request(base + path), base, routes, queryRule, { maxBodyBytes: 0, maxFiles: 0 });
+          const from = "refuse" in made ? undefined : own(policy.reads, made.compiled.route);
+          if ("refuse" in made || !from) throw new Error("A change can be prepared only from the policy's own reads.");
+          // Held to its own rule, as when a caller makes it. The request is the one that rule makes of the
+          // path, or the reported IDs could be of another.
+          const values = { input: made.input, binding };
+          await checkBounds(from, made.compiled, policy, values, read);
+          if (refusalOf(await from.check?.(lent(made.input), read, binding))) throw new OutOfBounds();
+          const data = await read(new URL(base + made.target).href.slice(base.length));
+          await checkBounds(from, made.compiled, policy, { ...values, response: data ?? null }, read);
+          reportedIds(from.subresources, values, data).forEach(id => ids.add(id));
+          return data;
+        } catch (error) {
+          // An item that is not there is an answer. After any other failure nobody knows whose data it was.
+          if (!(error instanceof OutOfBounds)) failed ??= error;
+          throw error;
+        }
+      });
+      const prepared = await (async () => prepare(lent(asked.input), noted as Read, binding))().catch((error: unknown) => { failed ??= error; });
+      await open.settle();
+      if (prepared && "refuse" in prepared) prepared.subresources?.forEach(id => ids.add(id));
+      await authorize({
+        title: `What is live, to prepare ${route}`, description: "This only reads. Nothing was changed.",
+        subresources: [...new Set([...everyRead, ...ids])],
+      });
+      if (failed) throw failed;
+      if (!prepared || !("input" in prepared)) {
+        const refused = refusalOf(prepared);
+        if (!refused) throw new Error("`prepare` has to give a request or a refusal.");
+        return refusal(refused.refuse);
+      }
+      const made = await writes.reparse(route, { ...asked.input, ...prepared.input }, asked.files, connection,
+        // What a form is written with can differ from how it came, so only its parts are counted, below.
+        takes?.form ? { ...deps.limits, maxBodyBytes: Infinity } : undefined);
+      if ("refuse" in made) throw new Error("`prepare` made a request that the policy refuses.");
+    if (takes?.form && partBytes(made) > deps.limits.maxBodyBytes) return refusal(`a request can hold at most ${deps.limits.maxBodyBytes} bytes`, 413);
+      if (made.compiled.route !== route) throw new Error("`prepare` made a request for another route.");
+      const values = { input: { ...made.input, ...(rule.unsent && { body: withoutUnsent(made.input.body, rule.unsent, made.compiled) }) }, binding };
+      await checkBounds(rule, made.compiled, policy, values, read);
+      await checkPins(policy, binding, read);
+      const queued = await writes.queue(session, made, prepared.state, connection, { asked: asked.input, from: [...ids] });
+      return Response.json(queued, { status: 202 });
+    }
+
+    async function answer(request: Request, report: Report, snapshot?: Connection, named?: string, seen: Seen = {}, files?: readonly UploadedFile[]): Promise<Response> {
       try {
         live();
         const connection = snapshot ?? await connect();
-        const asked = await parsed(request, connection);
+        const asked = await parsed(request, connection, deps.limits, files);
         if ("refuse" in asked) return refusal(asked.refuse, asked.status);
         if (named !== undefined && asked.compiled.route !== named) return refusal(misnamed(named, asked.compiled.route));
         const rule = own(policy.reads, asked.compiled.route);
@@ -569,7 +641,8 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
     const requestWith = async (call: GateCall, report: Report): Promise<GateReply> => {
       const snapshot = await connect().catch((error: Error) => { throw new Error(`Not sent: ${error.message}.`); });
       const seen: Seen = {};
-      const response = await answer(toRequest(call, routes, baseOf(snapshot, policy.baseUrl)), report, snapshot, call.route, seen);
+      const { request, files } = requestOf(call, snapshot);
+      const response = await answer(request, report, snapshot, call.route, seen, files);
       const text = await response.text();
       const data = response.headers.get("content-type")?.startsWith("text/plain") ? text : parse(text);
       if (!response.ok) throw new Refused((data as { error: string }).error, response.status, seen.response);
@@ -588,30 +661,14 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
         const collect: Report = async ({ subresources }) => { live(); reads++; subresources?.forEach(id => ids.add(id)); };
         const report = ({ subresources = [], ...rest }: ObservationDescription): Promise<void> =>
           authorize({ ...rest, subresources: [...everyRead, ...ids, ...subresources] });
-        // The answer can hold a read that is still under way, whose IDs the report would lack. One
-      // read can lead to another, but a loop that nobody waits for must not hold up the answer.
-      const open = new Set<Promise<unknown>>();
-      let over = false;
-      const settle = async (): Promise<void> => {
-        for (let seen = -1, round = 0; seen !== open.size && round < MAX_ROUNDS; round++) {
-          seen = open.size;
-          await Promise.allSettled(open);
-        }
-        over = true;
-        await Promise.allSettled(open);
-      };
-      const request = (call: GateCall): Promise<GateReply> => {
-          if (over) return Promise.reject(new NotSent("reads made together cannot go on once they are answered"));
-          const read = requestWith(call, collect);
-          open.add(read);
-          return read;
-        };
+        const open = openReads();
+        const request = (call: GateCall): Promise<GateReply> => open.track(() => requestWith(call, collect));
         let made: Awaited<ReturnType<typeof run>>;
         try {
           made = await run({ binding, request });
-          await settle();
+          await open.settle();
         } catch (error) {
-          await settle();
+          await open.settle();
           // The error can tell what the reads before it found, so it waits for the same permission.
           if (reads > 0) await report({ title: "What is live, for an answer that failed", description: "This only reads. Nothing was changed." });
           throw error;
@@ -664,11 +721,11 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
           await checkBounds({ bind, unbound }, routes.routes.find(({ route }) => route === write.route)!, policy,
             writes.sentValuesOf(write), read);
           // What a hook holds can move out while the change waits, and its values must not show then.
-          if (refusalOf(await writes.ruleOf(write.route).check?.(lent(write.input), read, binding)) !== undefined) {
+          if (refusalOf(await writes.ruleOf(write.route).check?.(lent(write.asked ?? write.input), read, binding)) !== undefined) {
             return unavailable("What is live now rules this change out.");
           }
           const stale = state !== undefined && canonical(await state(lent(write.input), read, binding)) !== write.state;
-          compared = await compare(lent(write.input), read.shown, binding);
+          compared = await compare(lent(write.input), read.shown, binding, await writes.filesOf(write));
           // The hooks read a while after the first check, and what they read may have moved since.
           await checkPins(policy, binding, read);
           await checkBounds({ bind, unbound }, routes.routes.find(({ route }) => route === write.route)!, policy,
@@ -676,6 +733,7 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
           preview = {
             state: "waiting", title, stale,
             comparison: compared.comparison.map(({ label, before, after }) => ({ label, before: String(before), after: String(after) })),
+            ...(compared.details !== undefined && { details: parse(toJson(compared.details)) }),
           };
         } catch {
           return unavailable("What is live now could not be read. Try again.");
@@ -686,7 +744,7 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
             subresources: [
               ...everyRead,
               ...subresources.flatMap(rule => subresourceIds(rule, writes.valuesOf(write))),
-              ...compared.subresources,
+              ...(write.from ?? []), ...compared.subresources,
             ],
           });
         } catch {
@@ -723,6 +781,38 @@ function checkedBinding({ policy, binding }: Pick<HttpGateOptions, "policy" | "b
 
 const own = <T>(rules: Readonly<Record<string, T>>, name: string): T | undefined =>
   Object.hasOwn(rules, name) ? rules[name] : undefined;
+
+/**
+ * The reads a hook starts. What it answers can hold one that is still under way, whose IDs a report
+ * would lack. One read can lead to another, but a loop nobody waits for must not hold up the answer.
+ */
+function openReads(): { track<T>(read: () => Promise<T>): Promise<T>; settle(): Promise<void> } {
+  const open = new Set<Promise<unknown>>();
+  let over = false;
+  return {
+    track(read) {
+      if (over) return Promise.reject(new NotSent("reads made together cannot go on once they are answered"));
+      const started = read();
+      open.add(started);
+      return started;
+    },
+    async settle() {
+      for (let seen = -1, round = 0; seen !== open.size && round < MAX_ROUNDS; round++) {
+        seen = open.size;
+        await Promise.allSettled(open);
+      }
+      over = true;
+      // One begun during the last round is under way too. No more can begin.
+      await Promise.allSettled(open);
+    },
+  };
+}
+
+/** What the parts of a form hold, without what stands between them. */
+const partBytes = ({ input: { body }, files }: Parsed): number =>
+  Object.entries((body ?? {}) as Record<string, unknown>).reduce((size, [name, value]) =>
+    size + new TextEncoder().encode(name + (typeof value === "string" ? value : JSON.stringify(value))).length, 0)
+  + files.reduce((size, { bytes }) => size + bytes.length, 0);
 
 /** Whether two paths name the same values for the parameters they share. */
 const agrees = (a: Input["path"], b: Input["path"]): boolean =>
@@ -763,21 +853,6 @@ function reportedIds(rules: ReadRule<unknown, unknown>["subresources"], values: 
   if (rules === "everyRead") return [];
   return rules.flatMap(rule => typeof rule === "function"
     ? [...rule(values.input as never, response as never, values.binding)] : subresourceIds(rule, { ...values, response }));
-}
-
-/**
- * JSON that says what `value` does. A `NaN` would be sent as `null`, which clears a field, and a `Map`
- * as `{}`, so either is refused where `JSON.stringify` would let it through.
- */
-function toJson(value: unknown): string {
-  return JSON.stringify(value, (name, inner: unknown) => {
-    const plain = typeof inner !== "object" || inner === null || Array.isArray(inner) || [Object.prototype, null].includes(Object.getPrototypeOf(inner));
-    if (!plain || ["function", "symbol", "bigint"].includes(typeof inner)
-      || (typeof inner === "number" && !Number.isFinite(inner))) {
-      throw new NotSent(`${name ? `"${name}"` : "the body"} holds a value JSON cannot carry`);
-    }
-    return inner;
-  });
 }
 
 function toRequest(

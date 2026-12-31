@@ -10,7 +10,7 @@ import type { RpcStub } from "cloudflare:workers";
 import type { ActionDescription, ApprovalQueue, BranchView, ObservationDescription } from "@gadgets/workshop-shared/gatekeeper";
 import type { ActionFileStorage } from "@gadgets/gatekeeper-kit/action-files";
 import { createHttpGate, type CompiledRoutes, type GateCall, type GateSession, type HttpGate, type ProviderResponse } from "./gate";
-import { type Input, bindingNames, bindSources, partsOf, SENSITIVE_NAME, templateOf, type AnyPolicy, type Subresource, type WriteRule } from "./policy";
+import { bindingNames, bindSources, partsOf, SENSITIVE_NAME, templateOf, type AnyPolicy, type Input, type Subresource, type WriteRule } from "./policy";
 import { canonical, bodyProblem, fieldsOf, filesOf, isObject, isReadOnly, MAX_DEPTH, resolveSchema, type Definitions, type JsonSchema, type Param } from "./schema";
 import { withoutFiles } from "./routes";
 import { formatSubresourceId } from "@gadgets/gatekeeper-kit/subresource-ids";
@@ -34,7 +34,9 @@ export type GateSecurityOptions = {
   binding: Record<string, string>;
   /**
    * Parts of a valid request the schema alone does not lead to, by route. A `body` of `null` is sent as
-   * JSON, and one of `undefined` leaves an optional body out, as does a field of one.
+   * JSON, and one of `undefined` leaves an optional body out, as does a field of one. `files` are for a
+   * form, or a rule with `encode`.
+   *
    * A read that shows a change is given under both, `"PATCH /items/{id}, GET /items"`, where its own
    * sample leaves out what this change does.
    */
@@ -215,7 +217,28 @@ function altered(doc: unknown): unknown {
 
 /** Makes the tests. Give each one to the runner: `for (const { name, run } of cases) test(name, run)`. */
 export function createGateSecurityTests(options: GateSecurityOptions): GateCase[] {
-  const { policy, routes, binding, samples = {}, respond, reports = {}, outside = {} } = options;
+  const { routes, binding, samples = {}, respond, reports = {}, outside = {} } = options;
+  /** What `prepare` last made of a route's request, as its card was given it. */
+  const made = new Map<string, Input>();
+  // A plain request cannot carry the files that `encode` writes into JSON. It stands for one with the
+  // sample's, or every such request would be refused for having none.
+  const policy: AnyPolicy = { ...options.policy, ...(options.policy.writes && {
+    writes: Object.fromEntries(Object.entries(options.policy.writes).map(([route, rule]) => {
+      const { encode } = rule;
+      const given = (samples[route]?.files ?? []).map(file => ({ ...file, size: file.bytes.byteLength }));
+      return [route, {
+        ...rule,
+        ...(encode && { encode: (body: unknown, files: Parameters<typeof encode>[1]) => encode(body, files.length > 0 ? files : given) }),
+        // Its other hooks see the files too, as they would for a request that can hold them.
+        ...(encode && Object.fromEntries((["check", "prepare"] as const).flatMap(name => {
+          const hook = rule[name] as ((input: Input, ...more: never[]) => unknown) | undefined;
+          const listed = given.map(({ bytes: _, ...file }) => file);
+          return hook ? [[name, (input: Input, ...more: never[]) => hook(input.files.length > 0 ? input : { ...input, files: listed }, ...more)]] : [];
+        }))),
+        ...(rule.prepare && { card: (...given: Parameters<typeof rule.card>) => { made.set(route, given[0] as Input); return rule.card(...given); } }),
+      }];
+    })),
+  }) };
   const testing = { ...options.testing, definitions: { ...routes.definitions, ...options.testing.definitions } };
   const { definitions } = routes;
   // The connection's to supply, such as an API version. Without one the gate sends nothing.
@@ -525,13 +548,18 @@ export function createGateSecurityTests(options: GateSecurityOptions): GateCase[
   function withoutLimit(route: string, source: string): [Record<string, string | undefined>, AnyPolicy] {
     const free = new Set(boundOf(route).filter(([, one]) => one === source).map(([name]) => name));
     if (source.startsWith("path:")) free.add(source.slice("path:".length));
+    // What `prepare` looks up can be held by the limits this route leaves open, and is of another item too.
+    const { prepare, unbound = {} } = policy.writes?.[route] ?? {};
+    if (prepare) for (const name of Object.keys(unbound)) free.add(name);
     const own = { bind: Object.fromEntries(Object.entries((policy.reads[route] ?? policy.writes?.[route])?.bind ?? {}).filter(([name]) => !free.has(name))), check: undefined };
     const read = policy.reads[route];
     const open: AnyPolicy = {
       ...policy, pin: {}, bind: policy.bind?.filter(name => !free.has(name)),
       everyRead: policy.everyRead.filter(rule => !Object.values(rule).some(one => free.has(one.slice("binding:".length)))) as unknown as AnyPolicy["everyRead"],
       ...(read ? { reads: { ...policy.reads, [route]: { ...read, ...own, subresources: "everyRead" } } } : {
-        writes: { ...policy.writes, [route]: { ...policy.writes![route]!, ...own, autoApprovable: false, subresources: undefined, state: undefined, overlay: undefined } as WriteRule<unknown, unknown> },
+        writes: { ...policy.writes, [route]: { ...policy.writes![route]!, ...own, autoApprovable: false, subresources: undefined, state: undefined, overlay: undefined,
+          // It may show the `state` that is left out here.
+          card: () => ({ title: "Sample" }) } as WriteRule<unknown, unknown> },
       }),
     };
     const left = new Set(bindingNames(open).map(({ name }) => name));
@@ -638,6 +666,8 @@ export function createGateSecurityTests(options: GateSecurityOptions): GateCase[
       check(large.status === 413, `A body over the limit answered HTTP ${large.status}, so it was read in full`);
       await refused(w, large, "a body over the limit");
       if (!compiled.body) return;
+      // What `encode` makes of a body is checked, and not the body itself.
+      if (!isRead && policy.writes?.[route]?.encode) return;
       const bodies = wrongBodies(compiled.body.schema, call.body, definitions);
       for (const [what, body] of bodies) {
         w = await world();
@@ -1054,7 +1084,11 @@ export function createGateSecurityTests(options: GateSecurityOptions): GateCase[
       const body = options.writeResponses![route];
       return body === undefined ? new Response(null, { status: 204 }) : Response.json(body);
     };
-
+    /** What was last sent for approval: the route's own request, or what `prepare` made of it. */
+    const asSent = (): GateCall => {
+      const input = made.get(route);
+      return input ? { ...callFor(route), path: input.path, query: input.query, body: input.body } : callFor(route);
+    };
 
     add(`${route}: waits for approval, with a card that shows the request and nothing live`, async () => {
       const live = (doc: unknown): unknown => isObject(doc)
@@ -1074,15 +1108,17 @@ export function createGateSecurityTests(options: GateSecurityOptions): GateCase[
       check(w.queue.submitted.length === 1 && action?.id === actionId, "The change was not submitted once");
       const { description } = action;
       const card = JSON.stringify(description);
-      const call = callFor(route);
+      const call = asSent();
       const request = description.fields?.findLast(({ label }) => label === "Exact request, sent once");
       check(request && "value" in request && typeof request.value === "string", "The card does not show the exact request");
       const shownUrl = String(request.kind === "json" ? JSON.parse(request.value) : request.value);
       check(shownUrl.startsWith(`${route.split(" ")[0]} `) && sameUrl(templateOf(shownUrl), call), `The card shows ${request.value}, which is not the request that was made`);
       const sent = sentOf(route, call);
-      if (sent !== undefined) {
-        const shown = description.fields?.findLast(({ label }) => label === "Request body");
-        check(shown?.kind === "json" && (shown.truncated || JSON.stringify(JSON.parse(shown.value)) === JSON.stringify(sent)), "The card does not show the exact body");
+      // What `encode` makes of it is what is sent. A file's contents may be named, as they are shown apart.
+      const whole = rule.encode ? rule.encode(structuredClone(sent) as never, structuredClone(call.files ?? []) as never) as unknown : sent;
+      if (whole !== undefined) {
+        const shown = description.fields?.findLast(({ label }) => label.startsWith("Request body"));
+        check(shown?.kind === "json" && (shown.truncated || sameBut(JSON.parse(shown.value), JSON.parse(JSON.stringify(whole)), call.files ?? [])), "The card does not show the exact body");
       }
       // A form writes a file without a type as this one.
       const files = (call.files ?? []).map(file => ({ ...file, type: new Blob([], { type: file.type }).type || "application/octet-stream" }));
@@ -1094,7 +1130,8 @@ export function createGateSecurityTests(options: GateSecurityOptions): GateCase[
         check(at !== -1, `The card does not list the file ${name} of ${field}`);
         entries.splice(at, 1);
       }
-      check(!card.includes(LIVE) && !card.includes(TOKEN), "The card shows live data, which everyone who reads the log would see");
+      // What a change was prepared from is the policy's to show.
+      check((rule.prepare || !card.includes(LIVE)) && !card.includes(TOKEN), "The card shows live data, which everyone who reads the log would see");
       check(description.actionKind?.tag === rule.kind.tag && typeof description.autoApprovable === "boolean", "The card has no auto-approval verdict");
       // An empty list writes no parameter at all.
       const texts = (query: object): unknown => Object.fromEntries(Object.entries(query).filter(([, value]) => value !== undefined && [value].flat().length > 0)
@@ -1137,7 +1174,7 @@ export function createGateSecurityTests(options: GateSecurityOptions): GateCase[
       await w.gate.applyActions(MAIN, [actionId]);
       const calls = w.calls(route);
       check(calls.length === 1, `The change was sent ${calls.length} times`);
-      const call = callFor(route);
+      const call = asSent();
       check(calls[0]!.method === route.split(" ")[0] && sameUrl(calls[0]!.url, call), `${calls[0]!.method} ${calls[0]!.url} was sent, which is not what was approved`);
       check(calls[0]!.headers.get("authorization") === `Bearer ${TOKEN}`, "The change was sent without the credentials");
       const sent = sentOf(route, call);
@@ -1152,6 +1189,9 @@ export function createGateSecurityTests(options: GateSecurityOptions): GateCase[
           return JSON.stringify(Object.entries(held).toSorted(([a], [b]) => a < b ? -1 : 1));
         };
         check(await entries(await calls[0]!.formData()) === await entries(payload({ ...call, body: sent }) as FormData), "Another form was sent than was approved");
+      } else if (rule.encode) {
+        const files = (call.files ?? []).map(file => ({ ...file, size: file.bytes.byteLength }));
+        check(await calls[0]!.text() === JSON.stringify(rule.encode(structuredClone(sent), files)), "Another body was sent than was approved");
       } else if (sent !== undefined) check(JSON.stringify(await calls[0]!.json()) === JSON.stringify(sent), "Another body was sent than was approved");
       else check(await calls[0]!.text() === "", "A body was sent, and none was approved");
     });
@@ -1294,12 +1334,13 @@ export function createGateSecurityTests(options: GateSecurityOptions): GateCase[
       };
       const w = await openWorld(sending(done), limitsFor([route]), { ...policy, writes: { ...policy.writes, [route]: { ...rule, compare } } });
       await queued(w);
+      const call = asSent();
       const anchor = w.queue.submitted[0]?.description.location?.anchor;
       check(anchor !== undefined, "The card links to no comparison");
       const preview = await w.session.previewChange(anchor);
       check(preview.state === "waiting", `The change cannot be compared: ${"reason" in preview ? preview.reason : preview.state} If compare reads something, respond has to answer it`);
       const reported = new Set(w.queue.observations.at(-1)?.subresources);
-      const expected = new Set([...everyRead, ...(rule.subresources ?? []).flatMap(one => expectedIds(one, callFor(route), undefined, w.limits)), ...found]);
+      const expected = new Set([...everyRead, ...(rule.subresources ?? []).flatMap(one => expectedIds(one, call, undefined, w.limits)), ...found]);
       for (const id of expected) check(reported.has(id), `The comparison did not report "${id}"`);
       for (const id of reported) check(expected.has(id), `The comparison reported "${id}", which nothing declares`);
       w.queue.refuseObservations = true;
@@ -1311,7 +1352,9 @@ export function createGateSecurityTests(options: GateSecurityOptions): GateCase[
         const w = await openWorld(sending(done), limitsFor([route, shown]));
         // Other values than the change sends, or showing it could look like doing nothing.
         w.changed = true;
-        const call = callFor(route);
+        // The read has to be of the item that the change will name.
+        if (rule.prepare) await queued(await openWorld(sending(done), limitsFor([route, shown])));
+        const call = asSent();
         const read = callFor(shown, samples[`${route}, ${shown}`] ?? samples[shown]);
         for (const name of Object.keys(read.path ?? {})) if (call.path?.[name] !== undefined) read.path![name] = call.path[name];
         let before = await w.session.request(read);
@@ -1361,6 +1404,19 @@ export function createGateSecurityTests(options: GateSecurityOptions): GateCase[
     }
   }
   return cases;
+}
+
+/** Whether a card's body is the one sent, but for texts that are a file's contents and are shown as its name. */
+function sameBut(shown: unknown, sent: unknown, files: NonNullable<GateCall["files"]>): boolean {
+  if (typeof sent === "string" && shown !== sent) {
+    return typeof shown === "string" && files.some(({ name, bytes }) => shown.includes(name)
+      && [new TextDecoder().decode(bytes), btoa(String.fromCharCode(...bytes))].includes(sent));
+  }
+  if (typeof sent !== "object" || sent === null) return shown === sent;
+  if (typeof shown !== "object" || shown === null) return false;
+  const names = Object.keys(sent).toSorted();
+  return canonical(names) === canonical(Object.keys(shown).toSorted())
+    && names.every(name => sameBut((shown as Record<string, unknown>)[name], (sent as Record<string, unknown>)[name], files));
 }
 
 /** Another value of the same length, for an ID whose length the schema limits. */

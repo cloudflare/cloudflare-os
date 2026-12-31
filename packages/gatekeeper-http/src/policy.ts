@@ -19,6 +19,9 @@ export type Input = {
 /** A file in a form body, by the form field that held it. */
 export type FileInfo = { field: string; name: string; type: string; size: number };
 
+/** A file as it was given. */
+export type UploadedFile = FileInfo & { bytes: Uint8Array };
+
 /** Every operation of a generated schema, or of several joined with `|`, with its method. */
 type Operations<S> = S extends Schema
   ? { [M in keyof S & Method]: S[M] extends readonly (infer O)[] ? O & { method: M } : never }[keyof S & Method]
@@ -117,7 +120,11 @@ export type Comparison = { label: string; before: string; after: string }[];
  * What `compare` found, and whose data that is: an ID for every item it or `state` read that the rule's
  * own `subresources` do not name, or `[]`. The preview also says whether what `state` read has changed. Only who may see all of them is shown the comparison.
  */
-export type Compared = { comparison: Comparison; subresources: readonly string[] };
+export type Compared = {
+  comparison: Comparison; subresources: readonly string[];
+  /** Plain JSON for a page of the gatekeeper's own, such as a diff. The gate passes it on as it is. */
+  details?: unknown;
+};
 
 type RouteRule = {
   /** What an agent calls it, such as `issues.list`. By default, from its tag and operation ID. */
@@ -202,6 +209,9 @@ export type ReadRule<S, O> = RouteRule & {
  */
 export type Refusal = { refuse: string; subresources?: readonly string[] } | { missing: true } | undefined | void;
 
+/** A request to send in place of the one asked for. A part left out stays as it was asked. */
+export type Prepared<I = Input> = { input: Partial<Pick<I & Input, "path" | "query" | "body">>; state: unknown };
+
 /** A route that changes something, queued until someone approves it. */
 export type WriteRule<S, O> = RouteRule & {
   bind?: Bind<RequestSource>;
@@ -214,8 +224,12 @@ export type WriteRule<S, O> = RouteRule & {
    * leaves the same result however often it arrives.
    */
   retryPolicy: "never" | "idempotent";
-  /** Built once from the request, and kept: it never sees live data, which not every reader may see. */
-  card: (input: InputOf<O>) => Card;
+  /**
+   * Built once from the request, and kept: it never sees live data, which not every reader may see.
+   * `asked` is the request before `prepare`, and `state` what the change was prepared against: keep
+   * out of it what not every reader of the approval may see, or do not show it.
+   */
+  card: (input: InputOf<O>, given: { asked: InputOf<O>; state: unknown }) => Card;
   /**
    * Text fields a caller adds to the body for `check` alone, each with what to put in it:
    * `{ confirm: "The name of the project to delete" }`. The card shows them as checked, and they are
@@ -231,6 +245,22 @@ export type WriteRule<S, O> = RouteRule & {
   /** What the change assumes is live. Read when queued and again before sending, which stops if it differs. */
   state?: (input: InputOf<O>, read: Read, binding: Binding) => Promise<unknown>;
   /**
+   * Makes the request to send from the one that was asked for, such as an ID from a name. Runs once,
+   * after `check`, and what it returns is checked, shown, approved and sent. It cannot change the
+   * route or the files. `state` is what the `state` hook finds for the prepared request.
+   */
+  prepare?: (input: InputOf<O>, read: Read, binding: Binding) => Promise<Prepared<InputOf<O>> | Refusal>;
+  /**
+   * Writes the JSON body from the one that was asked for and its files, for an API that takes files
+   * inside JSON. Has to give the same every time: it runs to check the change and again to send it.
+   */
+  encode?: (body: any, files: readonly UploadedFile[]) => unknown;
+  /**
+   * Stops the agent's turn until this is decided, though an `overlay` shows it. For a change with
+   * effects that no read shows while it waits, such as a deployment's logs.
+   */
+  awaitDecision?: true;
+  /**
    * How each read looks while this waits, by route. Only reads whose path parameters agree with the
    * change's are given to it. The response is a copy to change, or replace by returning another.
    */
@@ -239,7 +269,7 @@ export type WriteRule<S, O> = RouteRule & {
       (response: ResponseOf<At<S, R>>, write: PendingWrite<InputOf<O>>, read: InputOf<At<S, R>>) => unknown;
   };
   /** Compares the change with what is live, for `preview()`, and says whose data it read to do so. */
-  compare?: (input: InputOf<O>, read: Read, binding: Binding) => Promise<Compared>;
+  compare?: (input: InputOf<O>, read: Read, binding: Binding, files: readonly UploadedFile[]) => Promise<Compared>;
   /** Why a 2xx answer means the provider refused, for one that answers 200 with `ok: false`. */
   refusedBy?: (response: ResponseOf<O>) => string | undefined;
 };

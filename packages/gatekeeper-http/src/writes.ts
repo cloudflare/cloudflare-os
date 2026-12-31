@@ -13,10 +13,10 @@ import { SerialTaskQueue } from "@gadgets/gatekeeper-kit/serial-queue";
 import { Retry, SendFailed, type GateAction, type GateHost, type RevertOutcome, type StoredFile, type Submission } from "./custom";
 import type { GateCall, GateReply } from "./gate";
 import { checkBounds, checkPins, OutOfBounds, reader, refusalOf, unheldName } from "./bounds";
-import type { AnyPolicy, Comparison, Input, PendingWrite, Read, WriteRule } from "./policy";
+import type { AnyPolicy, Card, Comparison, Input, PendingWrite, Read, UploadedFile, WriteRule } from "./policy";
 import { redact, spells } from "./redact";
-import { canonical } from "./schema";
-import { encodeBody, misnamed, withoutUnsent, type CompiledRoutes, type Limits, type Parsed, type UploadedFile, type Values } from "./routes";
+import { canonical, isObject } from "./schema";
+import { encodeBody, encodingOf, misnamed, withoutUnsent, type CompiledRoutes, type Limits, type Parsed, type Values } from "./routes";
 import { type Answer, baseOf, type Connection, digestOf, type Fetch, isLimited, NotSent, type Outgoing, passedHeaders, type ProviderResponse, send, sha256, Unanswered } from "./send";
 
 /** A change as it was checked, which is exactly what approving it sends. */
@@ -28,8 +28,12 @@ export type SavedWrite = {
   target: string;
   /** Where it goes. A connection that has moved to another server does not carry it there. */
   base: string;
-  /** What was asked, which every hook is given. */
+  /** What is sent, which every hook but `check` is given. */
   input: Input;
+  /** What was asked for, where `prepare` made `input` from it. */
+  asked?: Input;
+  /** Whose data `prepare` read, since the request can hold some of it. */
+  from?: readonly string[];
   /** The body that goes out, where it is not `input.body`: that one also has fields only `check` reads. */
   sent?: { body: unknown };
   files?: { field: string; name: string; type: string; file: ActionFileReference }[];
@@ -105,6 +109,8 @@ export function createWrites(
   const lane = new SerialTaskQueue();
   // The sign-in of the custom action being submitted. `lane` takes one at a time,
   // and its card has to be read as that account, not one connected just then.
+  /** The body `encode` made for the change that is being queued, and the files it was given. */
+  let encoding: { text: string; files: readonly UploadedFile[] } | undefined;
   let describing: { fence: ActionFence; files: readonly ActionFile[] } | undefined;
   const compiledFor = new Map(routes.routes.map(compiled => [compiled.route, compiled]));
 
@@ -129,6 +135,9 @@ export function createWrites(
   }
   const stored = (files: readonly ActionFile[] = []): Promise<StoredFile[]> =>
     Promise.all(files.map(async ({ name, type, file }) => ({ name, type, digest: file.digest, bytes: await store.read(file) })));
+  /** A route's files, as they were given. */
+  const filesOf = async ({ files = [], input }: SavedWrite): Promise<(StoredFile & UploadedFile)[]> =>
+    (await stored(files)).map((file, index) => ({ ...file, ...input.files[index]! }));
   const drop = ({ files }: { files?: readonly { file: ActionFileReference }[] }): void => {
     for (const { file } of files ?? []) {
       // Orphan pruning retries cleanup. A storage failure must never replay a provider effect.
@@ -150,11 +159,14 @@ export function createWrites(
   /** Not by its title, which a card can write from live data: the log gets why an automatic change failed. */
   const nameOf = (write: SavedWrite, id: number): string =>
     `Request ${id}, ${write.route} (${write.queuedAt.slice(0, 16).replace("T", " ")} UTC),`;
+  const cardOf = (write: SavedWrite): Card => ruleOf(write.route).card(lent(write.input), {
+    asked: lent(write.asked ?? write.input), state: write.state === undefined ? undefined : parse(write.state) as unknown,
+  } as never);
   const titleOf = (write: SavedWrite): string => write.title ?? write.route;
 
   async function describe(write: SavedWrite): Promise<ActionPresentation> {
     const rule = ruleOf(write.route);
-    const card = rule.card(lent(write.input));
+    const card = cardOf(write);
     const [method] = write.route.split(" ");
     const builder = new ActionDescriptionBuilder(plainInline(card.intro ?? `Approving this changes ${policy.provider}.`, 1000));
     for (const field of card.fields ?? []) {
@@ -164,7 +176,7 @@ export function createWrites(
     }
     builder.inline("Exact request, sent once", `${method} ${write.base}${write.target}`);
     const body = sentBody(write);
-    if (body !== undefined) builder.json("Request body", body);
+    if (encoding || body !== undefined) builder.json("Request body", encoding ? withoutContents(encoding.text, encoding.files) : body);
     for (const field of Object.keys(rule.unsent ?? {})) {
       const given = (write.input.body as Record<string, unknown> | undefined)?.[field];
       if (given !== undefined) builder.inline(`Checked, not sent: ${field}`, String(given));
@@ -183,9 +195,24 @@ export function createWrites(
   }
 
   const outgoing = (
-    compiled: Parsed["compiled"], url: string, body: unknown,
+    { compiled, encoded }: Pick<Parsed, "compiled" | "encoded">, url: string, body: unknown,
     files: readonly (Pick<UploadedFile, "field" | "name" | "type" | "bytes">)[],
-  ): Outgoing => ({ method: compiled.route.split(" ")[0]!, url, ...encodeBody(compiled, body, files) });
+  ): Outgoing => ({
+    method: compiled.route.split(" ")[0]!, url,
+    ...(encoded === undefined ? encodeBody(compiled, body, files) : { body: encoded, contentType: encodingOf(compiled) }),
+  });
+
+  /** Checks a request that was checked before, and may have been changed since, as a caller's. */
+  const reparse = (
+    route: string, { path, query, body }: Pick<Input, "path" | "query" | "body">, files: readonly UploadedFile[],
+    connection: Connection, within?: Limits,
+  ): Promise<Parsed | { refuse: string }> => {
+    const { fixedQuery = {} } = ruleOf(route);
+    return parseCall({
+      route, path, body, query: Object.fromEntries(Object.entries(query).filter(([name]) => !Object.hasOwn(fixedQuery, name))),
+      ...(files.length > 0 && { files }),
+    } as GateCall, connection, within);
+  };
 
   /**
    * What the policy makes of the request now. A release can remove a parameter or fix one between
@@ -194,23 +221,21 @@ export function createWrites(
   async function rebuilt(
     write: SavedWrite, connection: Connection, files: Uint8Array[],
   ): Promise<Outgoing | undefined> {
-    const { fixedQuery = {}, unsent = {} } = ruleOf(write.route);
-    const { path, query, body } = write.input;
+    const { unsent = {} } = ruleOf(write.route);
     try {
-      const now = await parseCall({
-        route: write.route, path, body,
-        query: Object.fromEntries(Object.entries(query).filter(([name]) => !Object.hasOwn(fixedQuery, name))),
-        ...(write.files && { files: write.files.map(({ field, name, type }, index) => ({ field, name, type, bytes: files[index]! })) }),
+      const now = await reparse(write.route, write.input, write.input.files.map((file, index) => ({ ...file, bytes: files[index]! })),
         // It was under the limit as it came. Written again, a form can be some bytes longer.
-      }, connection, { ...limits, maxBodyBytes: Infinity });
+        connection, { ...limits, maxBodyBytes: Infinity });
       if ("refuse" in now || now.compiled.route !== write.route) return undefined;
-      return outgoing(now.compiled, write.base + now.target, withoutUnsent(now.input.body, unsent, now.compiled), now.files);
+      return outgoing(now, write.base + now.target, withoutUnsent(now.input.body, unsent, now.compiled), now.files);
     } catch { return undefined; }
   }
 
   /** What a saved change sends now, or why that is not what was approved. */
   async function approved(write: SavedWrite, connection: Connection, files: Uint8Array[]): Promise<Outgoing | string> {
     if (write.sends === undefined) return "it was asked for before this gatekeeper kept what it would send";
+    // Nothing has resolved this one, and `prepare` could refuse it now.
+    if (ruleOf(write.route).prepare && !write.asked) return "this gatekeeper's rules for it have changed since it was asked for";
     const out = await rebuilt(write, connection, files);
     if (!out) return "this gatekeeper's rules for it have changed since it was asked for";
     return await digestOf(out, connection) === write.sends ? out : "what it would send has changed since it was asked for";
@@ -223,6 +248,7 @@ export function createWrites(
   async function dispatch(
     name: string, write: SavedWrite, connection: Connection, generation: string | undefined,
     bytesOf: (index: number) => Promise<Uint8Array>, unasked = false, sending: Fetch = fetch, explains = !unasked,
+    encoded?: string,
   ): Promise<{ status: number; data: unknown; response: ProviderResponse }> {
     const rule = ruleOf(write.route);
     const stop = (why: string): never => { throw new GateFailed("refused", `${name} was not sent: ${why}.`); };
@@ -236,7 +262,7 @@ export function createWrites(
     // Written out before any hook runs: one that changes what it is handed must not change what is sent.
     // One a custom action makes was built from the policy just now, and nobody approved it alone.
     const out = write.queuedAt ? await approved(write, connection, files)
-      : outgoing(compiledFor.get(write.route)!, write.base + write.target, sentBody(write),
+      : outgoing({ compiled: compiledFor.get(write.route)!, encoded }, write.base + write.target, sentBody(write),
         write.input.files.map((file, index) => ({ ...file, bytes: files[index]! })));
     if (typeof out === "string") return stop(out);
     let stopped: NotSent | undefined;
@@ -250,7 +276,7 @@ export function createWrites(
     };
     const inBounds = async (): Promise<void> => {
       await inScope();
-      const checked = rule.check?.(lent(write.input), read, binding);
+      const checked = rule.check?.(lent(write.asked ?? write.input), read, binding);
       // Its reason can quote what is live, and everyone who reads the log would see it here.
       if (refusalOf(await checked) !== undefined) stop("what is live now rules it out");
       // The item can have moved while the check asked. One that answers at once left it no time to.
@@ -406,7 +432,9 @@ export function createWrites(
       if ("refuse" in parsed) throw new GateFailed("refused", `Not sent: ${parsed.refuse}.`);
       if (parsed.compiled.route !== call.route) throw new GateFailed("refused", `Not sent: ${misnamed(call.route, parsed.compiled.route)}.`);
       const { compiled: { route }, target, input, files } = parsed;
-      const { unsent } = ruleOf(route);
+      const { unsent, prepare } = ruleOf(route);
+      // This action was approved to send one request, and the route would make another one of it.
+      if (prepare) throw new GateFailed("refused", `Not sent: "${route}" prepares its request, so only a session can ask for it.`);
       const write: SavedWrite = {
         route, target, base: baseOf(connection, policy.baseUrl), input, queuedAt: "",
         ...(unsent && { sent: { body: withoutUnsent(input.body, unsent, parsed.compiled) } }),
@@ -417,7 +445,7 @@ export function createWrites(
             // Nobody waits for this any more, and the change may be approved a second time.
             if (run.closed) throw new NotSent("its action is over");
             return fetch(request);
-          }, fence.autoApprovable === false);
+          }, fence.autoApprovable === false, parsed.encoded);
         run.landed++;
         return { ...reply, headers: {} };
       } catch (error) {
@@ -525,7 +553,7 @@ export function createWrites(
       kind: rule.kind,
       autoApprovable: auto && rule.autoApprovable !== false,
       // Only JSON can be changed, so a read of text goes on without what it was promised.
-      delivery: Object.keys(rule.overlay ?? {}).some(shown => !policy.reads[shown]?.text) ? "continue-with-simulation" : "await-decision",
+      delivery: !rule.awaitDecision && Object.keys(rule.overlay ?? {}).some(shown => !policy.reads[shown]?.text) ? "continue-with-simulation" : "await-decision",
       // Marked as sent before it is, so a crash in between reports it as unknown, never sends it twice.
       claimBeforeApply: true,
       describe,
@@ -554,8 +582,12 @@ export function createWrites(
   ]);
 
   /** What makes two requests the same one, beside when they were asked for. */
-  const identity = (write: SavedWrite, digests = (write.files ?? []).map(({ file }) => file.digest)): string =>
-    canonical([write.route, write.base, write.target, { ...write.input, body: sentBody(write) }, digests]);
+  const identity = (write: SavedWrite, digests = (write.files ?? []).map(({ file }) => file.digest)): string => {
+    const { asked } = write;
+    const { unsent } = ruleOf(write.route);
+    const body = asked ? unsent ? withoutUnsent(asked.body, unsent, compiledFor.get(write.route)!) : asked.body : sentBody(write);
+    return canonical([write.route, write.base, { ...(asked ?? write.input), body }, digests]);
+  };
   /**
    * The same change, asked for before, that no one can say happened or not: sent without an answer, or
    * submitted without one. Asking again could do it twice. `state` is no part of this, since the
@@ -590,35 +622,40 @@ export function createWrites(
   };
 
   return {
+    reparse,
     journal,
     session: (queue: ActionSessionQueue, branch?: BranchView) => actions.session(queue, branch),
     /** Queues a checked change, or finds the same one already waiting. */
     async queue(
-      session: ActionSession<Writes>, { compiled, input, target, files }: Parsed, state: unknown, connection: Connection,
+      session: ActionSession<Writes>, { compiled, encoded, input, target, files }: Parsed, state: unknown, connection: Connection,
+      prepared?: { asked: Input; from: readonly string[] },
     ): Promise<QueuedWrite> {
       const rule = ruleOf(compiled.route);
       const write: SavedWrite = {
-        route: compiled.route, title: sanitizeTitle(rule.card(lent(input)).title), target, base: baseOf(connection, policy.baseUrl), input,
-        queuedAt: new Date().toISOString(), ...(rule.unsent && { sent: { body: withoutUnsent(input.body, rule.unsent, compiled) } }), ...(rule.state && { state: canonical(state) }),
+        route: compiled.route, target, base: baseOf(connection, policy.baseUrl), input,
+        queuedAt: new Date().toISOString(), ...prepared, ...(rule.unsent && { sent: { body: withoutUnsent(input.body, rule.unsent, compiled) } }), ...(rule.state && { state: canonical(state) }),
       };
-      write.sends = await digestOf(outgoing(compiled, write.base + target, sentBody(write), files), connection);
+      write.title = sanitizeTitle(cardOf(write).title);
+      write.sends = await digestOf(outgoing({ compiled, encoded }, write.base + target, sentBody(write), files), connection);
       const digests = await Promise.all(files.map(file => sha256(file.bytes)));
       // Comparing and submitting are one step: two scripts that ask at once would both see nothing
       // waiting, and approving both would do it twice.
       return lane.run(async () => {
         const asked = identity(write, digests);
-        refuseInDoubt(session.view, record => isRoute(record) && identity(record.action.payload) === asked);
+        // Asked for by another name, `prepare` can still make the same request of it.
+        refuseInDoubt(session.view, record => isRoute(record)
+          && (record.action.payload.sends === write.sends || (record.action.payload.route === write.route && identity(record.action.payload) === asked)));
         const waiting = session.pending();
         const same = ({ action: { payload } }: (typeof waiting)[number]): boolean =>
-          identity(payload) === asked && payload.state === write.state && payload.sends === write.sends;
-      // Only the latest change of an item can be repeated: "A, B, A" ends in A. That holds for a
-      // `POST` too, which updates as often as it creates, and a second card is one a person can deny.
-      // A custom action between them may have changed it too, and only its author can tell.
-      // An item is told by its path: nothing says that `/1/close` and `/1/open` are of one, or that
-      // two lists of one parent are not.
-      const latest = waiting.findLast(one => !isRoute(one) || pathOf(one.action.payload) === pathOf(write));
-      const match = latest && isRoute(latest) && same(latest) ? latest : undefined;
-      if (match) {
+          payload.state === write.state && payload.sends === write.sends;
+        // Only the latest change of an item can be repeated: "A, B, A" ends in A. That holds for a
+        // `POST` too, which updates as often as it creates, and a second card is one a person can deny.
+        // A custom action between them may have changed it too, and only its author can tell.
+        // An item is told by its path: nothing says that `/1/close` and `/1/open` are of one, or that
+        // two lists of one parent are not.
+        const latest = waiting.findLast(one => !isRoute(one) || pathOf(one.action.payload) === pathOf(write));
+        const match = latest && isRoute(latest) && same(latest) ? latest : undefined;
+        if (match) {
           if (journal.get(match.id)?.fence?.generation !== connection.generation) {
             throw new NotSent(`the same change is waiting as action ${match.id}, but the ${policy.provider} account was `
               + "reconnected since, so it can no longer be approved. Ask the user to deny it, then run this again");
@@ -627,9 +664,12 @@ export function createWrites(
         }
         return storing(files.map(({ field, name, type, bytes }) => ({ field, name, type, bytes })), async stored => {
           const auto = needsNoOne(rule, input, state);
-          const actionId = await session.submit(definitionName(compiled.route, auto),
-            { ...write, ...(stored.length > 0 && { files: stored }) }, { fence: { generation: connection.generation } });
-          return { queued: true, actionId, repeated: false };
+          encoding = encoded === undefined ? undefined : { text: encoded, files };
+          try {
+            const actionId = await session.submit(definitionName(compiled.route, auto),
+              { ...write, ...(stored.length > 0 && { files: stored }) }, { fence: { generation: connection.generation } });
+            return { queued: true, actionId, repeated: false };
+          } finally { encoding = undefined; }
         });
       });
     },
@@ -767,9 +807,11 @@ export function createWrites(
       } else if (outcome.canRetry || !run.landed) storage.kv.delete(key);
       return outcome;
     }),
+    filesOf,
     files: async (id: number): Promise<StoredFile[]> => {
       const record = journal.get(id);
-      return record && record.state !== "applied" && record.state !== "failed" ? stored(record.files) : [];
+      if (!record || record.state === "applied" || record.state === "failed") return [];
+      return isRoute(record) ? filesOf(record.action.payload) : stored(record.files);
     },
     /** The custom ones of what a session has waiting. */
     customOf: <T extends { id: number; action: { kind: string } }>(entries: readonly T[]): (T & { generation?: string; origin?: string; files?: readonly ActionFile[] })[] =>
@@ -846,6 +888,33 @@ export function whileAsked(
 async function anchorOf({ route, target, input, queuedAt, files }: SavedWrite): Promise<string> {
   const digests = files?.map(({ name, file }) => [name, file.digest]);
   return `change-${await sha256(canonical([route, target, input, queuedAt, digests]))}`;
+}
+
+/**
+ * What `encode` wrote, for a card that shows each file on its own: a text that is nothing but a file's
+ * contents, as they are or in Base64, is given as that. Everything else is as it will be sent.
+ */
+function withoutContents(text: string, files: readonly UploadedFile[]): unknown {
+  // A caller could write these words in a field, which would then seem to hold a file.
+  const mark = "[contents of file ";
+  const body: unknown = JSON.parse(text);
+  if (text.includes(mark)) return body;
+  // A file that is not text is shown by its size alone, so a short word that happens to be one in
+  // Base64 stays as it is.
+  const contents = new Map(files.filter(({ bytes }) => bytes.length > 0).flatMap(({ field, name, bytes }) =>
+    (decode(bytes) === undefined && bytes.length < 200 ? [] : [decode(bytes), base64Of(bytes)]).map(held => [held, `${mark}${JSON.stringify(field)}: ${name}]`] as const)));
+  const walk = (value: unknown): unknown =>
+    typeof value === "string" ? contents.get(value) ?? value
+      : Array.isArray(value) ? value.map(walk)
+        : isObject(value) ? Object.fromEntries(Object.entries(value).map(([name, inner]) => [name, walk(inner)])) : value;
+  return walk(body);
+}
+
+function base64Of(bytes: Uint8Array): string {
+  let text = "";
+  // A multiple of three, so that no padding falls inside.
+  for (let at = 0; at < bytes.length; at += 24_576) text += btoa(String.fromCharCode(...bytes.subarray(at, at + 24_576)));
+  return text;
 }
 
 function decode(bytes: Uint8Array): string | undefined {

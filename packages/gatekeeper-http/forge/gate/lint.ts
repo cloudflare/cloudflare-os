@@ -303,6 +303,12 @@ export function lint(policy: AnyPolicy, { routes, testing, refusals, operations,
         for (const one of write.subresources ?? []) for (const source of Object.values(one)) shown(source);
         for (const [field, use] of Object.entries(write.unsent ?? {})) if (!use) say(`unsent.${field} has to say what to put in it`);
         if (write.unsent && !write.check) say("has unsent fields, which only a check can use");
+        if (write.prepare && !write.state) say("prepares its request from what is live, so state has to read that again before it is sent");
+        if (write.prepare && !write.subresources) say("prepares its request, so subresources has to say whose data that names, or be [] for only the binding's");
+        if (write.encode && (!route.body || route.body.form || route.body.unsentOnly)) say("has encode, which writes a JSON body, and the API takes none here");
+        // They are checked in the API's body, which a caller of this route does not write.
+        if (write.encode && JSON.stringify([write.bind, write.subresources]).includes('"body:')) say("has encode, so bind and subresources cannot name a body field. Compare it in a check");
+        if (write.encode && write.unsent) say("has both encode and unsent. Leave the field out in encode instead");
         if ((write.compare || write.check) && !write.subresources) {
           say("can show what is live in its preview or in why it is refused, so subresources has to say whose data that is, or be [] for only the binding's");
         }
