@@ -58,7 +58,7 @@ function fakeGadget(setup: Partial<SetupState> = {}, log: ActivityEntry[] = []) 
     refreshSpaceMetadata: vi.fn(() => change({ setup: { ...state.setup, space: SPACE } })),
     testMessage: vi.fn(async (_input: PreviewInput) => PREVIEW),
     getActivityPage: vi.fn(async (page?: number, pageSize?: number, filter?: ActivityFilter) => sliceActivityPage(log, page, pageSize, filter)),
-    clearActivity: vi.fn(() => {
+    clearActivity: vi.fn((_expectedSpaceId?: string | null) => {
       log = [];
       return change({ activityRevision: state.activityRevision + 1, activityCount: 0 });
     }),
@@ -144,6 +144,10 @@ function paste(field: HTMLTextAreaElement, text: string) {
   field.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertFromPaste" }));
 }
 const activityTab = () => $("#tab-activity").textContent.trim();
+/** Whether the log can be cleared, or waits for the second click that does. */
+const clearOffered = () => [...document.querySelectorAll("button")].some((each) => !each.closest("[hidden]") && each.textContent.startsWith("Clear"));
+/** Who the previewed reply is from, and whose name its card has. */
+const previewNames = () => [$(".chat-from strong").textContent, $(".chat-card header strong").textContent];
 const pausedBanner = () => visibleText(".banner");
 
 const DIRECT = { id: "spaces/D", name: "Direct message", type: "directMessage" as const };
@@ -463,7 +467,7 @@ describe("pausing", () => {
     await click("Pause");
     for (const tab of ["Listening", "Activity", "Test", "Setup", "Studio"]) {
       $(`#tab-${tab.toLowerCase()}`).click();
-      expect(pausedBanner()).toContain("Replies are paused in Google Chat - incoming messages are still logged, not answered.");
+      expect(pausedBanner()).toContain("Replies are paused in Google Chat - incoming messages are logged and not answered. A reply already being sent may still appear.");
     }
     const resume = $<HTMLButtonElement>(".banner button");
     resume.focus();
@@ -1250,12 +1254,11 @@ describe("the simulator", () => {
     await click("Test");
     type(labelled("Message to try"), "hi");
     await click("Run preview");
-    const names = () => [$(".chat-from strong").textContent, $(".chat-card header strong").textContent];
-    expect(names()).toEqual(["Cloudflare OS", "Your bot"]);
+    expect(previewNames()).toEqual(["Cloudflare OS", "Your bot"]);
     await gadget.change({ setup: { ...ACTIVE, space: { ...SPACE, appName: "cfos-staging", botName: "Release Bot" } } });
-    expect(names()).toEqual(["cfos-staging", "Release Bot"]);
+    expect(previewNames()).toEqual(["cfos-staging", "Release Bot"]);
     await click("Run preview");
-    expect(names()).toEqual(["cfos-staging", "Release Bot"]);
+    expect(previewNames()).toEqual(["cfos-staging", "Release Bot"]);
   });
 
   it("takes the last result away once another conversation is connected, whose notes and names it does not have", async () => {
@@ -1461,7 +1464,7 @@ describe("the activity log's filters", () => {
   const mixed = outcomes.map((outcome, i): ActivityEntry => ({ id: `e${i}`, at: Date.now(), outcome, sender: "Ana", addressed: outcome === "replied", inThread: i === 0, prompt: `question ${i}`, reason: "Because" }));
 
   it("count the whole log, start from the first page, and keep the keyboard", async () => {
-    const gadget = await open(fakeGadget({ hookRegisteredAt: 1 }, mixed));
+    const gadget = await open(fakeGadget({ hookRegisteredAt: 1, space: SPACE }, mixed));
     await click("Activity");
     expect($(".event .outcome").textContent).toBe("Reply queued");
     expect(filters()).toEqual(["All 14", "Queued 2", "Ignored 12", "Errors 0"]);
@@ -1712,11 +1715,10 @@ describe("the activity log", () => {
     gadget.getActivityPage.mockReturnValueOnce(read.promise);
     await open(gadget);
     await click("Activity");
-    const offered = () => [...document.querySelectorAll("button")].some((each) => !each.closest("[hidden]") && each.textContent.startsWith("Clear"));
-    expect(offered()).toBe(false);
+    expect(clearOffered()).toBe(false);
     read.resolve(sliceActivityPage(log));
     await settle();
-    expect(offered()).toBe(true);
+    expect(clearOffered()).toBe(true);
 
     // The gadget may restart in another conversation: what is on screen may not be what would be cleared.
     await click("Clear log");
@@ -1724,20 +1726,30 @@ describe("the activity log", () => {
     gadget.getActivityPage.mockReturnValueOnce(again.promise);
     gadget.drop();
     await settle();
-    expect(offered()).toBe(false);
+    expect(clearOffered()).toBe(false);
     again.resolve(sliceActivityPage([]));
     await settle();
     expect(prompts()).toEqual([]);
-    expect(offered()).toBe(false);
+    expect(clearOffered()).toBe(false);
   });
 
-  it("is cleared by a second click only", async () => {
-    const gadget = await open(fakeGadget({}, log));
+  it("is not offered for clearing while it is not known whose it is", async () => {
+    await open(fakeGadget({ hookRegisteredAt: 1 }, log));
+    await click("Activity");
+    expect(prompts()).toHaveLength(10);
+    expect(clearOffered()).toBe(false);
+  });
+
+  it.each<[string, Partial<SetupState>, string | null]>([
+    ["the conversation on screen", ACTIVE, "spaces/A"],
+    ["no conversation once disconnected", { chatConnected: false }, null],
+  ])("is cleared by a second click only, for %s", async (_whose, setup, expectedSpaceId) => {
+    const gadget = await open(fakeGadget(setup, log));
     await click("Activity");
     await click("Clear log");
     expect(gadget.clearActivity).not.toHaveBeenCalled();
     await click("Clear all events?");
-    expect(gadget.clearActivity).toHaveBeenCalledTimes(1);
+    expect(gadget.clearActivity).toHaveBeenCalledExactlyOnceWith(expectedSpaceId);
     expect(prompts()).toEqual([]);
     expect($("#panel-activity .empty").hidden).toBe(false);
   });

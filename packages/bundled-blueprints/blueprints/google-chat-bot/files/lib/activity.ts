@@ -42,7 +42,7 @@ function passFocus(from: HTMLButtonElement, to: HTMLButtonElement): void {
 type View = { page: number; filter: ActivityFilter };
 type ActivityActions = {
   load: (page: number, filter: ActivityFilter) => Promise<ActivityPage>;
-  onClear: () => Promise<void>;
+  onClear: (expectedSpaceId: string | null) => Promise<void>;
   onReplay: (message: PreviewInput) => void;
 };
 
@@ -90,8 +90,10 @@ export function createActivity({ load, onClear, onReplay }: ActivityActions) {
       confirming = setTimeout(settle, CONFIRM_MS);
       return;
     }
+    const target = spaceId;
+    if (target === undefined) return;
     settle();
-    void busy(clear, problem, onClear);
+    void busy(clear, problem, () => onClear(target));
   }, { variant: "ghost" });
   // Until there is something on screen to clear.
   clear.hidden = true;
@@ -115,7 +117,7 @@ export function createActivity({ load, onClear, onReplay }: ActivityActions) {
     empty.textContent = NOTHING[view.filter];
     empty.hidden = total > 0;
     pager.hidden = total === 0;
-    clear.hidden = result.counts.all === 0;
+    clear.hidden = result.counts.all === 0 || spaceId === undefined;
     // Moving a row takes the keyboard off it, as hiding or disabling a control does: it goes back, or
     // else to the tab. With a single page, both of the pager's buttons are disabled.
     if (working && focused) {

@@ -106,7 +106,7 @@ function createTabs(panels: Record<TabId, HTMLElement[]>, onSelect: (id: TabId) 
 /** Where the bot stands: a word or two, and what a pointer resting on them shows. */
 function describeStatus({ config, setup }: GadgetState): { phase: string; label: Array<string | HTMLElement>; title: string } {
   if (config.paused && setup.chatConnected) {
-    return { phase: "paused", label: ["Paused"], title: "Replies are paused in Google Chat until you resume. Messages that arrive meanwhile are logged, and never answered." };
+    return { phase: "paused", label: ["Paused"], title: "Replies are paused in Google Chat until you resume. New messages are logged and not answered; a reply already being sent may still appear." };
   }
   const phase = setupPhase(setup);
   switch (phase) {
@@ -130,7 +130,7 @@ function createBar(tabs: HTMLElement, { onStatus, onPause }: BarActions) {
   pause.classList.add("compact");
   const resume = button("Resume", () => void busy(resume, problem, () => onPause(false)), { glyph: "play" });
   const notice = el("div", { class: "banner", hidden: true }, [
-    el("p", {}, "Replies are paused in Google Chat - incoming messages are still logged, not answered."),
+    el("p", {}, "Replies are paused in Google Chat - incoming messages are logged and not answered. A reply already being sent may still appear."),
     resume,
   ]);
   // Apart from the banner, as a screen reader may miss what is said in a part that was just shown.
@@ -217,7 +217,7 @@ function start(gadget: GadgetStub, host: GadgetHost | undefined): { ready: Promi
     }, (id) => tabs.show(id));
     const activity = createActivity({
       load: (number, filter) => gadget.getActivityPage(number, undefined, filter),
-      onClear: () => gadget.clearActivity(),
+      onClear: (expectedSpaceId) => gadget.clearActivity(expectedSpaceId),
       onReplay: (message) => {
         tabs.show("test");
         simulator.load(message);

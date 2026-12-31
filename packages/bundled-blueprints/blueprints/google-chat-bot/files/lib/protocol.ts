@@ -72,6 +72,8 @@ export type ActivityFilter = "all" | ActivityOutcome;
 
 export type ActivityEntry = {
   id: string;
+  /** The Google Chat message it is about, whose retry replaces it. Absent in older entries. */
+  messageId?: string;
   at: number;
   outcome: ActivityOutcome;
   sender: string;
@@ -153,7 +155,11 @@ export interface GadgetStub {
   refreshSpaceMetadata(): Promise<void>;
   testMessage(input: PreviewInput): Promise<PreviewResult>;
   getActivityPage(page?: number, pageSize?: number, filter?: ActivityFilter): Promise<ActivityPage>;
-  clearActivity(): Promise<void>;
+  /**
+   * `expectedSpaceId` is the conversation whose log the user confirmed clearing: null expects none
+   * to be connected, and undefined skips the check.
+   */
+  clearActivity(expectedSpaceId?: string | null): Promise<void>;
   /** Ends when what it returns is disposed. */
   subscribe(subscriber: GadgetSubscriber): Promise<{ [Symbol.dispose](): void }>;
   [Symbol.dispose]?(): void;

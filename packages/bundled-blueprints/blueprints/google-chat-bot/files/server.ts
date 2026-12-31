@@ -327,8 +327,11 @@ export class Gadget extends DurableObject<GadgetEnv> {
     return sliceActivityPage(this.#room.activity, page, pageSize, filter);
   }
 
-  async clearActivity(): Promise<void> {
+  async clearActivity(expectedSpaceId?: string | null): Promise<void> {
     if (this.env.GOOGLE_CHAT_BOT) await this.#verifySpace();
+    if (expectedSpaceId !== undefined && expectedSpaceId !== (this.#space?.id ?? null)) {
+      throw new Error("Connected conversation changed; review the log before clearing.");
+    }
     if (this.#room.activity.length > 0) this.#save({ room: { activity: [] } });
   }
 
@@ -386,7 +389,7 @@ export class Gadget extends DurableObject<GadgetEnv> {
     const sender = info.sender?.name ?? "Someone";
     const entry = { sender, addressed, inThread: info.isReply, prompt: excerpt(text, LIMITS.loggedPrompt), promptClipped: text.length > LIMITS.loggedPrompt };
     // Handled, so that it is not answered later either.
-    const ignore = (reason: string) => this.#finish(info.id, this.#logged({ ...entry, outcome: "ignored", reason }));
+    const ignore = (reason: string) => this.#finish(info.id, this.#logged(info.id, { ...entry, outcome: "ignored", reason }));
     if (wasPaused()) return ignore("Bot is paused");
     let reserved = false;
     this.#preQueue.add(info.id);
@@ -427,19 +430,19 @@ export class Gadget extends DurableObject<GadgetEnv> {
         // A retry could come after the bot is resumed, and be answered.
         if (wasPaused()) {
           console.error("Could not handle a message:", reason);
-          return this.#finish(info.id, this.#logged({ ...entry, outcome: "error", reason }));
+          return this.#finish(info.id, this.#logged(info.id, { ...entry, outcome: "error", reason }));
         }
         throw new Error(reason);
       }
       // At-least-once: Chat takes no request id, so a crash between the post above and this repeats the reply.
-      const changes: Partial<Room> = this.#logged({ ...entry, outcome: "replied", reason: outcome.reason, reply: excerpt(replyText, 600) });
+      const changes: Partial<Room> = this.#logged(info.id, { ...entry, outcome: "replied", reason: outcome.reason, reply: excerpt(replyText, 600) });
       if (reserved) changes.replyTimestamps = [...this.#room.replyTimestamps, Date.now()].slice(-LIMITS.repliesPerWindow.max);
       this.#finish(info.id, changes);
     } catch (error) {
       // Logged for the gadget's users only. Nothing about it is said in the chat.
       const reason = (error as Error).message;
       console.error("Could not handle a message:", reason);
-      this.#save({ room: this.#logged({ ...entry, outcome: "error", reason }) });
+      this.#save({ room: this.#logged(info.id, { ...entry, outcome: "error", reason }) });
       throw error;
     } finally {
       this.#preQueue.delete(info.id);
@@ -537,8 +540,10 @@ export class Gadget extends DurableObject<GadgetEnv> {
     return [...this.#room.replyTimestamps, ...Array<number>(this.#pendingReplies).fill(Date.now())];
   }
 
-  #logged(entry: Omit<ActivityEntry, "id" | "at">): Pick<Room, "activity"> {
-    return { activity: [{ id: crypto.randomUUID(), at: Date.now(), ...entry }, ...this.#room.activity].slice(0, MAX_ACTIVITY) };
+  /** The log with `entry` on top, in place of what an earlier try at the same message left. Its id is new, so that the page draws it anew. */
+  #logged(messageId: string, entry: Omit<ActivityEntry, "id" | "at" | "messageId">): Pick<Room, "activity"> {
+    const prior = messageId ? this.#room.activity.filter((item) => item.messageId !== messageId) : this.#room.activity;
+    return { activity: [{ id: crypto.randomUUID(), messageId, at: Date.now(), ...entry }, ...prior].slice(0, MAX_ACTIVITY) };
   }
 
   /** Marks a message as handled, along with `changes`. */

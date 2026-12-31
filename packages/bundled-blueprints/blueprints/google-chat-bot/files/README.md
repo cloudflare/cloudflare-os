@@ -37,7 +37,7 @@ messages logged since it was last open.
 | `refreshSpaceMetadata()` | Reads the conversation's name from Google again. |
 | `testMessage({ text, mode, inThread, threadContext? })` | Runs a message (`mode`: `mention` or `overheard`) through the same rules and model, and posts nothing. With `inThread`, `threadContext` (up to 1,000 characters) stands in for an earlier message of the thread, unless `includeThreadContext` is off. |
 | `getActivityPage(page = 1, pageSize = 10, filter = "all")` | A page of the log, newest first. `filter` is `all`, `replied`, `ignored` or `error`, and anything else counts as `all`. `total` and `totalPages` are for the filter, and `counts` has the size of each. Empty while Google cannot say which conversation is connected. |
-| `clearActivity()` | Empties the connected conversation's log. |
+| `clearActivity(expectedSpaceId?)` | Empties the connected conversation's log. Given `expectedSpaceId`, a conversation's id or `null` for none, it refuses unless that is what is connected. |
 | `subscribe(subscriber)` | Calls `subscriber.stateChanged(state)` now and on every change. Returns a lease: dispose it to stop. |
 
 Every change reaches the subscribers. The other methods that change something return nothing: read

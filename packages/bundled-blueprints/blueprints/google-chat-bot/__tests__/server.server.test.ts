@@ -327,6 +327,21 @@ describe("another conversation connected in place of the first", () => {
     expect(chat.subscribeNewMessages).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps its log when it was the first's that the user confirmed clearing", async () => {
+    await answering();
+    chat.getMetadata.mockResolvedValue(other);
+    const gadget = wake();
+    await gadget.ensureHook();
+    await receive(gadget, { id: "b1", spaceId: "spaces/B", prompt: "hi" });
+    for (const expected of ["spaces/A", null]) await expect(gadget.clearActivity(expected)).rejects.toThrow("Connected conversation changed");
+    expect(await outcomes(gadget)).toEqual([["replied", "Mentioned the bot"]]);
+
+    await gadget.clearActivity("spaces/B");
+    expect(await outcomes(gadget)).toEqual([]);
+    expect(room("spaces/B").activity).toEqual([]);
+    expect(room("spaces/A").activity).toHaveLength(1);
+  });
+
   it("is told and given nothing of the first while Google cannot say which is connected, nor can change it", async () => {
     const mainline = await answering();
     await mainline.updateConfig({ knowledge: "The launch is on Friday." });
@@ -914,7 +929,7 @@ describe("a delivery that is repeated", () => {
 
     await receive(gadget, { prompt: "hi" });
     expect(room().seenIds).toEqual(["m1"]);
-    expect(await outcomes(gadget)).toEqual([["replied", "Mentioned the bot"], ["error", reason]]);
+    expect(await outcomes(gadget)).toEqual([["replied", "Mentioned the bot"]]);
     // Nothing about the failure was said in the chat, nor what the provider said anywhere.
     expect(reply.mock.calls.every(([text]) => text === "Sure!")).toBe(true);
     expect(JSON.stringify([[...data], vi.mocked(console.error).mock.calls])).not.toContain("secret");
@@ -964,7 +979,7 @@ describe("an overheard message", () => {
     reply.mockRejectedValueOnce(new Error("Quota"));
     await expect(receive(gadget, { text: "help" })).rejects.toThrow();
     await receive(gadget, { text: "help" });
-    expect(await outcomes(gadget)).toEqual([["replied", "Every message is answered"], ["error", "Could not queue Google Chat reply"]]);
+    expect(await outcomes(gadget)).toEqual([["replied", "Every message is answered"]]);
   });
 
   it("fails once the model has stalled for 45 seconds, leaving its place in the limit to the retry", async () => {
@@ -990,7 +1005,7 @@ describe("an overheard message", () => {
 
     await receive(gadget, { text: "help" });
     expect(reply).toHaveBeenCalledTimes(1);
-    expect(await outcomes(gadget)).toEqual([["replied", "Every message is answered"], ["error", "Model request timed out"]]);
+    expect(await outcomes(gadget)).toEqual([["replied", "Every message is answered"]]);
     expect(vi.getTimerCount()).toBe(0);
   });
 });
@@ -1229,6 +1244,17 @@ describe("the activity log", () => {
     await gadget.clearActivity();
     expect(await gadget.getState()).toMatchObject({ activityRevision: activityRevision + 1, activityCount: 0 });
     expect((await wake().getActivityPage()).total).toBe(0);
+  });
+
+  it("has one row for a message however often its retries fail, which push out no other", async () => {
+    const gadget = await setUp();
+    for (let i = 1; i <= 99; i++) await receive(gadget, { id: `m${i}`, prompt: `question ${i}` });
+    run.mockRejectedValue(new Error("503"));
+    for (let i = 0; i < 3; i++) await expect(receive(gadget, { id: "m100", prompt: "question 100" })).rejects.toThrow("Model request failed");
+    const { entries, counts } = await gadget.getActivityPage();
+    expect(entries[0]).toMatchObject({ outcome: "error", prompt: "question 100" });
+    expect(counts).toEqual({ all: 100, replied: 99, ignored: 0, error: 1 });
+    expect((await gadget.getActivityPage(10)).entries.at(-1)!.prompt).toBe("question 1");
   });
 
   it("stays as it is when clearing it cannot be stored, through whatever is stored next", async () => {
