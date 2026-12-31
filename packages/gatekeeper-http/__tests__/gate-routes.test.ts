@@ -373,6 +373,41 @@ describe("what the compiler makes of a description", () => {
     expect(at({ subresources: [{ item: "response:id" }], bind: { project: "response:id" } })).toContain("cannot pass on providerErrors");
   });
 
+  it("takes a refusal's own scope from the request and the connection only", () => {
+    const at = (subresources: unknown, rule: object = {}, failure: object = { type: "object", properties: { message: text } }) =>
+      make({ "/a/{id}": { get: { parameters: [id], responses: { ...answers({ type: "object", properties: { id: text } }), 404: answers(failure)[200] } } } },
+        { bind: ["account"], reads: { "GET /a/{id}": { ...plain, name: "a.get", unbound: { account: "x" }, subresources: [{ item: "response:id" }], providerErrors: { subresources }, ...rule } } }).problems;
+    expect(at([{ account: "binding:account" }])).toBe("");
+    expect(at([{ holder: "path:id" }, () => ["log/1"]])).toBe("");
+    expect(at([{ item: "response:id" }])).toContain('providerErrors names "response:id"');
+    expect(at([{ item: "path:other" }])).toContain("path:other");
+    expect(at([{ item: "binding:other" }])).toContain("binding:other");
+    expect(at([])).toContain("has to name whose data a refusal is");
+    expect(at([() => ["log/1"]], { unbound: undefined, bind: { account: "response:id" } })).toContain("cannot pass on providerErrors");
+    expect(at([() => ["log/1"]], {}, { type: "object", properties: { recovery: { type: "string", writeOnly: true } } })).toContain("passes on what could be a credential: recovery");
+  });
+
+  it("offers a refusal's scope no answer", () => {
+    type Api = { "/a/{id}": { get: [{ path: "/a/{id}"; response: { id: string } }] } };
+    const read = { title: "A", subresources: [{ item: "response:id" }] } as const;
+    const scoped = () => definePolicy<Api["/a/{id}"]>()({ provider: "T", baseUrl: "https://t.test", everyRead: [{ account: "binding:account" }], writes: {}, reads: {
+      "GET /a/{id}": { ...read, providerErrors: { subresources: [({ path }, binding) => [`log/${path.id}/${binding.account}`], { item: "path:id" }] } },
+    } });
+    definePolicy<Api["/a/{id}"]>()({ provider: "T", baseUrl: "https://t.test", everyRead: [{ account: "binding:account" }], writes: {}, reads: {
+      // @ts-expect-error -- a refusal has no answer to read.
+      "GET /a/{id}": { ...read, providerErrors: { subresources: [{ item: "response:id" }] } },
+    } });
+    definePolicy<Api["/a/{id}"]>()({ provider: "T", baseUrl: "https://t.test", everyRead: [{ account: "binding:account" }], writes: {}, reads: {
+      // @ts-expect-error -- nor does a function get one.
+      "GET /a/{id}": { ...read, providerErrors: { subresources: [(_input: unknown, _response: { id: string }, _binding: unknown) => ["log/1"]] } },
+    } });
+    definePolicy<Api["/a/{id}"]>()({ provider: "T", baseUrl: "https://t.test", everyRead: [{ account: "binding:account" }], writes: {}, reads: {
+      // @ts-expect-error -- naming nothing is what "everyRead" says.
+      "GET /a/{id}": { ...read, providerErrors: { subresources: [] } },
+    } });
+    expect(scoped().provider).toBe("T");
+  });
+
   it("refuses unevaluatedProperties that a nested alternative decides", () => {
     const either = { anyOf: [{ type: "object", properties: { a: text }, required: ["a"] }, { type: "object", properties: { b: text } }] };
     const at = (schema: object) => make({ "/a": { post: takes({ "application/json": { schema: { type: "object", unevaluatedProperties: false, ...schema } } }) } },

@@ -304,6 +304,7 @@ export function lint(policy: AnyPolicy, { routes, testing, refusals, operations,
       if (refusal && isMarked(refusal, refusals.definitions)) say(`${UNNAMED}, in a refusal that providerErrors passes on`);
       const passed = refusal ? sensitivePaths(refusal, refusals.definitions).filter(one => (one.flag || !SENSITIVE_NAME.test(one.name)) && !policy.redact?.includes(one.name)) : [];
       if (passed.length > 0) say(`providerErrors passes on what could be a credential: ${passed.map(({ path }) => path).join(", ")}. List the name in redact`);
+      const boundByAnswer = Object.values(rule.bind ?? {}).flat().some(source => typeof source === "string" && source.startsWith("response:"));
       if (rule.providerErrors === "everyRead") {
         // Only a name that every binding has holds a path to one item.
         const held = new Set([...required].flatMap(name => {
@@ -319,9 +320,17 @@ export function lint(policy: AnyPolicy, { routes, testing, refusals, operations,
           say('has to ask whose item the request names, so a refusal can be about it: providerErrors cannot be "everyRead"');
         }
         if (free.length > 0) say(`takes ${free.join(", ")} from the request, so a refusal can be about that item: providerErrors cannot be "everyRead"`);
-        if (Object.values(rule.bind ?? {}).flat().some(source => typeof source === "string" && source.startsWith("response:"))) {
+        if (boundByAnswer) {
           say("cannot pass on providerErrors: only its answer says whose data it is, and a refusal has none");
         }
+      } else if (typeof rule.providerErrors === "object") {
+        const scope: readonly (Record<string, string> | ((...given: never[]) => unknown))[] = rule.providerErrors.subresources ?? [];
+        if (scope.length === 0) say('has to name whose data a refusal is in providerErrors, or say "everyRead"');
+        for (const source of scope.flatMap(one => typeof one === "function" ? [] : Object.values(one))) {
+          if (source.startsWith("response:")) say(`providerErrors names "${source}", and a refusal has no answer to read it from`);
+          else shown(source);
+        }
+        if (boundByAnswer) say("cannot pass on providerErrors: only its answer says whose data it is, and a refusal has none");
       } else if (rule.providerErrors && fromResponse) {
         say("cannot pass on providerErrors: only its answer says whose data it is, and a refusal has none");
       }
