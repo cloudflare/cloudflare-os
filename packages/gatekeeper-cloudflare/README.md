@@ -29,6 +29,18 @@ Workers telemetry is retained by Cloudflare for at most seven days. Queries defa
 and the Worker picker searches the full retention window. Suggested bindings are
 `CLOUDFLARE_OBSERVABILITY` for account access and `WORKER_OBSERVABILITY` for one Worker.
 
+### Scopes
+
+|Connected for|Scopes|
+|---|---|
+|Sign-in only|`offline_access`, `user-details.read`|
+|Every lasting connection|the two above, `account-settings.read`, `aig.read`, `aig.run`|
+|Observability|adds `workers-observability.read`, `workers-scripts.metadata_read`|
+|Worker code and deployments|adds those two and `workers-scripts.edit`|
+
+`workers-scripts.edit` covers more than agents may do. The rest is refused by `src/workers/policy.ts`,
+not by Cloudflare. The dashboard OAuth client's allowlist must include every scope in the table.
+
 ### Sharing a gadget that reads telemetry
 
 A binding is not transferable. Every read, through an account or a Worker binding alike, reports the

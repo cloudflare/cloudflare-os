@@ -202,6 +202,19 @@ describe("UserAccount.checkTelemetryAccess", () => {
     expect(asked).toHaveLength(2);
   });
 
+  it("keeps Cloudflare's own message out of an error that may be logged", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: START });
+    cloudflare(() => Response.json(
+      { success: false, errors: [{ code: 10001, message: "the-secret" }] }, { status: 500 }));
+    await inAccount(async account => {
+      const error = await account.checkTelemetryAccess([ACCOUNT_ID]).then(
+        () => expect.unreachable(), (reason: Error) => reason);
+      expect(error.message).toBe("Could not check access to Workers logs (HTTP 500, code 10001).");
+      expect(error.cause).toBeUndefined();
+      expect(error.stack).not.toContain("the-secret");
+    });
+  });
+
   describe.each(["queries", "keys"])("errors from %s", failedEndpoint => {
     it.each([
       { name: "5xx", failure: () => 500 },

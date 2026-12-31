@@ -1,6 +1,7 @@
 // Thin client over the Cloudflare REST API used by the gatekeeper: resolve the account's identity
 // (email) and enumerate accounts. All calls use the user's OAuth access token.
 
+import { assertCloudflareAccountId } from "./resources.js";
 import { VENDOR_ID } from "./vendor.js";
 import { obsContext } from "./observability.js";
 
@@ -118,4 +119,10 @@ export async function listAccounts(token: string): Promise<CloudflareAccount[]> 
     }
   }
   return accounts;
+}
+
+/** The names of an account's deployed Workers, or none when Cloudflare refuses the list. */
+export async function listWorkers(token: string, accountId: string): Promise<string[]> {
+  const path = `/accounts/${assertCloudflareAccountId(accountId)}/workers/scripts`;
+  return ((await cfGet<{ id: string }[]>(token, path)) ?? []).map(({ id }) => id);
 }

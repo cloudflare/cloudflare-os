@@ -1,0 +1,40 @@
+import { expect, test } from "vitest";
+import { liveState } from "../../src/workers/deployments";
+
+const WORKERS = "/client/v4/accounts/a/workers";
+const API_WORKER = { id: "w1", name: "api" };
+const LIVE = { id: "d1", versions: [{ version_id: "v1", percentage: 100 }] };
+
+/** The state of a deployment when Cloudflare answers with these. */
+const read = (worker: unknown, deployments: unknown) =>
+  liveState(new URL(`https://api.cloudflare.com${WORKERS}/scripts/api/deployments`), async (path) =>
+    path.endsWith("/workers/workers/api") ? worker : { deployments },
+  );
+
+test("a deployment depends on the Worker's permanent ID and what is live", async () => {
+  expect(await read(API_WORKER, [LIVE, { id: "d0" }])).toEqual({
+    facts: { Worker: "w1", "live deployment": "d1" },
+    live: LIVE.versions,
+  });
+  expect(await read(API_WORKER, [])).toMatchObject({ facts: { "live deployment": "none" }, live: [] });
+});
+
+test("a request that names the Worker by ID finds its deployments under its name", async () => {
+  const asked: string[] = [];
+  const url = new URL(`https://api.cloudflare.com${WORKERS}/workers/w1/versions`);
+  const state = await liveState(url, async (path) => {
+    asked.push(path.replace(WORKERS, ""));
+    return asked.length === 1 ? { id: "w1", name: "my api" } : { deployments: [LIVE] };
+  });
+  expect(state.facts).toEqual({ Worker: "w1", "live deployment": "d1" });
+  expect(asked).toEqual(["/workers/w1", "/scripts/my%20api/deployments"]);
+});
+
+test.each([
+  ["a Worker without an ID", { name: "api" }, [LIVE]],
+  ["a Worker without a name", { id: "w1" }, [LIVE]],
+  ["a deployment without an ID", API_WORKER, [{ versions: [] }]],
+  ["no list", API_WORKER, undefined],
+])("%s is an error, not a state", async (_, worker, deployments) => {
+  await expect(read(worker, deployments)).rejects.toThrow();
+});

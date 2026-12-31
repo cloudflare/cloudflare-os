@@ -8,3 +8,6 @@
 
 # Written by `pnpm types:generate` (`wrangler types`) and checked by `types:generate --check`.
 **/worker-configuration.d.ts linguist-generated
+
+# Written by `packages/gatekeeper-cloudflare/scripts/generate-routes.ts` from Cloudflare's OpenAPI schema.
+packages/gatekeeper-cloudflare/src/workers/routes/** linguist-generated

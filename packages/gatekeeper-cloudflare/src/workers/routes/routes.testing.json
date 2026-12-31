@@ -1,0 +1,4372 @@
+{
+ "definitions": {
+  "workers_script-response-collection": {
+   "allOf": [
+    {
+     "$ref": "workers_api-response-common"
+    },
+    {
+     "properties": {
+      "result": {
+       "type": "array",
+       "items": {
+        "allOf": [
+         {
+          "$ref": "workers_script-response"
+         },
+         {
+          "properties": {
+           "routes": {
+            "type": "array",
+            "items": {
+             "$ref": "workers_route"
+            },
+            "nullable": true
+           }
+          },
+          "type": "object"
+         }
+        ]
+       }
+      }
+     },
+     "required": [
+      "result"
+     ],
+     "type": "object"
+    }
+   ]
+  },
+  "workers_api-response-common": {
+   "type": "object",
+   "properties": {
+    "errors": {
+     "$ref": "workers_messages"
+    },
+    "messages": {
+     "$ref": "workers_messages"
+    },
+    "success": {
+     "type": "boolean",
+     "enum": [
+      true
+     ]
+    }
+   },
+   "required": [
+    "success",
+    "errors",
+    "messages"
+   ]
+  },
+  "workers_messages": {
+   "type": "array",
+   "items": {
+    "properties": {
+     "code": {
+      "type": "integer",
+      "minimum": 1000
+     },
+     "documentation_url": {
+      "type": "string"
+     },
+     "message": {
+      "type": "string"
+     },
+     "source": {
+      "type": "object",
+      "properties": {
+       "pointer": {
+        "type": "string"
+       }
+      }
+     }
+    },
+    "required": [
+     "code",
+     "message"
+    ],
+    "type": "object",
+    "uniqueItems": true
+   }
+  },
+  "workers_script-response": {
+   "type": "object",
+   "properties": {
+    "cache_options": {
+     "$ref": "workers_cache_options"
+    },
+    "compatibility_date": {
+     "$ref": "workers_compatibility_date"
+    },
+    "compatibility_flags": {
+     "$ref": "workers_compatibility_flags"
+    },
+    "created_on": {
+     "$ref": "workers_created_on"
+    },
+    "etag": {
+     "$ref": "workers_etag"
+    },
+    "exports": {
+     "allOf": [
+      {
+       "$ref": "workers_exports_config_map"
+      }
+     ],
+     "readOnly": true
+    },
+    "handlers": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "has_assets": {
+     "$ref": "workers_has_assets"
+    },
+    "has_modules": {
+     "$ref": "workers_has_modules"
+    },
+    "id": {
+     "type": "string",
+     "readOnly": true
+    },
+    "last_deployed_from": {
+     "type": "string"
+    },
+    "logpush": {
+     "$ref": "workers_logpush"
+    },
+    "migration_tag": {
+     "type": "string"
+    },
+    "modified_on": {
+     "$ref": "workers_modified_on"
+    },
+    "named_handlers": {
+     "type": "array",
+     "items": {
+      "properties": {
+       "handlers": {
+        "type": "array",
+        "items": {
+         "type": "string"
+        }
+       },
+       "name": {
+        "type": "string"
+       }
+      },
+      "type": "object"
+     }
+    },
+    "observability": {
+     "$ref": "workers_observability-2"
+    },
+    "placement": {
+     "$ref": "workers_placement_info"
+    },
+    "placement_mode": {
+     "allOf": [
+      {
+       "$ref": "workers_placement_mode"
+      },
+      {
+       "type": "string"
+      }
+     ]
+    },
+    "placement_status": {
+     "allOf": [
+      {
+       "$ref": "workers_placement_status"
+      },
+      {
+       "type": "string"
+      }
+     ]
+    },
+    "tag": {
+     "type": "string",
+     "readOnly": true
+    },
+    "tags": {
+     "$ref": "workers_tags"
+    },
+    "tail_consumers": {
+     "$ref": "workers_tail_consumers"
+    },
+    "usage_model": {
+     "$ref": "workers_usage_model"
+    }
+   }
+  },
+  "workers_created_on": {
+   "type": "string",
+   "readOnly": true
+  },
+  "workers_etag": {
+   "type": "string",
+   "readOnly": true
+  },
+  "workers_has_assets": {
+   "type": "boolean"
+  },
+  "workers_has_modules": {
+   "type": "boolean"
+  },
+  "workers_logpush": {
+   "type": "boolean"
+  },
+  "workers_modified_on": {
+   "type": "string",
+   "readOnly": true
+  },
+  "workers_observability-2": {
+   "type": "object",
+   "properties": {
+    "enabled": {
+     "type": "boolean"
+    },
+    "head_sampling_rate": {
+     "type": "number",
+     "nullable": true
+    },
+    "issues": {
+     "type": "object",
+     "nullable": true,
+     "properties": {
+      "enabled": {
+       "type": "boolean"
+      }
+     }
+    },
+    "logs": {
+     "type": "object",
+     "nullable": true,
+     "properties": {
+      "destinations": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      "enabled": {
+       "type": "boolean"
+      },
+      "head_sampling_rate": {
+       "type": "number",
+       "nullable": true
+      },
+      "invocation_logs": {
+       "type": "boolean"
+      },
+      "persist": {
+       "type": "boolean"
+      }
+     },
+     "required": [
+      "enabled",
+      "invocation_logs"
+     ]
+    },
+    "redact_query_string": {
+     "type": "boolean"
+    },
+    "traces": {
+     "type": "object",
+     "nullable": true,
+     "properties": {
+      "destinations": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      "enabled": {
+       "type": "boolean"
+      },
+      "head_sampling_rate": {
+       "type": "number",
+       "nullable": true
+      },
+      "persist": {
+       "type": "boolean"
+      },
+      "propagation_policy": {
+       "type": "string",
+       "enum": [
+        "authenticated",
+        "accept",
+        null
+       ],
+       "nullable": true
+      }
+     }
+    }
+   },
+   "required": [
+    "enabled"
+   ]
+  },
+  "workers_placement_info": {
+   "type": "object",
+   "allOf": [
+    {
+     "oneOf": [
+      {
+       "properties": {
+        "mode": {
+         "type": "string",
+         "enum": [
+          "smart"
+         ]
+        }
+       },
+       "required": [
+        "mode"
+       ],
+       "type": "object"
+      },
+      {
+       "properties": {
+        "region": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "region"
+       ],
+       "type": "object"
+      },
+      {
+       "properties": {
+        "hostname": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "hostname"
+       ],
+       "type": "object"
+      },
+      {
+       "properties": {
+        "host": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "host"
+       ],
+       "type": "object"
+      },
+      {
+       "properties": {
+        "mode": {
+         "type": "string",
+         "enum": [
+          "targeted"
+         ]
+        },
+        "region": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "mode",
+        "region"
+       ],
+       "type": "object"
+      },
+      {
+       "properties": {
+        "hostname": {
+         "type": "string"
+        },
+        "mode": {
+         "type": "string",
+         "enum": [
+          "targeted"
+         ]
+        }
+       },
+       "required": [
+        "mode",
+        "hostname"
+       ],
+       "type": "object"
+      },
+      {
+       "properties": {
+        "host": {
+         "type": "string"
+        },
+        "mode": {
+         "type": "string",
+         "enum": [
+          "targeted"
+         ]
+        }
+       },
+       "required": [
+        "mode",
+        "host"
+       ],
+       "type": "object"
+      },
+      {
+       "properties": {
+        "mode": {
+         "type": "string",
+         "enum": [
+          "targeted"
+         ]
+        },
+        "target": {
+         "type": "array",
+         "items": {
+          "$ref": "workers_placement_target"
+         },
+         "maxItems": 1,
+         "minItems": 1
+        }
+       },
+       "required": [
+        "mode",
+        "target"
+       ],
+       "type": "object"
+      }
+     ]
+    },
+    {
+     "properties": {
+      "last_analyzed_at": {
+       "type": "string",
+       "readOnly": true
+      },
+      "status": {
+       "$ref": "workers_placement_status"
+      }
+     },
+     "type": "object"
+    }
+   ]
+  },
+  "workers_placement_status": {
+   "type": "string",
+   "enum": [
+    "SUCCESS",
+    "UNSUPPORTED_APPLICATION",
+    "INSUFFICIENT_INVOCATIONS"
+   ],
+   "readOnly": true
+  },
+  "workers_placement_mode": {
+   "type": "string",
+   "enum": [
+    "smart",
+    "targeted"
+   ]
+  },
+  "workers_tags": {
+   "type": "array",
+   "items": {
+    "$ref": "workers_tag"
+   },
+   "maxItems": 10,
+   "nullable": true
+  },
+  "workers_tag": {
+   "type": "string",
+   "maxLength": 1024
+  },
+  "workers_tail_consumers": {
+   "type": "array",
+   "items": {
+    "$ref": "workers_tail_consumers_script"
+   },
+   "nullable": true
+  },
+  "workers_tail_consumers_script": {
+   "type": "object",
+   "properties": {
+    "environment": {
+     "type": "string"
+    },
+    "namespace": {
+     "type": "string"
+    },
+    "service": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "service"
+   ]
+  },
+  "workers_usage_model": {
+   "type": "string",
+   "enum": [
+    "standard",
+    "bundled",
+    "unbound"
+   ]
+  },
+  "workers_route": {
+   "type": "object",
+   "properties": {
+    "id": {
+     "allOf": [
+      {
+       "$ref": "workers_identifier"
+      }
+     ],
+     "readOnly": true
+    },
+    "pattern": {
+     "type": "string"
+    },
+    "script": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "id",
+    "pattern"
+   ]
+  },
+  "workers_api-response-collection": {
+   "type": "object",
+   "allOf": [
+    {
+     "$ref": "workers_api-response-common"
+    },
+    {
+     "properties": {
+      "result_info": {
+       "type": "object",
+       "properties": {
+        "count": {
+         "type": "number"
+        },
+        "page": {
+         "type": "number"
+        },
+        "per_page": {
+         "type": "number"
+        },
+        "total_count": {
+         "type": "number"
+        },
+        "total_pages": {
+         "type": "number"
+        }
+       }
+      }
+     },
+     "type": "object"
+    }
+   ]
+  },
+  "workers_schedule": {
+   "type": "object",
+   "properties": {
+    "created_on": {
+     "type": "string",
+     "readOnly": true
+    },
+    "cron": {
+     "type": "string"
+    },
+    "modified_on": {
+     "type": "string",
+     "readOnly": true
+    }
+   },
+   "required": [
+    "cron"
+   ]
+  },
+  "workers_script-settings-response": {
+   "allOf": [
+    {
+     "$ref": "workers_api-response-common"
+    },
+    {
+     "properties": {
+      "result": {
+       "$ref": "workers_script-settings-item"
+      }
+     },
+     "required": [
+      "result"
+     ],
+     "type": "object"
+    }
+   ]
+  },
+  "workers_script-settings-item": {
+   "type": "object",
+   "properties": {
+    "logpush": {
+     "$ref": "workers_logpush"
+    },
+    "observability": {
+     "allOf": [
+      {
+       "$ref": "workers_observability-2"
+      },
+      {
+       "nullable": true,
+       "type": "object"
+      }
+     ]
+    },
+    "tags": {
+     "allOf": [
+      {
+       "$ref": "workers_tags"
+      },
+      {
+       "items": {
+        "$ref": "workers_tag"
+       },
+       "nullable": true,
+       "type": "array"
+      }
+     ]
+    },
+    "tail_consumers": {
+     "type": "array",
+     "items": {
+      "$ref": "workers_tail_consumers_script"
+     },
+     "nullable": true
+    }
+   }
+  },
+  "workers_script-and-version-settings-response": {
+   "allOf": [
+    {
+     "$ref": "workers_api-response-common"
+    },
+    {
+     "properties": {
+      "result": {
+       "$ref": "workers_script-and-version-settings-item"
+      }
+     },
+     "required": [
+      "result"
+     ],
+     "type": "object"
+    }
+   ]
+  },
+  "workers_script-and-version-settings-item": {
+   "type": "object",
+   "properties": {
+    "annotations": {
+     "type": "object",
+     "properties": {
+      "workers/message": {
+       "type": "string",
+       "maxLength": 1000
+      },
+      "workers/tag": {
+       "type": "string",
+       "maxLength": 100
+      },
+      "workers/triggered_by": {
+       "type": "string",
+       "readOnly": true
+      }
+     }
+    },
+    "bindings": {
+     "allOf": [
+      {
+       "$ref": "workers_bindings"
+      },
+      {
+       "items": {
+        "$ref": "workers_binding_item"
+       },
+       "type": "array"
+      }
+     ]
+    },
+    "cache_options": {
+     "$ref": "workers_cache_options"
+    },
+    "compatibility_date": {
+     "allOf": [
+      {
+       "$ref": "workers_compatibility_date"
+      },
+      {
+       "type": "string"
+      }
+     ]
+    },
+    "compatibility_flags": {
+     "allOf": [
+      {
+       "$ref": "workers_compatibility_flags"
+      },
+      {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      }
+     ]
+    },
+    "exports": {
+     "allOf": [
+      {
+       "$ref": "workers_exports_config_map"
+      }
+     ],
+     "writeOnly": true
+    },
+    "exports_reconciliation": {
+     "allOf": [
+      {
+       "$ref": "workers_exports_reconciliation_result"
+      }
+     ]
+    },
+    "limits": {
+     "$ref": "workers_limits"
+    },
+    "logpush": {
+     "$ref": "workers_logpush"
+    },
+    "migrations": {
+     "oneOf": [
+      {
+       "$ref": "workers_single_step_migrations"
+      },
+      {
+       "$ref": "workers_multiple_step_migrations"
+      }
+     ],
+     "writeOnly": true
+    },
+    "observability": {
+     "$ref": "workers_observability-2"
+    },
+    "placement": {
+     "allOf": [
+      {
+       "$ref": "workers_placement_info_no_status"
+      },
+      {
+       "type": "object"
+      }
+     ]
+    },
+    "tags": {
+     "allOf": [
+      {
+       "$ref": "workers_tags"
+      },
+      {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      }
+     ]
+    },
+    "tail_consumers": {
+     "allOf": [
+      {
+       "$ref": "workers_tail_consumers"
+      },
+      {
+       "items": {
+        "$ref": "workers_tail_consumers_script"
+       },
+       "type": "array"
+      }
+     ]
+    },
+    "usage_model": {
+     "$ref": "workers_usage_model"
+    }
+   }
+  },
+  "workers_binding_kind_secret_text": {
+   "type": "object",
+   "properties": {
+    "name": {
+     "$ref": "workers_binding_name"
+    },
+    "text": {
+     "type": "string",
+     "writeOnly": true,
+     "sensitive": true
+    },
+    "type": {
+     "type": "string",
+     "enum": [
+      "secret_text"
+     ]
+    }
+   },
+   "required": [
+    "name",
+    "type",
+    "text"
+   ]
+  },
+  "workers_binding_kind_secret_key": {
+   "type": "object",
+   "properties": {
+    "algorithm": {
+     "type": "object"
+    },
+    "format": {
+     "type": "string",
+     "enum": [
+      "raw",
+      "pkcs8",
+      "spki",
+      "jwk"
+     ]
+    },
+    "key_base64": {
+     "type": "string",
+     "writeOnly": true,
+     "sensitive": true
+    },
+    "key_jwk": {
+     "type": "object",
+     "writeOnly": true,
+     "sensitive": true
+    },
+    "name": {
+     "$ref": "workers_binding_name"
+    },
+    "type": {
+     "type": "string",
+     "enum": [
+      "secret_key"
+     ]
+    },
+    "usages": {
+     "type": "array",
+     "items": {
+      "enum": [
+       "encrypt",
+       "decrypt",
+       "sign",
+       "verify",
+       "deriveKey",
+       "deriveBits",
+       "wrapKey",
+       "unwrapKey"
+      ],
+      "type": "string"
+     }
+    }
+   },
+   "required": [
+    "name",
+    "type",
+    "format",
+    "algorithm",
+    "usages"
+   ]
+  },
+  "workers_limits": {
+   "type": "object",
+   "properties": {
+    "cpu_ms": {
+     "type": "integer"
+    },
+    "subrequests": {
+     "type": "integer"
+    }
+   }
+  },
+  "workers_subdomain": {
+   "type": "object",
+   "properties": {
+    "enabled": {
+     "type": "boolean"
+    },
+    "previews_enabled": {
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "enabled",
+    "previews_enabled"
+   ]
+  },
+  "workers_versions-single-response": {
+   "allOf": [
+    {
+     "$ref": "workers_api-response-common"
+    },
+    {
+     "properties": {
+      "result": {
+       "$ref": "workers_version-item-full"
+      }
+     },
+     "required": [
+      "result"
+     ],
+     "type": "object"
+    }
+   ]
+  },
+  "workers_version-item-full": {
+   "allOf": [
+    {
+     "$ref": "workers_version-item-short"
+    },
+    {
+     "properties": {
+      "resources": {
+       "type": "object",
+       "properties": {
+        "bindings": {
+         "type": "array",
+         "items": {
+          "$ref": "workers_binding_item"
+         },
+         "allOf": [
+          {
+           "$ref": "workers_bindings"
+          },
+          {
+           "items": {
+            "$ref": "workers_binding_item"
+           },
+           "readOnly": true,
+           "type": "array"
+          }
+         ]
+        },
+        "script": {
+         "type": "object",
+         "properties": {
+          "etag": {
+           "type": "string",
+           "readOnly": true
+          },
+          "handlers": {
+           "type": "array",
+           "items": {
+            "readOnly": true,
+            "type": "string"
+           },
+           "readOnly": true
+          },
+          "last_deployed_from": {
+           "type": "string",
+           "readOnly": true
+          },
+          "named_handlers": {
+           "type": "array",
+           "items": {
+            "properties": {
+             "handlers": {
+              "type": "array",
+              "items": {
+               "readOnly": true,
+               "type": "string"
+              },
+              "readOnly": true
+             },
+             "name": {
+              "type": "string",
+              "readOnly": true
+             }
+            },
+            "readOnly": true,
+            "type": "object"
+           },
+           "readOnly": true
+          }
+         },
+         "readOnly": true
+        },
+        "script_runtime": {
+         "type": "object",
+         "properties": {
+          "compatibility_date": {
+           "type": "string",
+           "readOnly": true
+          },
+          "compatibility_flags": {
+           "type": "array",
+           "items": {
+            "readOnly": true,
+            "type": "string"
+           },
+           "readOnly": true
+          },
+          "exports": {
+           "allOf": [
+            {
+             "$ref": "workers_exports_config_map"
+            }
+           ],
+           "readOnly": true
+          },
+          "limits": {
+           "type": "object",
+           "properties": {
+            "cpu_ms": {
+             "type": "integer",
+             "readOnly": true
+            },
+            "subrequests": {
+             "type": "integer",
+             "readOnly": true
+            }
+           },
+           "readOnly": true
+          },
+          "migration_tag": {
+           "type": "string",
+           "readOnly": true
+          },
+          "usage_model": {
+           "type": "string",
+           "enum": [
+            "bundled",
+            "unbound",
+            "standard"
+           ],
+           "readOnly": true
+          }
+         },
+         "readOnly": true
+        }
+       },
+       "readOnly": true
+      }
+     },
+     "required": [
+      "resources"
+     ],
+     "type": "object"
+    }
+   ]
+  },
+  "workers_version-item-short": {
+   "type": "object",
+   "properties": {
+    "id": {
+     "type": "string",
+     "readOnly": true
+    },
+    "metadata": {
+     "type": "object",
+     "properties": {
+      "author_email": {
+       "type": "string",
+       "readOnly": true
+      },
+      "author_id": {
+       "type": "string",
+       "readOnly": true
+      },
+      "created_on": {
+       "type": "string",
+       "readOnly": true
+      },
+      "hasPreview": {
+       "type": "boolean",
+       "readOnly": true
+      },
+      "modified_on": {
+       "type": "string",
+       "readOnly": true
+      },
+      "source": {
+       "type": "string",
+       "enum": [
+        "unknown",
+        "api",
+        "wrangler",
+        "terraform",
+        "dash",
+        "cf_cli",
+        "dash_template",
+        "integration",
+        "quick_editor",
+        "playground",
+        "workersci"
+       ],
+       "readOnly": true
+      }
+     },
+     "readOnly": true
+    },
+    "number": {
+     "type": "number",
+     "readOnly": true
+    }
+   }
+  },
+  "workers_Worker": {
+   "type": "object",
+   "properties": {
+    "created_on": {
+     "type": "string",
+     "readOnly": true
+    },
+    "deployed_on": {
+     "type": "string",
+     "nullable": true,
+     "readOnly": true
+    },
+    "id": {
+     "type": "string",
+     "readOnly": true
+    },
+    "logpush": {
+     "type": "boolean"
+    },
+    "name": {
+     "type": "string"
+    },
+    "observability": {
+     "type": "object",
+     "properties": {
+      "enabled": {
+       "type": "boolean"
+      },
+      "head_sampling_rate": {
+       "type": "number"
+      },
+      "issues": {
+       "type": "object",
+       "nullable": true,
+       "properties": {
+        "enabled": {
+         "type": "boolean"
+        }
+       }
+      },
+      "logs": {
+       "type": "object",
+       "properties": {
+        "destinations": {
+         "type": "array",
+         "items": {
+          "type": "string"
+         }
+        },
+        "enabled": {
+         "type": "boolean"
+        },
+        "head_sampling_rate": {
+         "type": "number"
+        },
+        "invocation_logs": {
+         "type": "boolean"
+        },
+        "persist": {
+         "type": "boolean"
+        }
+       }
+      },
+      "redact_query_string": {
+       "type": "boolean"
+      },
+      "traces": {
+       "type": "object",
+       "properties": {
+        "destinations": {
+         "type": "array",
+         "items": {
+          "type": "string"
+         }
+        },
+        "enabled": {
+         "type": "boolean"
+        },
+        "head_sampling_rate": {
+         "type": "number"
+        },
+        "persist": {
+         "type": "boolean"
+        },
+        "propagation_policy": {
+         "type": "string",
+         "enum": [
+          "authenticated",
+          "accept",
+          null
+         ],
+         "nullable": true
+        }
+       }
+      }
+     }
+    },
+    "previews_base_config": {
+     "allOf": [
+      {
+       "$ref": "workers_PreviewsBaseConfig"
+      }
+     ]
+    },
+    "references": {
+     "type": "object",
+     "properties": {
+      "dispatch_namespace_outbounds": {
+       "type": "array",
+       "items": {
+        "properties": {
+         "namespace_id": {
+          "type": "string"
+         },
+         "namespace_name": {
+          "type": "string"
+         },
+         "worker_id": {
+          "type": "string"
+         },
+         "worker_name": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "worker_id",
+         "worker_name",
+         "namespace_id",
+         "namespace_name"
+        ],
+        "type": "object"
+       }
+      },
+      "domains": {
+       "type": "array",
+       "items": {
+        "properties": {
+         "certificate_id": {
+          "type": "string"
+         },
+         "hostname": {
+          "type": "string"
+         },
+         "id": {
+          "type": "string"
+         },
+         "zone_id": {
+          "type": "string"
+         },
+         "zone_name": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "id",
+         "hostname",
+         "zone_id",
+         "zone_name",
+         "certificate_id"
+        ],
+        "type": "object"
+       }
+      },
+      "durable_objects": {
+       "type": "array",
+       "items": {
+        "properties": {
+         "namespace_id": {
+          "type": "string"
+         },
+         "namespace_name": {
+          "type": "string"
+         },
+         "worker_id": {
+          "type": "string"
+         },
+         "worker_name": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "worker_id",
+         "worker_name",
+         "namespace_id",
+         "namespace_name"
+        ],
+        "type": "object"
+       }
+      },
+      "queues": {
+       "type": "array",
+       "items": {
+        "properties": {
+         "queue_consumer_id": {
+          "type": "string"
+         },
+         "queue_id": {
+          "type": "string"
+         },
+         "queue_name": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "queue_id",
+         "queue_name",
+         "queue_consumer_id"
+        ],
+        "type": "object"
+       }
+      },
+      "workers": {
+       "type": "array",
+       "items": {
+        "properties": {
+         "id": {
+          "type": "string"
+         },
+         "name": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "id",
+         "name"
+        ],
+        "type": "object"
+       }
+      }
+     },
+     "readOnly": true,
+     "required": [
+      "workers",
+      "domains",
+      "dispatch_namespace_outbounds",
+      "durable_objects",
+      "queues"
+     ]
+    },
+    "subdomain": {
+     "type": "object",
+     "properties": {
+      "enabled": {
+       "type": "boolean"
+      },
+      "preview_url_suffix": {
+       "type": "string",
+       "readOnly": true
+      },
+      "previews_enabled": {
+       "type": "boolean"
+      },
+      "url": {
+       "type": "string",
+       "readOnly": true
+      }
+     }
+    },
+    "tags": {
+     "type": "array",
+     "items": {
+      "maxLength": 1024,
+      "type": "string"
+     },
+     "maxItems": 8
+    },
+    "tail_consumers": {
+     "type": "array",
+     "items": {
+      "properties": {
+       "name": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "name"
+      ],
+      "type": "object"
+     }
+    },
+    "updated_on": {
+     "type": "string",
+     "readOnly": true
+    }
+   },
+   "required": [
+    "id",
+    "name",
+    "tags",
+    "subdomain",
+    "observability",
+    "logpush",
+    "tail_consumers",
+    "created_on",
+    "updated_on",
+    "references"
+   ]
+  },
+  "workers_PreviewsBaseConfig": {
+   "type": "object",
+   "properties": {
+    "cache_options": {
+     "allOf": [
+      {
+       "$ref": "workers_cache_options"
+      }
+     ]
+    },
+    "env": {
+     "allOf": [
+      {
+       "$ref": "workers_env"
+      }
+     ]
+    },
+    "limits": {
+     "allOf": [
+      {
+       "$ref": "workers_limits"
+      }
+     ]
+    },
+    "logpush": {
+     "type": "boolean"
+    },
+    "observability": {
+     "allOf": [
+      {
+       "$ref": "workers_observability"
+      }
+     ]
+    },
+    "placement": {
+     "allOf": [
+      {
+       "$ref": "workers_placement_info_no_status"
+      }
+     ]
+    },
+    "tail_consumers": {
+     "type": "array",
+     "items": {
+      "properties": {
+       "name": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "name"
+      ],
+      "type": "object"
+     }
+    }
+   }
+  },
+  "workers_observability": {
+   "type": "object",
+   "properties": {
+    "enabled": {
+     "type": "boolean"
+    },
+    "head_sampling_rate": {
+     "type": "number"
+    },
+    "issues": {
+     "type": "object",
+     "nullable": true,
+     "properties": {
+      "enabled": {
+       "type": "boolean"
+      }
+     }
+    },
+    "logs": {
+     "type": "object",
+     "properties": {
+      "destinations": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      "enabled": {
+       "type": "boolean"
+      },
+      "head_sampling_rate": {
+       "type": "number"
+      },
+      "invocation_logs": {
+       "type": "boolean"
+      },
+      "persist": {
+       "type": "boolean"
+      }
+     }
+    },
+    "redact_query_string": {
+     "type": "boolean"
+    },
+    "traces": {
+     "type": "object",
+     "properties": {
+      "destinations": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      "enabled": {
+       "type": "boolean"
+      },
+      "head_sampling_rate": {
+       "type": "number"
+      },
+      "persist": {
+       "type": "boolean"
+      },
+      "propagation_policy": {
+       "type": "string",
+       "enum": [
+        "authenticated",
+        "accept",
+        null
+       ],
+       "nullable": true
+      }
+     }
+    }
+   }
+  },
+  "workers_Version": {
+   "type": "object",
+   "properties": {
+    "annotations": {
+     "type": "object",
+     "properties": {
+      "workers/message": {
+       "type": "string",
+       "maxLength": 1000
+      },
+      "workers/tag": {
+       "type": "string",
+       "maxLength": 100
+      },
+      "workers/triggered_by": {
+       "type": "string",
+       "readOnly": true
+      }
+     }
+    },
+    "assets": {
+     "type": "object",
+     "properties": {
+      "config": {
+       "type": "object",
+       "properties": {
+        "base_path": {
+         "type": "string",
+         "nullable": true
+        },
+        "html_handling": {
+         "type": "string",
+         "enum": [
+          "auto-trailing-slash",
+          "force-trailing-slash",
+          "drop-trailing-slash",
+          "none"
+         ]
+        },
+        "not_found_handling": {
+         "type": "string",
+         "enum": [
+          "none",
+          "404-page",
+          "single-page-application"
+         ]
+        },
+        "run_worker_first": {
+         "oneOf": [
+          {
+           "items": {
+            "type": "string"
+           },
+           "type": "array"
+          },
+          {
+           "type": "boolean"
+          }
+         ]
+        }
+       }
+      },
+      "jwt": {
+       "type": "string",
+       "sensitive": true
+      }
+     }
+    },
+    "author_email": {
+     "type": "string",
+     "readOnly": true
+    },
+    "author_id": {
+     "type": "string",
+     "readOnly": true
+    },
+    "bindings": {
+     "allOf": [
+      {
+       "$ref": "workers_bindings"
+      }
+     ]
+    },
+    "cache_options": {
+     "$ref": "workers_cache_options"
+    },
+    "compatibility_date": {
+     "$ref": "workers_compatibility_date"
+    },
+    "compatibility_flags": {
+     "allOf": [
+      {
+       "$ref": "workers_compatibility_flags"
+      }
+     ]
+    },
+    "containers": {
+     "$ref": "workers_containers"
+    },
+    "created_on": {
+     "type": "string",
+     "readOnly": true
+    },
+    "env": {
+     "allOf": [
+      {
+       "$ref": "workers_env"
+      }
+     ]
+    },
+    "exports": {
+     "allOf": [
+      {
+       "$ref": "workers_exports_config_map"
+      }
+     ]
+    },
+    "exports_reconciliation": {
+     "allOf": [
+      {
+       "$ref": "workers_exports_reconciliation_result"
+      }
+     ]
+    },
+    "id": {
+     "type": "string",
+     "readOnly": true
+    },
+    "limits": {
+     "type": "object",
+     "properties": {
+      "cpu_ms": {
+       "type": "integer"
+      },
+      "subrequests": {
+       "type": "integer"
+      }
+     }
+    },
+    "main_module": {
+     "type": "string"
+    },
+    "migration_tag": {
+     "type": "string",
+     "readOnly": true
+    },
+    "migrations": {
+     "oneOf": [
+      {
+       "$ref": "workers_single_step_migrations"
+      },
+      {
+       "$ref": "workers_multiple_step_migrations"
+      }
+     ]
+    },
+    "modules": {
+     "type": "array",
+     "items": {
+      "properties": {
+       "content_base64": {
+        "type": "string"
+       },
+       "content_type": {
+        "type": "string"
+       },
+       "name": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "name",
+       "content_type",
+       "content_base64"
+      ],
+      "type": "object"
+     }
+    },
+    "number": {
+     "type": "integer",
+     "readOnly": true
+    },
+    "package_dependencies": {
+     "type": "array",
+     "items": {
+      "properties": {
+       "installedVersion": {
+        "type": "string"
+       },
+       "name": {
+        "type": "string"
+       },
+       "packageJsonVersion": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "name",
+       "packageJsonVersion",
+       "installedVersion"
+      ],
+      "type": "object"
+     }
+    },
+    "placement": {
+     "$ref": "workers_placement_info_no_status"
+    },
+    "source": {
+     "type": "string",
+     "readOnly": true
+    },
+    "startup_time_ms": {
+     "type": "integer",
+     "readOnly": true
+    },
+    "urls": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     },
+     "readOnly": true
+    },
+    "usage_model": {
+     "type": "string",
+     "enum": [
+      "standard",
+      "bundled",
+      "unbound"
+     ]
+    }
+   },
+   "required": [
+    "id",
+    "number",
+    "urls",
+    "created_on"
+   ]
+  },
+  "workers-observability_query_results": {
+   "type": "object",
+   "properties": {
+    "agents": {
+     "type": "array",
+     "items": {
+      "properties": {
+       "agentId": {
+        "type": "string"
+       },
+       "agentName": {
+        "type": "string"
+       },
+       "conversationId": {
+        "type": "string"
+       },
+       "errors": {
+        "type": "array",
+        "items": {
+         "type": "string"
+        }
+       },
+       "id": {
+        "type": "string"
+       },
+       "inputTokens": {
+        "type": "number"
+       },
+       "models": {
+        "type": "array",
+        "items": {
+         "type": "string"
+        }
+       },
+       "outputTokens": {
+        "type": "number"
+       },
+       "providers": {
+        "type": "array",
+        "items": {
+         "type": "string"
+        }
+       },
+       "services": {
+        "type": "array",
+        "items": {
+         "type": "string"
+        }
+       },
+       "spans": {
+        "type": "number"
+       },
+       "status": {
+        "type": "string",
+        "enum": [
+         "completed",
+         "error"
+        ]
+       },
+       "traceDurationMs": {
+        "type": "number"
+       },
+       "traceEndMs": {
+        "type": "number"
+       },
+       "traceId": {
+        "type": "string"
+       },
+       "traceStartMs": {
+        "type": "number"
+       }
+      },
+      "required": [
+       "id",
+       "traceId",
+       "traceStartMs",
+       "traceEndMs",
+       "traceDurationMs",
+       "spans",
+       "services",
+       "errors",
+       "status",
+       "models",
+       "providers"
+      ],
+      "type": "object"
+     }
+    },
+    "calculations": {
+     "type": "array",
+     "items": {
+      "properties": {
+       "aggregates": {
+        "type": "array",
+        "items": {
+         "properties": {
+          "count": {
+           "type": "number"
+          },
+          "groups": {
+           "type": "array",
+           "items": {
+            "properties": {
+             "key": {
+              "type": "string"
+             },
+             "value": {
+              "anyOf": [
+               {
+                "type": "string"
+               },
+               {
+                "type": "number"
+               },
+               {
+                "type": "boolean"
+               }
+              ]
+             }
+            },
+            "required": [
+             "key",
+             "value"
+            ],
+            "type": "object"
+           }
+          },
+          "interval": {
+           "type": "number"
+          },
+          "sampleInterval": {
+           "type": "number"
+          },
+          "value": {
+           "type": "number"
+          }
+         },
+         "required": [
+          "value",
+          "count",
+          "interval",
+          "sampleInterval"
+         ],
+         "type": "object"
+        }
+       },
+       "alias": {
+        "type": "string"
+       },
+       "calculation": {
+        "type": "string"
+       },
+       "series": {
+        "type": "array",
+        "items": {
+         "properties": {
+          "data": {
+           "type": "array",
+           "items": {
+            "properties": {
+             "count": {
+              "type": "number"
+             },
+             "firstSeen": {
+              "type": "string"
+             },
+             "groups": {
+              "type": "array",
+              "items": {
+               "properties": {
+                "key": {
+                 "type": "string"
+                },
+                "value": {
+                 "anyOf": [
+                  {
+                   "type": "string"
+                  },
+                  {
+                   "type": "number"
+                  },
+                  {
+                   "type": "boolean"
+                  }
+                 ]
+                }
+               },
+               "required": [
+                "key",
+                "value"
+               ],
+               "type": "object"
+              }
+             },
+             "interval": {
+              "type": "number"
+             },
+             "lastSeen": {
+              "type": "string"
+             },
+             "sampleInterval": {
+              "type": "number"
+             },
+             "value": {
+              "type": "number"
+             }
+            },
+            "required": [
+             "value",
+             "count",
+             "interval",
+             "sampleInterval"
+            ],
+            "type": "object"
+           }
+          },
+          "time": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "time",
+          "data"
+         ],
+         "type": "object"
+        }
+       }
+      },
+      "required": [
+       "calculation",
+       "aggregates",
+       "series"
+      ],
+      "type": "object"
+     }
+    },
+    "compare": {
+     "type": "array",
+     "items": {
+      "properties": {
+       "aggregates": {
+        "type": "array",
+        "items": {
+         "properties": {
+          "count": {
+           "type": "number"
+          },
+          "groups": {
+           "type": "array",
+           "items": {
+            "properties": {
+             "key": {
+              "type": "string"
+             },
+             "value": {
+              "anyOf": [
+               {
+                "type": "string"
+               },
+               {
+                "type": "number"
+               },
+               {
+                "type": "boolean"
+               }
+              ]
+             }
+            },
+            "required": [
+             "key",
+             "value"
+            ],
+            "type": "object"
+           }
+          },
+          "interval": {
+           "type": "number"
+          },
+          "sampleInterval": {
+           "type": "number"
+          },
+          "value": {
+           "type": "number"
+          }
+         },
+         "required": [
+          "value",
+          "count",
+          "interval",
+          "sampleInterval"
+         ],
+         "type": "object"
+        }
+       },
+       "alias": {
+        "type": "string"
+       },
+       "calculation": {
+        "type": "string"
+       },
+       "series": {
+        "type": "array",
+        "items": {
+         "properties": {
+          "data": {
+           "type": "array",
+           "items": {
+            "properties": {
+             "count": {
+              "type": "number"
+             },
+             "firstSeen": {
+              "type": "string"
+             },
+             "groups": {
+              "type": "array",
+              "items": {
+               "properties": {
+                "key": {
+                 "type": "string"
+                },
+                "value": {
+                 "anyOf": [
+                  {
+                   "type": "string"
+                  },
+                  {
+                   "type": "number"
+                  },
+                  {
+                   "type": "boolean"
+                  }
+                 ]
+                }
+               },
+               "required": [
+                "key",
+                "value"
+               ],
+               "type": "object"
+              }
+             },
+             "interval": {
+              "type": "number"
+             },
+             "lastSeen": {
+              "type": "string"
+             },
+             "sampleInterval": {
+              "type": "number"
+             },
+             "value": {
+              "type": "number"
+             }
+            },
+            "required": [
+             "value",
+             "count",
+             "interval",
+             "sampleInterval"
+            ],
+            "type": "object"
+           }
+          },
+          "time": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "time",
+          "data"
+         ],
+         "type": "object"
+        }
+       }
+      },
+      "required": [
+       "calculation",
+       "aggregates",
+       "series"
+      ],
+      "type": "object"
+     }
+    },
+    "distribution": {
+     "$ref": "workers-observability_distribution_result"
+    },
+    "events": {
+     "type": "object",
+     "properties": {
+      "count": {
+       "type": "number"
+      },
+      "events": {
+       "type": "array",
+       "items": {
+        "$ref": "workers-observability_telemetry_event"
+       }
+      },
+      "fields": {
+       "type": "array",
+       "items": {
+        "properties": {
+         "key": {
+          "type": "string"
+         },
+         "type": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "key",
+         "type"
+        ],
+        "type": "object"
+       }
+      },
+      "series": {
+       "type": "array",
+       "items": {
+        "properties": {
+         "data": {
+          "type": "array",
+          "items": {
+           "properties": {
+            "aggregates": {
+             "type": "object",
+             "properties": {
+              "_count": {
+               "type": "integer",
+               "exclusiveMinimum": 0
+              },
+              "_firstSeen": {
+               "type": "string"
+              },
+              "_interval": {
+               "type": "number",
+               "exclusiveMinimum": 0
+              },
+              "_lastSeen": {
+               "type": "string"
+              },
+              "bin": {
+               "type": "object"
+              }
+             },
+             "required": [
+              "_count",
+              "_interval"
+             ]
+            },
+            "count": {
+             "type": "number"
+            },
+            "errors": {
+             "type": "number"
+            },
+            "groups": {
+             "type": "object",
+             "additionalProperties": {
+              "anyOf": [
+               {
+                "type": "string"
+               },
+               {
+                "type": "number"
+               },
+               {
+                "type": "boolean"
+               }
+              ]
+             }
+            },
+            "interval": {
+             "type": "number"
+            },
+            "sampleInterval": {
+             "type": "number"
+            }
+           },
+           "required": [
+            "aggregates",
+            "count",
+            "interval",
+            "sampleInterval"
+           ],
+           "type": "object"
+          }
+         },
+         "time": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "time",
+         "data"
+        ],
+        "type": "object"
+       }
+      }
+     }
+    },
+    "invocations": {
+     "type": "object",
+     "additionalProperties": {
+      "items": {
+       "$ref": "workers-observability_telemetry_event"
+      },
+      "type": "array"
+     }
+    },
+    "run": {
+     "$ref": "workers-observability_query_run"
+    },
+    "statistics": {
+     "$ref": "workers-observability_performance_information"
+    },
+    "traces": {
+     "type": "array",
+     "items": {
+      "properties": {
+       "errors": {
+        "type": "array",
+        "items": {
+         "type": "string"
+        }
+       },
+       "rootSpanName": {
+        "type": "string"
+       },
+       "rootTransactionName": {
+        "type": "string"
+       },
+       "service": {
+        "type": "array",
+        "items": {
+         "type": "string"
+        }
+       },
+       "spans": {
+        "type": "number"
+       },
+       "traceDurationMs": {
+        "type": "number"
+       },
+       "traceEndMs": {
+        "type": "number"
+       },
+       "traceId": {
+        "type": "string"
+       },
+       "traceStartMs": {
+        "type": "number"
+       }
+      },
+      "required": [
+       "traceId",
+       "spans",
+       "service",
+       "traceStartMs",
+       "traceEndMs",
+       "traceDurationMs",
+       "rootSpanName",
+       "rootTransactionName"
+      ],
+      "type": "object"
+     }
+    }
+   },
+   "required": [
+    "run",
+    "statistics"
+   ]
+  },
+  "workers-observability_distribution_result": {
+   "type": "object",
+   "properties": {
+    "bins": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "bucketBoundaries": {
+     "type": "array",
+     "items": {
+      "type": "number"
+     }
+    },
+    "bucketMode": {
+     "type": "string",
+     "enum": [
+      "log",
+      "linear"
+     ]
+    },
+    "buckets": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "matrix": {
+     "type": "array",
+     "items": {
+      "items": {
+       "type": "number"
+      },
+      "type": "array"
+     }
+    }
+   },
+   "required": [
+    "bins",
+    "buckets",
+    "matrix",
+    "bucketBoundaries",
+    "bucketMode"
+   ]
+  },
+  "workers-observability_telemetry_event": {
+   "type": "object",
+   "properties": {
+    "$containers": {
+     "type": "object",
+     "additionalProperties": true
+    },
+    "$metadata": {
+     "type": "object",
+     "properties": {
+      "account": {
+       "type": "string"
+      },
+      "cloudService": {
+       "type": "string"
+      },
+      "coldStart": {
+       "type": "integer",
+       "exclusiveMinimum": 0
+      },
+      "cost": {
+       "type": "integer",
+       "exclusiveMinimum": 0
+      },
+      "duration": {
+       "type": "integer",
+       "exclusiveMinimum": 0
+      },
+      "endTime": {
+       "type": "integer",
+       "minimum": 0
+      },
+      "endTimeNs": {
+       "type": "string"
+      },
+      "error": {
+       "type": "string"
+      },
+      "errorTemplate": {
+       "type": "string"
+      },
+      "eventSize": {
+       "type": "integer",
+       "minimum": 0
+      },
+      "fingerprint": {
+       "type": "string"
+      },
+      "id": {
+       "type": "string"
+      },
+      "level": {
+       "type": "string"
+      },
+      "message": {
+       "type": "string"
+      },
+      "messageTemplate": {
+       "type": "string"
+      },
+      "metricName": {
+       "type": "string"
+      },
+      "origin": {
+       "type": "string"
+      },
+      "parentSpanId": {
+       "type": "string"
+      },
+      "provider": {
+       "type": "string"
+      },
+      "rayId": {
+       "type": "string"
+      },
+      "region": {
+       "type": "string"
+      },
+      "requestId": {
+       "type": "string"
+      },
+      "service": {
+       "type": "string"
+      },
+      "spanId": {
+       "type": "string"
+      },
+      "spanName": {
+       "type": "string"
+      },
+      "spanStatus": {
+       "type": "string",
+       "enum": [
+        "unset",
+        "ok",
+        "error"
+       ]
+      },
+      "spanStatusMessage": {
+       "type": "string"
+      },
+      "stackId": {
+       "type": "string"
+      },
+      "startTime": {
+       "type": "integer",
+       "minimum": 0
+      },
+      "startTimeNs": {
+       "type": "string"
+      },
+      "statusCode": {
+       "type": "integer",
+       "exclusiveMinimum": 0
+      },
+      "timestampNs": {
+       "type": "string"
+      },
+      "traceDuration": {
+       "type": "integer",
+       "exclusiveMinimum": 0
+      },
+      "traceId": {
+       "type": "string"
+      },
+      "transactionName": {
+       "type": "string"
+      },
+      "trigger": {
+       "type": "string"
+      },
+      "type": {
+       "type": "string"
+      },
+      "url": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "id"
+     ]
+    },
+    "$workers": {
+     "anyOf": [
+      {
+       "properties": {
+        "durableObjectId": {
+         "type": "string"
+        },
+        "entrypoint": {
+         "type": "string"
+        },
+        "event": {
+         "type": "object",
+         "additionalProperties": true
+        },
+        "eventType": {
+         "type": "string",
+         "enum": [
+          "fetch",
+          "scheduled",
+          "alarm",
+          "cron",
+          "queue",
+          "email",
+          "tail",
+          "rpc",
+          "jsrpc",
+          "websocket",
+          "workflow",
+          "connect",
+          "custom",
+          "hibernate",
+          "unknown"
+         ]
+        },
+        "executionModel": {
+         "type": "string",
+         "enum": [
+          "durableObject",
+          "stateless"
+         ]
+        },
+        "gateway": {
+         "type": "object",
+         "additionalProperties": true,
+         "properties": {
+          "requestId": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "requestId"
+         ]
+        },
+        "outcome": {
+         "type": "string"
+        },
+        "preview": {
+         "type": "object",
+         "properties": {
+          "id": {
+           "type": "string"
+          },
+          "name": {
+           "type": "string"
+          },
+          "slug": {
+           "type": "string"
+          }
+         }
+        },
+        "requestId": {
+         "type": "string"
+        },
+        "scriptName": {
+         "type": "string"
+        },
+        "scriptVersion": {
+         "type": "object",
+         "properties": {
+          "id": {
+           "type": "string"
+          },
+          "message": {
+           "type": "string"
+          },
+          "tag": {
+           "type": "string"
+          }
+         }
+        },
+        "spanId": {
+         "type": "string"
+        },
+        "traceId": {
+         "type": "string"
+        },
+        "truncated": {
+         "type": "boolean"
+        }
+       },
+       "required": [
+        "scriptName",
+        "eventType"
+       ],
+       "type": "object"
+      },
+      {
+       "properties": {
+        "cpuTimeMs": {
+         "type": "number"
+        },
+        "diagnosticsChannelEvents": {
+         "type": "array",
+         "items": {
+          "properties": {
+           "channel": {
+            "type": "string"
+           },
+           "message": {
+            "type": "string"
+           },
+           "timestamp": {
+            "type": "number"
+           }
+          },
+          "required": [
+           "timestamp",
+           "channel",
+           "message"
+          ],
+          "type": "object"
+         }
+        },
+        "dispatchNamespace": {
+         "type": "string"
+        },
+        "durableObjectId": {
+         "type": "string"
+        },
+        "entrypoint": {
+         "type": "string"
+        },
+        "event": {
+         "type": "object",
+         "additionalProperties": true
+        },
+        "eventType": {
+         "type": "string",
+         "enum": [
+          "fetch",
+          "scheduled",
+          "alarm",
+          "cron",
+          "queue",
+          "email",
+          "tail",
+          "rpc",
+          "jsrpc",
+          "websocket",
+          "workflow",
+          "connect",
+          "custom",
+          "hibernate",
+          "unknown"
+         ]
+        },
+        "executionModel": {
+         "type": "string",
+         "enum": [
+          "durableObject",
+          "stateless"
+         ]
+        },
+        "gateway": {
+         "type": "object",
+         "additionalProperties": true,
+         "properties": {
+          "requestId": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "requestId"
+         ]
+        },
+        "outcome": {
+         "type": "string"
+        },
+        "preview": {
+         "type": "object",
+         "properties": {
+          "id": {
+           "type": "string"
+          },
+          "name": {
+           "type": "string"
+          },
+          "slug": {
+           "type": "string"
+          }
+         }
+        },
+        "requestId": {
+         "type": "string"
+        },
+        "scriptName": {
+         "type": "string"
+        },
+        "scriptVersion": {
+         "type": "object",
+         "properties": {
+          "id": {
+           "type": "string"
+          },
+          "message": {
+           "type": "string"
+          },
+          "tag": {
+           "type": "string"
+          }
+         }
+        },
+        "spanId": {
+         "type": "string"
+        },
+        "traceId": {
+         "type": "string"
+        },
+        "truncated": {
+         "type": "boolean"
+        },
+        "wallTimeMs": {
+         "type": "number"
+        }
+       },
+       "required": [
+        "scriptName",
+        "outcome",
+        "eventType",
+        "wallTimeMs",
+        "cpuTimeMs"
+       ],
+       "type": "object"
+      }
+     ]
+    },
+    "dataset": {
+     "type": "string"
+    },
+    "links": {
+     "type": "array",
+     "items": {
+      "$ref": "workers-observability_span_link"
+     }
+    },
+    "source": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "additionalProperties": true,
+       "type": "object"
+      }
+     ]
+    },
+    "timestamp": {
+     "type": "integer",
+     "minimum": 0
+    }
+   },
+   "additionalProperties": false,
+   "required": [
+    "dataset",
+    "timestamp",
+    "source",
+    "$metadata"
+   ]
+  },
+  "workers-observability_span_link": {
+   "type": "object",
+   "properties": {
+    "spanId": {
+     "type": "string"
+    },
+    "traceId": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "traceId",
+    "spanId"
+   ]
+  },
+  "workers-observability_query_run": {
+   "type": "object",
+   "properties": {
+    "accountId": {
+     "type": "string"
+    },
+    "created": {
+     "type": "string"
+    },
+    "dry": {
+     "type": "boolean"
+    },
+    "granularity": {
+     "type": "number"
+    },
+    "id": {
+     "type": "string"
+    },
+    "query": {
+     "allOf": [
+      {
+       "$ref": "workers-observability_query"
+      },
+      {
+       "properties": {
+        "created": {
+         "anyOf": [
+          {
+           "type": "string"
+          },
+          {
+           "type": "string"
+          }
+         ]
+        },
+        "updated": {
+         "anyOf": [
+          {
+           "type": "string"
+          },
+          {
+           "type": "string"
+          }
+         ]
+        }
+       },
+       "type": "object"
+      }
+     ]
+    },
+    "statistics": {
+     "type": "object",
+     "properties": {
+      "abr_level": {
+       "type": "number"
+      },
+      "bytes_read": {
+       "type": "number"
+      },
+      "elapsed": {
+       "type": "number"
+      },
+      "rows_read": {
+       "type": "number"
+      }
+     },
+     "required": [
+      "elapsed",
+      "rows_read",
+      "bytes_read"
+     ]
+    },
+    "status": {
+     "type": "string",
+     "enum": [
+      "STARTED",
+      "COMPLETED"
+     ]
+    },
+    "timeframe": {
+     "type": "object",
+     "properties": {
+      "from": {
+       "type": "integer",
+       "maximum": 253402300799999,
+       "minimum": 0
+      },
+      "to": {
+       "type": "integer",
+       "maximum": 253402300799999,
+       "minimum": 0
+      }
+     },
+     "required": [
+      "to",
+      "from"
+     ]
+    },
+    "updated": {
+     "type": "string"
+    },
+    "userId": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "id",
+    "query",
+    "accountId",
+    "timeframe",
+    "userId",
+    "status",
+    "granularity",
+    "dry"
+   ]
+  },
+  "workers-observability_query": {
+   "type": "object",
+   "properties": {
+    "adhoc": {
+     "type": "boolean"
+    },
+    "created": {
+     "type": "string"
+    },
+    "createdBy": {
+     "type": "string"
+    },
+    "description": {
+     "type": "string",
+     "maxLength": 1000,
+     "nullable": true
+    },
+    "id": {
+     "type": "string"
+    },
+    "name": {
+     "type": "string",
+     "maxLength": 250,
+     "minLength": 1
+    },
+    "parameters": {
+     "properties": {
+      "calculations": {
+       "type": "array",
+       "items": {
+        "oneOf": [
+         {
+          "properties": {
+           "alias": {
+            "type": "string"
+           },
+           "key": {
+            "type": "string"
+           },
+           "keyType": {
+            "type": "string",
+            "enum": [
+             "string",
+             "number",
+             "boolean"
+            ]
+           },
+           "operator": {
+            "type": "string",
+            "enum": [
+             "count",
+             "COUNT"
+            ]
+           }
+          },
+          "required": [
+           "operator"
+          ],
+          "type": "object"
+         },
+         {
+          "properties": {
+           "alias": {
+            "type": "string"
+           },
+           "key": {
+            "type": "string"
+           },
+           "keyType": {
+            "type": "string",
+            "enum": [
+             "string",
+             "number",
+             "boolean"
+            ]
+           },
+           "operator": {
+            "type": "string",
+            "enum": [
+             "uniq",
+             "max",
+             "min",
+             "sum",
+             "avg",
+             "median",
+             "p001",
+             "p01",
+             "p05",
+             "p10",
+             "p25",
+             "p75",
+             "p90",
+             "p95",
+             "p99",
+             "p999",
+             "stddev",
+             "variance",
+             "COUNT_DISTINCT",
+             "MAX",
+             "MIN",
+             "SUM",
+             "AVG",
+             "MEDIAN",
+             "P001",
+             "P01",
+             "P05",
+             "P10",
+             "P25",
+             "P75",
+             "P90",
+             "P95",
+             "P99",
+             "P999",
+             "STDDEV",
+             "VARIANCE"
+            ]
+           }
+          },
+          "required": [
+           "key",
+           "operator"
+          ],
+          "type": "object"
+         }
+        ]
+       }
+      },
+      "datasets": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      "filterCombination": {
+       "type": "string",
+       "enum": [
+        "and",
+        "or",
+        "AND",
+        "OR"
+       ]
+      },
+      "filters": {
+       "type": "array",
+       "items": {
+        "$ref": "workers-observability_filter_node"
+       }
+      },
+      "groupBys": {
+       "type": "array",
+       "items": {
+        "properties": {
+         "type": {
+          "type": "string",
+          "enum": [
+           "string",
+           "number",
+           "boolean"
+          ]
+         },
+         "value": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "type",
+         "value"
+        ],
+        "type": "object"
+       }
+      },
+      "havings": {
+       "type": "array",
+       "items": {
+        "properties": {
+         "key": {
+          "type": "string"
+         },
+         "operation": {
+          "type": "string",
+          "enum": [
+           "eq",
+           "neq",
+           "gt",
+           "gte",
+           "lt",
+           "lte"
+          ]
+         },
+         "value": {
+          "type": "number"
+         }
+        },
+        "required": [
+         "key",
+         "operation",
+         "value"
+        ],
+        "type": "object"
+       }
+      },
+      "limit": {
+       "type": "integer",
+       "maximum": 100,
+       "minimum": 0
+      },
+      "needle": {
+       "type": "object",
+       "properties": {
+        "isRegex": {
+         "type": "boolean"
+        },
+        "matchCase": {
+         "type": "boolean"
+        },
+        "value": {
+         "allOf": [
+          {
+           "anyOf": [
+            {
+             "type": "string"
+            },
+            {
+             "type": "number"
+            },
+            {
+             "type": "boolean"
+            }
+           ]
+          },
+          {
+           "maxLength": 1000,
+           "type": "string"
+          }
+         ]
+        }
+       },
+       "required": [
+        "value"
+       ]
+      },
+      "orderBy": {
+       "type": "object",
+       "properties": {
+        "order": {
+         "type": "string",
+         "enum": [
+          "asc",
+          "desc"
+         ]
+        },
+        "value": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "value"
+       ]
+      }
+     },
+     "type": "object"
+    },
+    "updated": {
+     "type": "string"
+    },
+    "updatedBy": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "id",
+    "name",
+    "description",
+    "adhoc",
+    "parameters",
+    "created",
+    "createdBy",
+    "updated",
+    "updatedBy"
+   ]
+  },
+  "workers-observability_performance_information": {
+   "type": "object",
+   "properties": {
+    "abr_level": {
+     "type": "number"
+    },
+    "bytes_read": {
+     "type": "number"
+    },
+    "elapsed": {
+     "type": "number"
+    },
+    "rows_read": {
+     "type": "number"
+    }
+   },
+   "required": [
+    "elapsed",
+    "rows_read",
+    "bytes_read"
+   ]
+  }
+ },
+ "responses": {
+  "GET /accounts/{account_id}/workers/observability/issues": {
+   "type": "object",
+   "properties": {
+    "errors": {
+     "type": "array",
+     "items": {
+      "properties": {
+       "message": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "message"
+      ],
+      "type": "object"
+     }
+    },
+    "messages": {
+     "type": "array",
+     "items": {
+      "properties": {
+       "message": {
+        "type": "string",
+        "enum": [
+         "Successful request"
+        ]
+       }
+      },
+      "required": [
+       "message"
+      ],
+      "type": "object"
+     }
+    },
+    "result": {
+     "type": "array",
+     "items": {
+      "properties": {
+       "activity": {
+        "type": "array",
+        "items": {
+         "properties": {
+          "automationId": {
+           "type": "string"
+          },
+          "automationName": {
+           "type": "string"
+          },
+          "automationRevision": {
+           "type": "number"
+          },
+          "created": {
+           "type": "number"
+          },
+          "id": {
+           "type": "string"
+          },
+          "inactivitySeconds": {
+           "type": "number",
+           "nullable": true
+          },
+          "initiatedBy": {
+           "type": "string",
+           "enum": [
+            "automatic",
+            "manual"
+           ]
+          },
+          "issueCount": {
+           "type": "number"
+          },
+          "issueId": {
+           "type": "string"
+          },
+          "lastError": {
+           "type": "string",
+           "nullable": true
+          },
+          "policyId": {
+           "type": "string"
+          },
+          "scope": {
+           "type": "string",
+           "enum": [
+            "account",
+            "service"
+           ]
+          },
+          "status": {
+           "type": "string",
+           "enum": [
+            "pending",
+            "succeeded",
+            "failed"
+           ]
+          },
+          "terminalAt": {
+           "type": "number",
+           "nullable": true
+          },
+          "threshold": {
+           "type": "number",
+           "nullable": true
+          },
+          "triggerType": {
+           "type": "string",
+           "enum": [
+            "occurrence_threshold",
+            "recurrence_after_inactivity"
+           ]
+          },
+          "type": {
+           "type": "string",
+           "enum": [
+            "notification"
+           ]
+          }
+         },
+         "required": [
+          "type",
+          "id",
+          "policyId",
+          "issueId",
+          "issueCount",
+          "threshold",
+          "inactivitySeconds",
+          "initiatedBy",
+          "status",
+          "lastError",
+          "created",
+          "terminalAt"
+         ],
+         "type": "object"
+        }
+       },
+       "count": {
+        "type": "number"
+       },
+       "created": {
+        "type": "number"
+       },
+       "fingerprint": {
+        "type": "string"
+       },
+       "firstObserved": {
+        "type": "number"
+       },
+       "id": {
+        "type": "string"
+       },
+       "lastObserved": {
+        "type": "number"
+       },
+       "members": {
+        "type": "array",
+        "items": {
+         "properties": {
+          "fingerprint": {
+           "type": "string"
+          },
+          "issueId": {
+           "type": "string"
+          },
+          "title": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "issueId",
+          "fingerprint",
+          "title"
+         ],
+         "type": "object"
+        }
+       },
+       "service": {
+        "type": "string"
+       },
+       "status": {
+        "type": "string",
+        "enum": [
+         "active",
+         "resolved",
+         "ignored"
+        ]
+       },
+       "statusUpdated": {
+        "type": "number"
+       },
+       "title": {
+        "type": "string"
+       },
+       "type": {
+        "type": "string"
+       },
+       "updated": {
+        "type": "number"
+       }
+      },
+      "required": [
+       "id",
+       "service",
+       "title",
+       "status",
+       "statusUpdated",
+       "count",
+       "firstObserved",
+       "lastObserved",
+       "created",
+       "updated",
+       "activity"
+      ],
+      "type": "object"
+     }
+    },
+    "result_info": {
+     "type": "object",
+     "properties": {
+      "count": {
+       "type": "number"
+      },
+      "page": {
+       "type": "number"
+      },
+      "per_page": {
+       "type": "number"
+      },
+      "total_count": {
+       "type": "number"
+      },
+      "total_pages": {
+       "type": "number"
+      }
+     },
+     "required": [
+      "page",
+      "per_page",
+      "count",
+      "total_count",
+      "total_pages"
+     ]
+    },
+    "success": {
+     "type": "boolean",
+     "enum": [
+      true
+     ]
+    }
+   },
+   "required": [
+    "messages",
+    "success",
+    "errors",
+    "result",
+    "result_info"
+   ]
+  },
+  "GET /accounts/{account_id}/workers/observability/issues/summary": {
+   "type": "object",
+   "properties": {
+    "errors": {
+     "type": "array",
+     "items": {
+      "properties": {
+       "message": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "message"
+      ],
+      "type": "object"
+     }
+    },
+    "messages": {
+     "type": "array",
+     "items": {
+      "properties": {
+       "message": {
+        "type": "string",
+        "enum": [
+         "Successful request"
+        ]
+       }
+      },
+      "required": [
+       "message"
+      ],
+      "type": "object"
+     }
+    },
+    "result": {
+     "type": "object",
+     "properties": {
+      "activeIssues": {
+       "type": "number"
+      },
+      "activeOccurrences": {
+       "type": "number"
+      },
+      "lastIssue": {
+       "type": "number",
+       "nullable": true
+      },
+      "resolvedIssues": {
+       "type": "number"
+      }
+     },
+     "required": [
+      "lastIssue",
+      "activeIssues",
+      "activeOccurrences",
+      "resolvedIssues"
+     ]
+    },
+    "success": {
+     "type": "boolean",
+     "enum": [
+      true
+     ]
+    }
+   },
+   "required": [
+    "messages",
+    "success",
+    "errors",
+    "result"
+   ]
+  },
+  "GET /accounts/{account_id}/workers/observability/issues/{issueId}": {
+   "type": "object",
+   "properties": {
+    "errors": {
+     "type": "array",
+     "items": {
+      "properties": {
+       "message": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "message"
+      ],
+      "type": "object"
+     }
+    },
+    "messages": {
+     "type": "array",
+     "items": {
+      "properties": {
+       "message": {
+        "type": "string",
+        "enum": [
+         "Successful request"
+        ]
+       }
+      },
+      "required": [
+       "message"
+      ],
+      "type": "object"
+     }
+    },
+    "result": {
+     "type": "object",
+     "properties": {
+      "issue": {
+       "type": "object",
+       "properties": {
+        "activity": {
+         "type": "array",
+         "items": {
+          "properties": {
+           "automationId": {
+            "type": "string"
+           },
+           "automationName": {
+            "type": "string"
+           },
+           "automationRevision": {
+            "type": "number"
+           },
+           "created": {
+            "type": "number"
+           },
+           "id": {
+            "type": "string"
+           },
+           "inactivitySeconds": {
+            "type": "number",
+            "nullable": true
+           },
+           "initiatedBy": {
+            "type": "string",
+            "enum": [
+             "automatic",
+             "manual"
+            ]
+           },
+           "issueCount": {
+            "type": "number"
+           },
+           "issueId": {
+            "type": "string"
+           },
+           "lastError": {
+            "type": "string",
+            "nullable": true
+           },
+           "policyId": {
+            "type": "string"
+           },
+           "scope": {
+            "type": "string",
+            "enum": [
+             "account",
+             "service"
+            ]
+           },
+           "status": {
+            "type": "string",
+            "enum": [
+             "pending",
+             "succeeded",
+             "failed"
+            ]
+           },
+           "terminalAt": {
+            "type": "number",
+            "nullable": true
+           },
+           "threshold": {
+            "type": "number",
+            "nullable": true
+           },
+           "triggerType": {
+            "type": "string",
+            "enum": [
+             "occurrence_threshold",
+             "recurrence_after_inactivity"
+            ]
+           },
+           "type": {
+            "type": "string",
+            "enum": [
+             "notification"
+            ]
+           }
+          },
+          "required": [
+           "type",
+           "id",
+           "policyId",
+           "issueId",
+           "issueCount",
+           "threshold",
+           "inactivitySeconds",
+           "initiatedBy",
+           "status",
+           "lastError",
+           "created",
+           "terminalAt"
+          ],
+          "type": "object"
+         }
+        },
+        "count": {
+         "type": "number"
+        },
+        "created": {
+         "type": "number"
+        },
+        "fingerprint": {
+         "type": "string"
+        },
+        "firstObserved": {
+         "type": "number"
+        },
+        "id": {
+         "type": "string"
+        },
+        "lastObserved": {
+         "type": "number"
+        },
+        "members": {
+         "type": "array",
+         "items": {
+          "properties": {
+           "fingerprint": {
+            "type": "string"
+           },
+           "issueId": {
+            "type": "string"
+           },
+           "title": {
+            "type": "string"
+           }
+          },
+          "required": [
+           "issueId",
+           "fingerprint",
+           "title"
+          ],
+          "type": "object"
+         }
+        },
+        "service": {
+         "type": "string"
+        },
+        "status": {
+         "type": "string",
+         "enum": [
+          "active",
+          "resolved",
+          "ignored"
+         ]
+        },
+        "statusUpdated": {
+         "type": "number"
+        },
+        "title": {
+         "type": "string"
+        },
+        "type": {
+         "type": "string"
+        },
+        "updated": {
+         "type": "number"
+        }
+       },
+       "required": [
+        "id",
+        "service",
+        "title",
+        "status",
+        "statusUpdated",
+        "count",
+        "firstObserved",
+        "lastObserved",
+        "created",
+        "updated",
+        "activity"
+       ]
+      }
+     },
+     "required": [
+      "issue"
+     ]
+    },
+    "success": {
+     "type": "boolean",
+     "enum": [
+      true
+     ]
+    }
+   },
+   "required": [
+    "messages",
+    "success",
+    "errors",
+    "result"
+   ]
+  },
+  "GET /accounts/{account_id}/workers/scripts": {
+   "$ref": "workers_script-response-collection"
+  },
+  "GET /accounts/{account_id}/workers/scripts-search": {
+   "allOf": [
+    {
+     "$ref": "workers_api-response-collection"
+    },
+    {
+     "properties": {
+      "result": {
+       "type": "array",
+       "items": {
+        "properties": {
+         "created_on": {
+          "$ref": "workers_created_on"
+         },
+         "environment_is_default": {
+          "type": "boolean"
+         },
+         "environment_name": {
+          "type": "string"
+         },
+         "id": {
+          "$ref": "workers_identifier"
+         },
+         "modified_on": {
+          "$ref": "workers_modified_on"
+         },
+         "script_name": {
+          "$ref": "workers_script_name"
+         },
+         "service_name": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "id",
+         "script_name",
+         "created_on",
+         "modified_on"
+        ],
+        "type": "object"
+       }
+      }
+     },
+     "required": [
+      "result"
+     ],
+     "type": "object"
+    }
+   ]
+  },
+  "GET /accounts/{account_id}/workers/scripts/{script_name}/deployments": {
+   "allOf": [
+    {
+     "$ref": "workers_api-response-collection"
+    },
+    {
+     "properties": {
+      "result": {
+       "type": "object",
+       "properties": {
+        "deployments": {
+         "type": "array",
+         "items": {
+          "$ref": "workers_deployment"
+         }
+        }
+       },
+       "required": [
+        "deployments"
+       ]
+      }
+     },
+     "required": [
+      "result"
+     ],
+     "type": "object"
+    }
+   ]
+  },
+  "GET /accounts/{account_id}/workers/scripts/{script_name}/deployments/{deployment_id}": {
+   "allOf": [
+    {
+     "$ref": "workers_api-response-common"
+    },
+    {
+     "properties": {
+      "result": {
+       "$ref": "workers_deployment"
+      }
+     },
+     "required": [
+      "result"
+     ],
+     "type": "object"
+    }
+   ]
+  },
+  "GET /accounts/{account_id}/workers/scripts/{script_name}/schedules": {
+   "allOf": [
+    {
+     "$ref": "workers_api-response-common"
+    },
+    {
+     "properties": {
+      "result": {
+       "type": "object",
+       "properties": {
+        "schedules": {
+         "type": "array",
+         "items": {
+          "$ref": "workers_schedule"
+         }
+        }
+       },
+       "required": [
+        "schedules"
+       ]
+      }
+     },
+     "required": [
+      "result"
+     ],
+     "type": "object"
+    }
+   ]
+  },
+  "GET /accounts/{account_id}/workers/scripts/{script_name}/script-settings": {
+   "$ref": "workers_script-settings-response"
+  },
+  "GET /accounts/{account_id}/workers/scripts/{script_name}/settings": {
+   "$ref": "workers_script-and-version-settings-response"
+  },
+  "GET /accounts/{account_id}/workers/scripts/{script_name}/subdomain": {
+   "type": "object",
+   "allOf": [
+    {
+     "$ref": "workers_api-response-common"
+    },
+    {
+     "properties": {
+      "result": {
+       "$ref": "workers_subdomain"
+      }
+     },
+     "required": [
+      "result"
+     ],
+     "type": "object"
+    }
+   ]
+  },
+  "GET /accounts/{account_id}/workers/scripts/{script_name}/versions/{version_id}": {
+   "$ref": "workers_versions-single-response"
+  },
+  "GET /accounts/{account_id}/workers/workers": {
+   "allOf": [
+    {
+     "$ref": "workers_api-response-collection"
+    },
+    {
+     "properties": {
+      "result": {
+       "type": "array",
+       "items": {
+        "$ref": "workers_Worker"
+       }
+      }
+     },
+     "required": [
+      "result"
+     ],
+     "type": "object"
+    }
+   ]
+  },
+  "GET /accounts/{account_id}/workers/workers/{worker_id}": {
+   "allOf": [
+    {
+     "$ref": "workers_api-response-common"
+    },
+    {
+     "properties": {
+      "result": {
+       "$ref": "workers_Worker"
+      }
+     },
+     "required": [
+      "result"
+     ],
+     "type": "object"
+    }
+   ]
+  },
+  "GET /accounts/{account_id}/workers/workers/{worker_id}/versions": {
+   "allOf": [
+    {
+     "$ref": "workers_api-response-collection"
+    },
+    {
+     "properties": {
+      "result": {
+       "type": "array",
+       "items": {
+        "$ref": "workers_Version"
+       }
+      }
+     },
+     "required": [
+      "result"
+     ],
+     "type": "object"
+    }
+   ]
+  },
+  "GET /accounts/{account_id}/workers/workers/{worker_id}/versions/latest": {
+   "allOf": [
+    {
+     "$ref": "workers_api-response-common"
+    },
+    {
+     "properties": {
+      "result": {
+       "$ref": "workers_Version"
+      }
+     },
+     "required": [
+      "result"
+     ],
+     "type": "object"
+    }
+   ]
+  },
+  "GET /accounts/{account_id}/workers/workers/{worker_id}/versions/{version_id}": {
+   "allOf": [
+    {
+     "$ref": "workers_api-response-common"
+    },
+    {
+     "properties": {
+      "result": {
+       "$ref": "workers_Version"
+      }
+     },
+     "required": [
+      "result"
+     ],
+     "type": "object"
+    }
+   ]
+  },
+  "POST /accounts/{account_id}/workers/observability/telemetry/keys": {
+   "type": "object",
+   "properties": {
+    "errors": {
+     "type": "array",
+     "items": {
+      "properties": {
+       "message": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "message"
+      ],
+      "type": "object"
+     }
+    },
+    "messages": {
+     "type": "array",
+     "items": {
+      "properties": {
+       "message": {
+        "type": "string",
+        "enum": [
+         "Successful request"
+        ]
+       }
+      },
+      "required": [
+       "message"
+      ],
+      "type": "object"
+     }
+    },
+    "result": {
+     "type": "array",
+     "items": {
+      "properties": {
+       "key": {
+        "type": "string"
+       },
+       "lastSeenAt": {
+        "type": "number"
+       },
+       "type": {
+        "type": "string",
+        "enum": [
+         "string",
+         "boolean",
+         "number"
+        ]
+       }
+      },
+      "required": [
+       "key",
+       "type",
+       "lastSeenAt"
+      ],
+      "type": "object"
+     }
+    },
+    "success": {
+     "type": "boolean",
+     "enum": [
+      true
+     ]
+    }
+   },
+   "required": [
+    "messages",
+    "success",
+    "errors",
+    "result"
+   ]
+  },
+  "POST /accounts/{account_id}/workers/observability/telemetry/query": {
+   "type": "object",
+   "properties": {
+    "errors": {
+     "type": "array",
+     "items": {
+      "properties": {
+       "message": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "message"
+      ],
+      "type": "object"
+     }
+    },
+    "messages": {
+     "type": "array",
+     "items": {
+      "properties": {
+       "message": {
+        "type": "string",
+        "enum": [
+         "Successful request"
+        ]
+       }
+      },
+      "required": [
+       "message"
+      ],
+      "type": "object"
+     }
+    },
+    "result": {
+     "$ref": "workers-observability_query_results"
+    },
+    "success": {
+     "type": "boolean",
+     "enum": [
+      true
+     ]
+    }
+   },
+   "required": [
+    "messages",
+    "success",
+    "errors",
+    "result"
+   ]
+  },
+  "POST /accounts/{account_id}/workers/observability/telemetry/values": {
+   "type": "object",
+   "properties": {
+    "errors": {
+     "type": "array",
+     "items": {
+      "properties": {
+       "message": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "message"
+      ],
+      "type": "object"
+     }
+    },
+    "messages": {
+     "type": "array",
+     "items": {
+      "properties": {
+       "message": {
+        "type": "string",
+        "enum": [
+         "Successful request"
+        ]
+       }
+      },
+      "required": [
+       "message"
+      ],
+      "type": "object"
+     }
+    },
+    "result": {
+     "type": "array",
+     "items": {
+      "properties": {
+       "dataset": {
+        "type": "string"
+       },
+       "key": {
+        "type": "string"
+       },
+       "type": {
+        "type": "string",
+        "enum": [
+         "string",
+         "boolean",
+         "number"
+        ]
+       },
+       "value": {
+        "anyOf": [
+         {
+          "type": "string"
+         },
+         {
+          "type": "number"
+         },
+         {
+          "type": "boolean"
+         }
+        ]
+       }
+      },
+      "required": [
+       "key",
+       "type",
+       "value",
+       "dataset"
+      ],
+      "type": "object"
+     }
+    },
+    "success": {
+     "type": "boolean",
+     "enum": [
+      true
+     ]
+    }
+   },
+   "required": [
+    "messages",
+    "success",
+    "errors",
+    "result"
+   ]
+  }
+ },
+ "denied": [
+  "DELETE /accounts/{account_id}/workers/observability/destinations/{slug}",
+  "DELETE /accounts/{account_id}/workers/observability/issues/automations/{automationId}",
+  "DELETE /accounts/{account_id}/workers/observability/issues/groups/{groupId}",
+  "DELETE /accounts/{account_id}/workers/observability/issues/groups/{groupId}/members/{issueId}",
+  "DELETE /accounts/{account_id}/workers/observability/queries/{queryId}",
+  "DELETE /accounts/{account_id}/workers/scripts/{script_name}",
+  "DELETE /accounts/{account_id}/workers/scripts/{script_name}/deployments/{deployment_id}",
+  "DELETE /accounts/{account_id}/workers/scripts/{script_name}/secrets/{secret_name}",
+  "DELETE /accounts/{account_id}/workers/scripts/{script_name}/subdomain",
+  "DELETE /accounts/{account_id}/workers/scripts/{script_name}/tails/{id}",
+  "DELETE /accounts/{account_id}/workers/workers/{worker_id}",
+  "DELETE /accounts/{account_id}/workers/workers/{worker_id}/previews/{preview_id}",
+  "DELETE /accounts/{account_id}/workers/workers/{worker_id}/previews/{preview_id}/deployments/{deployment_id}",
+  "DELETE /accounts/{account_id}/workers/workers/{worker_id}/versions/{version_id}",
+  "GET /accounts/{account_id}/workers/observability/destinations",
+  "GET /accounts/{account_id}/workers/observability/destinations/{slug}",
+  "GET /accounts/{account_id}/workers/observability/issues/automations",
+  "GET /accounts/{account_id}/workers/observability/issues/automations/{automationId}",
+  "GET /accounts/{account_id}/workers/observability/issues/{issueId}/occurrences",
+  "GET /accounts/{account_id}/workers/observability/metricsexport",
+  "GET /accounts/{account_id}/workers/observability/queries",
+  "GET /accounts/{account_id}/workers/observability/queries/{queryId}",
+  "GET /accounts/{account_id}/workers/observability/shared/query/{id}",
+  "GET /accounts/{account_id}/workers/observability/usage",
+  "GET /accounts/{account_id}/workers/scripts/{script_name}/secrets",
+  "GET /accounts/{account_id}/workers/scripts/{script_name}/secrets/{secret_name}",
+  "GET /accounts/{account_id}/workers/scripts/{script_name}/tails",
+  "GET /accounts/{account_id}/workers/scripts/{script_name}/usage-model",
+  "GET /accounts/{account_id}/workers/scripts/{script_name}/versions",
+  "GET /accounts/{account_id}/workers/workers/{worker_id}/previews",
+  "GET /accounts/{account_id}/workers/workers/{worker_id}/previews/{preview_id}",
+  "GET /accounts/{account_id}/workers/workers/{worker_id}/previews/{preview_id}/deployments",
+  "GET /accounts/{account_id}/workers/workers/{worker_id}/previews/{preview_id}/deployments/{deployment_id}",
+  "PATCH /accounts/{account_id}/workers/observability/destinations/{slug}",
+  "PATCH /accounts/{account_id}/workers/observability/issues/{issueId}",
+  "PATCH /accounts/{account_id}/workers/observability/queries/{queryId}",
+  "PATCH /accounts/{account_id}/workers/scripts/{script_name}/script-settings",
+  "PATCH /accounts/{account_id}/workers/scripts/{script_name}/secrets-bulk",
+  "PATCH /accounts/{account_id}/workers/scripts/{script_name}/settings",
+  "PATCH /accounts/{account_id}/workers/workers/{worker_id}",
+  "PATCH /accounts/{account_id}/workers/workers/{worker_id}/previews/{preview_id}",
+  "PATCH /accounts/{account_id}/workers/workers/{worker_id}/previews/{preview_id}/deployments/latest",
+  "PATCH /accounts/{account_id}/workers/workers/{worker_id}/versions/latest",
+  "POST /accounts/{account_id}/workers/observability/destinations",
+  "POST /accounts/{account_id}/workers/observability/issues/automations",
+  "POST /accounts/{account_id}/workers/observability/issues/groups",
+  "POST /accounts/{account_id}/workers/observability/issues/groups/{groupId}/members",
+  "POST /accounts/{account_id}/workers/observability/issues/{issueId}/notification-runs",
+  "POST /accounts/{account_id}/workers/observability/metricsexport",
+  "POST /accounts/{account_id}/workers/observability/queries",
+  "POST /accounts/{account_id}/workers/observability/shared/query",
+  "POST /accounts/{account_id}/workers/observability/telemetry/live-tail",
+  "POST /accounts/{account_id}/workers/observability/telemetry/live-tail/heartbeat",
+  "POST /accounts/{account_id}/workers/scripts/{script_name}/assets-upload-session",
+  "POST /accounts/{account_id}/workers/scripts/{script_name}/subdomain",
+  "POST /accounts/{account_id}/workers/scripts/{script_name}/tails",
+  "POST /accounts/{account_id}/workers/scripts/{script_name}/versions",
+  "POST /accounts/{account_id}/workers/workers",
+  "POST /accounts/{account_id}/workers/workers/{worker_id}/previews",
+  "POST /accounts/{account_id}/workers/workers/{worker_id}/previews/{preview_id}/deployments",
+  "POST /accounts/{account_id}/workers/workers/{worker_id}/previews/{preview_id}/deployments/{deployment_id}/profile",
+  "POST /accounts/{account_id}/workers/workers/{worker_id}/versions/{version_id}/profile",
+  "PUT /accounts/{account_id}/workers/observability/issues/automations/{automationId}",
+  "PUT /accounts/{account_id}/workers/scripts/{script_name}",
+  "PUT /accounts/{account_id}/workers/scripts/{script_name}/content",
+  "PUT /accounts/{account_id}/workers/scripts/{script_name}/schedules",
+  "PUT /accounts/{account_id}/workers/scripts/{script_name}/secrets",
+  "PUT /accounts/{account_id}/workers/scripts/{script_name}/usage-model",
+  "PUT /accounts/{account_id}/workers/workers/{worker_id}",
+  "PUT /accounts/{account_id}/workers/workers/{worker_id}/previews/{preview_id}"
+ ]
+}

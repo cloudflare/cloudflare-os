@@ -1,6 +1,6 @@
 import { RpcTarget } from "cloudflare:workers";
 import { validateRpc } from "capnweb-validate";
-import { listAccounts } from "./cloudflare-api.js";
+import { listAccounts, listWorkers } from "./cloudflare-api.js";
 import { CloudflareObservabilityApi } from "./observability-api.js";
 import type { ConfiguratorUIOption } from "@gadgets/configurator-ui";
 import type {
@@ -55,5 +55,20 @@ export class CloudflareWorkerConfiguratorUI extends CloudflareAccountConfigurato
         typeof value.value === "string" && (!needle || value.value.toLowerCase().includes(needle)))
       .slice(0, OPTION_LIMIT)
       .map(value => ({ value: value.value, title: value.value }));
+  }
+}
+
+/** Picks from every deployed Worker. The telemetry picker only knows ones with recent logs. */
+@validateRpc()
+export class CloudflareDeployedWorkerConfiguratorUI extends CloudflareAccountConfiguratorUI
+  implements CloudflareWorkerConfiguratorRpc {
+  async listWorkers(accountId: string, query: string): Promise<ConfiguratorUIOption[]> {
+    const token = await tokenFor(this);
+    if (!token) return [];
+    const needle = query.trim().toLowerCase();
+    return (await listWorkers(token, accountId))
+      .filter(name => name.toLowerCase().includes(needle))
+      .slice(0, OPTION_LIMIT)
+      .map(name => ({ value: name, title: name }));
   }
 }

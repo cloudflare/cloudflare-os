@@ -1,7 +1,8 @@
 # `@gadgets/gatekeeper-http`
 
 The HTTP gate: an assembly of [`@gadgets/gatekeeper-kit`](../gatekeeper-kit/README.md) modules for a
-provider with an OpenAPI description. It is optional, and no existing gatekeeper uses it.
+provider with an OpenAPI description. It is optional. The Cloudflare gatekeeper uses it for its
+Workers CLI integration.
 
 It is a library, not a deployable Worker. Do not add a `cloudflare.config.ts` or `wrangler.jsonc`:
 release tooling would treat it as a gatekeeper deployment. It depends on the kit, and the kit must

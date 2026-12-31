@@ -15,6 +15,11 @@
       "invocation_logs": false
     }
   },
+  "worker_loaders": [
+    {
+      "binding": "LOADER"
+    }
+  ],
   "minify": true,
   "upload_source_maps": true,
   "build": {
@@ -42,6 +47,12 @@
       "tag": "v1",
       "new_sqlite_classes": [
         "CloudflareObservabilityGatekeeper"
+      ]
+    },
+    {
+      "tag": "v2",
+      "new_sqlite_classes": [
+        "CloudflareWorkersGatekeeper"
       ]
     }
   ]

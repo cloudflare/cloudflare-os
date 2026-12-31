@@ -1,0 +1,14 @@
+{
+  "overlay": "1.0.0",
+  "info": {
+    "title": "To move upstream: facts about Cloudflare's API that its schema does not state",
+    "version": "1.0.0"
+  },
+  "actions": [
+    {
+      "target": "$.components.schemas.workers_binding_kind_json.properties.json",
+      "description": "The variable takes any JSON. The schema gives it no fields, which reads as an object that must stay empty.",
+      "update": { "additionalProperties": true }
+    }
+  ]
+}

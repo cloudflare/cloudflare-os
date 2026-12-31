@@ -18,28 +18,43 @@ import {
 } from "./oauth";
 import { fetchIdentity } from "./cloudflare-api";
 import {
-  OBSERVABILITY_RESOURCES,
+  RESOURCES,
   ACCOUNT_OBSERVABILITY_RESOURCE,
   WORKER_OBSERVABILITY_RESOURCE,
-  grantedObservabilityResourcePatterns,
+  grantedResourcePatterns,
   accountObservabilityUrl,
   workerObservabilityUrl,
   parseObservabilityResourceUrl,
   observabilitySubresourceId,
   parseObservabilitySubresourceId,
 } from "./resources.js";
-import { CloudflareObservabilityApi, deniesAccess } from "./observability-api.js";
+import { SerialTaskQueue } from "@gadgets/gatekeeper-kit/serial-queue";
+import { canRead, connect, pin } from "./workers/connection";
+import {
+  ACCOUNT_WORKERS_RESOURCE,
+  WORKER_RESOURCE,
+  parseSubresource,
+  parseWorkersResourceUrl,
+} from "./workers/resources";
+import {
+  CloudflareObservabilityApi, CloudflareObservabilityApiError, deniesAccess,
+} from "./observability-api.js";
 import { CloudflareObservabilitySessionImpl } from "./observability-session.js";
 import {
   CloudflareAccountConfiguratorUI,
-  CloudflareWorkerConfiguratorUI,
+  CloudflareWorkerConfiguratorUI, CloudflareDeployedWorkerConfiguratorUI,
 } from "./cloudflare-configurators.js";
 import ACCOUNT_CONFIGURATOR_HTML from "./generated/cloudflare-account-configurator-ui.txt";
 import WORKER_CONFIGURATOR_HTML from "./generated/cloudflare-worker-configurator-ui.txt";
 import type { CloudflareObservabilitySession } from "./types.js";
 import { VENDOR_ID } from "./vendor.js";
+import WORKERS_ACCOUNT_CONFIGURATOR_HTML from "./generated/cloudflare-workers-account-configurator-ui.txt";
+import WORKERS_WORKER_CONFIGURATOR_HTML from "./generated/cloudflare-workers-worker-configurator-ui.txt";
 import TYPES_CODE from "./types.txt";
+import WORKERS_TYPES_CODE from "./workers-types.txt";
 import { obsContext } from "./observability.js";
+
+export { CloudflareWorkersGatekeeper } from "./workers/gatekeeper";
 
 const logger = obsContext.createLogger({
   component: "gatekeeper.cloudflare", vendorId: VENDOR_ID,
@@ -71,6 +86,8 @@ const INITIATION_NONCE_LIFETIME_MS = 10 * 60 * 1000;
 const OAUTH_NONCE_LIFETIME_MS = 10 * 60 * 1000;
 const ACCESS_TOKEN_EXPIRY_SAFETY_MS = 60 * 1000;
 
+/** How long Cloudflare may take over one request of a Workers connection. */
+const WORKERS_TIMEOUT_MS = 60 * 1000;
 // How long an observer's account reuses its answer about reading an account's telemetry, counted
 // from when it asked Cloudflare. Cloudflare doesn't say when access changes: a revoked role is
 // noticed only once the answer that allowed it expires, while a denial is kept briefly so that a
@@ -193,11 +210,12 @@ export class GatekeeperVendor extends WorkerEntrypoint<Env> implements Gatekeepe
       url: "https://cloudflare.com",
       logo: { url: CLOUDFLARE_LOGO_URL },
       color: "#fbece0",
-      tagline: "Sign in, use AI Gateway, and inspect Workers Observability",
+      tagline: "Sign in, use AI Gateway, inspect Workers, upload versions and roll back",
       description:
           "Sign in with your Cloudflare account and use your own Cloudflare AI Gateway credits for " +
           "usage beyond the free tier. You can also connect Workers Observability to inspect logs, " +
-          "invocations, traces, and aggregate metrics.",
+          "invocations, traces, and aggregate metrics. Agents can also read Worker code, and upload a new " +
+          "version or roll back a bad deployment once you approve it.",
       providesAuth: true,
     };
   }
@@ -213,18 +231,18 @@ export class GatekeeperVendor extends WorkerEntrypoint<Env> implements Gatekeepe
     const authOnly = options?.scopes === "auth";
     const scopes = authOnly
       ? AUTH_SCOPES
-      : persistentScopesForResources(requestedResourceUrlPatterns(options, OBSERVABILITY_RESOURCES));
+      : persistentScopesForResources(requestedResourceUrlPatterns(options, RESOURCES));
     await this.ctx.exports.UserAccount.get(userObjectId)
         .setCallback(callback, initiationNonce, scopes, authOnly);
     return { url: `${getBaseUrl(this.env)}/${userObjectId.toString()}/${initiationNonce}` };
   }
 
   async getSupportedResources(): Promise<SupportedResource[]> {
-    return OBSERVABILITY_RESOURCES;
+    return RESOURCES;
   }
 
   async getTypeScriptTypes(): Promise<string> {
-    return TYPES_CODE;
+    return `${TYPES_CODE}\n${WORKERS_TYPES_CODE}`;
   }
 }
 
@@ -371,9 +389,65 @@ export class UserAccount extends DurableObject<Env> {
   #writeGrant(grant: StoredGrant) {
     this.#grantGeneration++;
     this.ctx.storage.kv.put<string>("refreshToken", grant.refreshToken);
+    this.ctx.storage.kv.put<string>("signIn", crypto.randomUUID());
     this.ctx.storage.kv.put<StoredAccessToken>("accessToken", grant.accessToken);
     this.ctx.storage.kv.put<string[]>("grantedScopes", grant.grantedScopes);
     this.#access.invalidateAll();
+  }
+
+  /**
+   * A usable token and the sign-in it came from, or null when the connection is gone. Queued changes
+   * are pinned to the sign-in, so reconnecting as someone else cannot send them. Refreshes keep it.
+   */
+  async getConnection(): Promise<{ token: string; generation: string } | null> {
+    const token = await this.getAccessToken();
+    return token ? { token, generation: this.getSignIn() } : null;
+  }
+
+  /** Whether the user is still connected under the sign-in of this name. */
+  isSignIn(signIn: string): boolean {
+    return this.hasRefreshToken() && this.getSignIn() === signIn;
+  }
+
+  /**
+   * Sends one request that carries a token of the sign-in `signIn`. "replaced" means the user has
+   * since disconnected or signed in again, so it was not sent, and "lapsed" that Cloudflare turned
+   * the token away.
+   */
+  async fetchAs(signIn: string, request: Request): Promise<Response | "replaced" | "lapsed"> {
+    // Nothing may be awaited between this and `fetch()`. This object also handles disconnecting and
+    // reconnecting, so neither can come between the check and the request.
+    if (!this.isSignIn(signIn)) return "replaced";
+    const response = await fetch(new Request(request, { signal: AbortSignal.timeout(WORKERS_TIMEOUT_MS) }));
+    if (response.status !== 401) return response;
+    // Revoked before its hour was up. Forgetting it makes the next call renew the
+    // sign-in, or find it dead and tell the Workshop to offer a reconnect.
+    await response.body?.cancel();
+    this.dropAccessToken(request.headers.get("authorization")?.replace("Bearer ", "") ?? "");
+    return "lapsed";
+  }
+
+  readonly #turns = new SerialTaskQueue();
+
+  /**
+   * Runs one caller at a time. Approved changes are sent this way: two workspaces that both looked
+   * at what is live first would both send, and the second would undo a change it never saw.
+   */
+  async inTurn(run: () => Promise<void>): Promise<void> {
+    await this.#turns.run(async () => run());
+  }
+
+  /** Names the current sign-in, whether or not it still works. */
+  getSignIn(): string {
+    // Accounts connected before this key existed have none until they next sign in.
+    return this.ctx.storage.kv.get<string>("signIn") ?? "first";
+  }
+
+  /** Forgets an access token Cloudflare refused before it expired, unless it was replaced since. */
+  dropAccessToken(token: string) {
+    if (this.ctx.storage.kv.get<StoredAccessToken>("accessToken")?.token === token) {
+      this.ctx.storage.kv.delete("accessToken");
+    }
   }
 
   hasRefreshToken() {
@@ -400,7 +474,7 @@ export class UserAccount extends DurableObject<Env> {
       }
     };
     const allowed: boolean[] = [];
-    if (!token || !grantedObservabilityResourcePatterns(scopes)
+    if (!token || !grantedResourcePatterns(scopes)
         .includes(ACCOUNT_OBSERVABILITY_RESOURCE.urlPattern)) {
       allowed.push(...accountIds.map(() => false));
     } else {
@@ -525,13 +599,13 @@ export class GatekeeperUserImpl extends WorkerEntrypoint<Env, GatekeeperUserImpl
       account.getAccessToken().catch(() => null), account.getGrantedScopes(),
     ]);
     const identity = token ? await fetchIdentity(token) : null;
-    const grantedResourceUrlPatterns = grantedObservabilityResourcePatterns(grantedScopes);
+    const grantedResourceUrlPatterns = grantedResourcePatterns(grantedScopes);
     return {
       displayName: identity?.displayName,
       uniqueName: identity?.email,
       avatar: { url: CLOUDFLARE_LOGO_URL },
       grantedResourceUrlPatterns,
-      grantedResourceTypeIds: getGrantedResourceTypeIds({ grantedResourceUrlPatterns }, OBSERVABILITY_RESOURCES),
+      grantedResourceTypeIds: getGrantedResourceTypeIds({ grantedResourceUrlPatterns }, RESOURCES),
     };
   }
 
@@ -543,9 +617,9 @@ export class GatekeeperUserImpl extends WorkerEntrypoint<Env, GatekeeperUserImpl
   }
 
   async ensureResources(resourceUrlPatterns: string[]): Promise<{url?: string}> {
-    resourceUrlPatterns = resourceUrlPatterns.map(value => resourceTypeUrlPattern(OBSERVABILITY_RESOURCES, value));
+    resourceUrlPatterns = resourceUrlPatterns.map(value => resourceTypeUrlPattern(RESOURCES, value));
     const account = this.#account();
-    const grantedPatterns = new Set(grantedObservabilityResourcePatterns(await account.getGrantedScopes()));
+    const grantedPatterns = new Set(grantedResourcePatterns(await account.getGrantedScopes()));
     if (resourceUrlPatterns.every(pattern => grantedPatterns.has(pattern))) return {};
 
     const union = [...new Set([...grantedPatterns, ...resourceUrlPatterns])];
@@ -559,13 +633,20 @@ export class GatekeeperUserImpl extends WorkerEntrypoint<Env, GatekeeperUserImpl
   }
 
   async getSupportedResources(): Promise<SupportedResource[]> {
-    return OBSERVABILITY_RESOURCES;
+    return RESOURCES;
   }
 
   async getGatekeeperClassFor(url: string): Promise<{
     class: DurableObjectClass<Gatekeeper<any>>;
     resource: SupportedResource;
   }> {
+    const workers = parseWorkersResourceUrl(url);
+    if (workers) {
+      const { resource } = workers;
+      const binding = await pin(await connect(this.#account()), workers.binding);
+      const props = { userObjectId: this.ctx.props.userObjectId, binding };
+      return { class: this.ctx.exports.CloudflareWorkersGatekeeper({ props }), resource };
+    }
     const parsed = parseObservabilityResourceUrl(url);
     return {
       class: this.ctx.exports.CloudflareObservabilityGatekeeper({
@@ -588,6 +669,18 @@ export class GatekeeperUserImpl extends WorkerEntrypoint<Env, GatekeeperUserImpl
       return {
         iframeHtml: WORKER_CONFIGURATOR_HTML,
         ui: new RpcStub(new CloudflareWorkerConfiguratorUI(getToken)),
+      };
+    }
+    if (resourceUrlPattern === ACCOUNT_WORKERS_RESOURCE.urlPattern) {
+      return {
+        iframeHtml: WORKERS_ACCOUNT_CONFIGURATOR_HTML,
+        ui: new RpcStub(new CloudflareAccountConfiguratorUI(getToken)),
+      };
+    }
+    if (resourceUrlPattern === WORKER_RESOURCE.urlPattern) {
+      return {
+        iframeHtml: WORKERS_WORKER_CONFIGURATOR_HTML,
+        ui: new RpcStub(new CloudflareDeployedWorkerConfiguratorUI(getToken)),
       };
     }
     throw new Error(`Unsupported Cloudflare resource configurator type: ${resourceUrlPattern}`);
@@ -621,19 +714,27 @@ export class GatekeeperUserImpl extends WorkerEntrypoint<Env, GatekeeperUserImpl
  * access, throwing when it can't tell.
  */
 async function canReadTelemetry(token: string, accountId: string): Promise<boolean> {
-  try {
-    await new CloudflareObservabilityApi(async () => token, accountId).assertAccountTelemetryAccess();
-    return true;
-  } catch (error) {
-    if (deniesAccess(error)) {
-      logger.info("observer denied access to bound telemetry", {
-        event: "observer.denied", status: error.status,
-      });
-      return false;
-    }
-    throw error;
+  const api = new CloudflareObservabilityApi(async () => token, accountId);
+  const failure = await api.assertAccountTelemetryAccess()
+    .then(() => undefined, (error: unknown) => ({ error }));
+  if (!failure) return true;
+  const { error } = failure;
+  if (deniesAccess(error)) {
+    logger.info("observer denied access to bound telemetry", {
+      event: "observer.denied", status: error.status,
+    });
+    return false;
   }
+  // Whoever asked may log this, and Cloudflare's own message can quote what it was sent. So the
+  // error is not attached as the cause either.
+  const reason = error instanceof CloudflareObservabilityApiError
+    ? [`HTTP ${error.status}`, ...error.codes.map((code) => `code ${code}`)].join(", ")
+    : "no answer";
+  throw new Error(`Could not check access to Workers logs (${reason}).`);
 }
+
+/** How many requests a Worker can wait for at once. The runtime holds back the rest. */
+const OPEN_REQUESTS = 6;
 
 /** Vendor-specific verifier methods trusted only after the overseer's same-vendor handoff. */
 export interface CloudflareVerifierApi extends GatekeeperUserVerifier {
@@ -646,6 +747,9 @@ export interface CloudflareVerifierApi extends GatekeeperUserVerifier {
    * determined.
    */
   checkTelemetryAccess(accountIds: string[]): Promise<boolean[]>;
+
+  /** Whether this account can itself read each subresource a Workers connection reported. */
+  canReadWorkers(subresources: string[]): Promise<boolean[]>;
 }
 
 /** Verifies an observer's access using that observer's own Cloudflare credentials. */
@@ -663,6 +767,36 @@ export class CloudflareVerifier extends WorkerEntrypoint<Env, GatekeeperUserImpl
   async checkTelemetryAccess(accountIds: string[]): Promise<boolean[]> {
     const id = this.ctx.exports.UserAccount.idFromString(this.ctx.props.userObjectId);
     return this.ctx.exports.UserAccount.get(id).checkTelemetryAccess(accountIds);
+  }
+
+  async canReadWorkers(subresources: string[]): Promise<boolean[]> {
+    const id = this.ctx.exports.UserAccount.idFromString(this.ctx.props.userObjectId);
+    const account = this.ctx.exports.UserAccount.get(id);
+    const signIn = await connect(account);
+    const check = async (subresource: string) => {
+      const resource = parseSubresource(subresource);
+      if (!resource.logs) return canRead(signIn, resource);
+      // Cloudflare answers a log search 200 while leaving out Workers the caller cannot see, so only
+      // account-wide access proves access to one Worker's. Never from the cache: this is the only check
+      // made before a collaborator is let in, since addObserver() does nothing on this connection.
+      const [allLogs] = await account.checkTelemetryAccess([resource.accountId], false);
+      // Last, because it throws for a lapsed or revoked sign-in. The telemetry check answers "no",
+      // which tells collaborators they lack access when they only need to reconnect.
+      return await canRead(signIn, resource) && allLogs;
+    };
+    // A list can report hundreds of Workers. Only so many requests leave at once, and one that waits
+    // for its turn is already running out of time.
+    const allowed: boolean[] = [];
+    for (let i = 0; i < subresources.length; i += OPEN_REQUESTS) {
+      allowed.push(...await Promise.all(subresources.slice(i, i + OPEN_REQUESTS).map(check)));
+    }
+    // The telemetry check uses whichever sign-in is current, and the user can sign in as someone else
+    // at any point. An answer put together from two sign-ins is nobody's, and an old one is stale.
+    // One that expired meanwhile says nothing about access either, and connect() throws for it.
+    if ((await connect(account)).generation !== signIn.generation) {
+      throw new Error("This Cloudflare connection changed while its access was being checked.");
+    }
+    return allowed;
   }
 }
 

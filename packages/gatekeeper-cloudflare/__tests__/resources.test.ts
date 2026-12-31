@@ -1,15 +1,17 @@
 import { describe, expect, it } from "vitest";
 import {
+  RESOURCES,
   ACCOUNT_OBSERVABILITY_RESOURCE,
   WORKER_OBSERVABILITY_RESOURCE,
   accountObservabilityUrl,
-  grantedObservabilityResourcePatterns,
-  observabilityScopesForResources,
+  grantedResourcePatterns,
+  scopesForResources,
   observabilitySubresourceId,
   parseObservabilityResourceUrl,
   parseObservabilitySubresourceId,
   workerObservabilityUrl,
 } from "../src/resources";
+import { ACCOUNT_WORKERS_RESOURCE, WORKER_RESOURCE } from "../src/workers/resources";
 import { BILLING_SCOPES, persistentScopesForResources } from "../src/oauth";
 
 const ACCOUNT_ID = "0123456789abcdef0123456789abcdef";
@@ -86,26 +88,48 @@ describe("Cloudflare observability subresource IDs", () => {
 describe("Cloudflare observability OAuth scopes", () => {
   it("keeps billing-only connections free of observability access", () => {
     expect(persistentScopesForResources([])).toEqual(BILLING_SCOPES);
-    expect(observabilityScopesForResources([])).toEqual([]);
+    expect(scopesForResources([])).toEqual([]);
   });
 
   it.each([
     { target: "account", patterns: [ACCOUNT_OBSERVABILITY_RESOURCE.urlPattern] },
     { target: "Worker", patterns: [WORKER_OBSERVABILITY_RESOURCE.urlPattern] },
-    { target: "all", patterns: undefined },
+    { target: "no resource, as in onboarding", patterns: undefined },
   ])("requests both observability scopes for $target", ({ patterns }) => {
     const scopes = ["workers-observability.read", "workers-scripts.metadata_read"];
-    expect(observabilityScopesForResources(patterns)).toEqual(scopes);
+    expect(scopesForResources(patterns)).toEqual(scopes);
     expect(persistentScopesForResources(patterns)).toEqual([...BILLING_SCOPES, ...scopes]);
   });
 
+  it.each([
+    { target: "account Workers", patterns: [ACCOUNT_WORKERS_RESOURCE.urlPattern] },
+    { target: "one Worker", patterns: [WORKER_RESOURCE.urlPattern] },
+  ])("adds edit access only for $target", ({ patterns }) => {
+    expect(scopesForResources(patterns)).toEqual([
+      "workers-observability.read", "workers-scripts.metadata_read", "workers-scripts.edit",
+    ]);
+  });
+
+  it("grants the rollback types only with edit access", () => {
+    const read = ["workers-observability.read", "workers-scripts.metadata_read"];
+    const rollback = [ACCOUNT_WORKERS_RESOURCE.urlPattern, WORKER_RESOURCE.urlPattern];
+    expect(grantedResourcePatterns(read)).not.toEqual(expect.arrayContaining(rollback));
+    expect(grantedResourcePatterns([...read, "workers-scripts.edit"]))
+      .toEqual(expect.arrayContaining(rollback));
+    expect(grantedResourcePatterns(["workers-scripts.edit"])).toEqual([]);
+  });
+
+  it("lets a connection turn each type on by itself", () => {
+    expect(RESOURCES.filter(({ grantable }) => !grantable)).toEqual([]);
+  });
+
   it("rejects unknown resource patterns", () => {
-    expect(() => observabilityScopesForResources(["https://example.com/*"]))
+    expect(() => scopesForResources(["https://example.com/*"]))
       .toThrow("Unsupported Cloudflare resource type");
   });
 
   it("grants both resource types with both scopes", () => {
-    expect(grantedObservabilityResourcePatterns(["workers-observability.read", "workers-scripts.metadata_read"]))
+    expect(grantedResourcePatterns(["workers-observability.read", "workers-scripts.metadata_read"]))
       .toEqual([
         ACCOUNT_OBSERVABILITY_RESOURCE.urlPattern,
         WORKER_OBSERVABILITY_RESOURCE.urlPattern,
@@ -113,13 +137,13 @@ describe("Cloudflare observability OAuth scopes", () => {
   });
 
   it("retains only account observability for a legacy grant", () => {
-    expect(grantedObservabilityResourcePatterns(["workers-observability.read"]))
+    expect(grantedResourcePatterns(["workers-observability.read"]))
       .toEqual([ACCOUNT_OBSERVABILITY_RESOURCE.urlPattern]);
   });
 
   it("grants neither resource type without an observability scope", () => {
-    expect(grantedObservabilityResourcePatterns([])).toEqual([]);
-    expect(grantedObservabilityResourcePatterns(BILLING_SCOPES)).toEqual([]);
-    expect(grantedObservabilityResourcePatterns(["workers-scripts.metadata_read"])).toEqual([]);
+    expect(grantedResourcePatterns([])).toEqual([]);
+    expect(grantedResourcePatterns(BILLING_SCOPES)).toEqual([]);
+    expect(grantedResourcePatterns(["workers-scripts.metadata_read"])).toEqual([]);
   });
 });
