@@ -3071,7 +3071,7 @@ async function withAppName(name: string | undefined, run: () => Promise<void>) {
 
 it("tells a room's bot its names and whether it hears every message, leaves the latter out in a direct message, and says neither on a user's own connection", async () => {
   const google = mockGoogle();
-  const bot = {connectionId: expect.stringMatching(UUID), appName: "Cloudflare OS", botName: "Ping Bot"};
+  const bot = {connectionId: expect.stringMatching(UUID), appName: "Cloudflare OS", botName: "Ping Bot", slug: "ping-bot"};
   expect((await metadata(await connection("ada"))).bot).toEqual({...bot, listenAll: false});
   expect((await metadata(await connection("ada", "Ping Bot", undefined, true))).bot).toEqual({...bot, listenAll: true});
   expect(await metadata(await connection("ada", null))).not.toHaveProperty("bot");
@@ -3101,7 +3101,7 @@ it.each([
   mockGoogle();
   await withAppName(name, async () => {
     const mentions = await connection("ada");
-    expect((await metadata(mentions)).bot).toMatchObject({appName, botName: "Ping Bot"});
+    expect((await metadata(mentions)).bot).toMatchObject({appName, botName: "Ping Bot", slug: "ping-bot"});
     await mentions.hooks.chatSubscribe(mentions.facet);
     expect(await mentions.hooks.readHookDescription()).toMatchObject({
       title: `Answer in Google Chat as the ${appName} app`,

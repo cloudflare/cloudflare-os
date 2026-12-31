@@ -1431,6 +1431,7 @@ class ChatSpaceImpl extends ChatRpcTarget implements ChatSpace {
       ...info,
       bot: {
         connectionId: app.connectionId, appName: app.appName, botName: app.displayName,
+        slug: chatBotSlug(app.displayName),
         ...(info.type !== "directMessage" ? { listenAll: app.listenAll } : {}),
       },
     };

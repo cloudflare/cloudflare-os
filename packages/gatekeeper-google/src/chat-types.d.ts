@@ -50,6 +50,8 @@ export type ChatBotInfo = {
   appName: string;
   /** Display name this bot signs its reply cards with. */
   botName: string;
+  /** The `slug:` prefix, without its colon, that addresses this bot directly in a conversation. Its hook registers the same slug. */
+  slug: string;
   /**
    * In a room, whether the connection receives every message (`true`, Always listening) or only
    * `@mention`s (`false`). Omitted in a direct message, where every message goes to the bot.
