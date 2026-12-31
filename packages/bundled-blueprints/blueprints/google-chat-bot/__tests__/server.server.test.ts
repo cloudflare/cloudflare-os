@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { restore } from "cloudflare:workers";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Gadget, type ChatDelivery, type GadgetEnv } from "../files/server.ts";
 import type { GadgetState, GadgetSubscriber } from "../files/lib/protocol.ts";
 
@@ -100,6 +100,7 @@ beforeEach(() => {
   vi.spyOn(console, "error").mockImplementation(() => {});
   vi.spyOn(console, "warn").mockImplementation(() => {});
 });
+afterEach(() => void vi.useRealTimers());
 
 describe("setup", () => {
   it("never registers the hook by waking up, nor asks Google anything", async () => {
@@ -860,6 +861,33 @@ describe("an overheard message", () => {
     await receive(gadget, { text: "help" });
     expect(await outcomes(gadget)).toEqual([["replied", "Every message is answered"], ["error", "Could not queue Google Chat reply"]]);
   });
+
+  it("fails once the model has stalled for 45 seconds, leaving its place in the limit to the retry", async () => {
+    vi.useFakeTimers();
+    const answer = Promise.withResolvers<string>();
+    run.mockReturnValueOnce(answer.promise);
+    const gadget = await setUp();
+    await gadget.updateConfig({ listening: { mode: "all", maxRepliesPerWindow: 1 } });
+    const [handled, failed] = [vi.fn(), vi.fn()];
+    void receive(gadget, { text: "help" }).then(handled, failed);
+    await vi.advanceTimersByTimeAsync(44_999);
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(failed).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(failed).toHaveBeenCalledExactlyOnceWith(new Error("Model request timed out"));
+    expect(handled).not.toHaveBeenCalled();
+    expect(await outcomes(gadget)).toEqual([["error", "Model request timed out"]]);
+    expect(room().seenIds).toEqual([]);
+
+    // Too late to matter. Left unhandled, it would fail the test run.
+    answer.reject(new Error("503"));
+    await vi.advanceTimersByTimeAsync(0);
+
+    await receive(gadget, { text: "help" });
+    expect(reply).toHaveBeenCalledTimes(1);
+    expect(await outcomes(gadget)).toEqual([["replied", "Every message is answered"], ["error", "Model request timed out"]]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
 });
 
 describe("a paused bot", () => {
@@ -970,6 +998,23 @@ describe("a paused bot", () => {
     expect(run).toHaveBeenCalledTimes(1);
     expect(reply).not.toHaveBeenCalled();
     expect(await outcomes(gadget)).toHaveLength(1);
+  });
+
+  it("asks for no retry when the model stalls until it times out, and it was paused meanwhile", async () => {
+    vi.useFakeTimers();
+    run.mockReturnValueOnce(new Promise(() => {}));
+    const gadget = await setUp();
+    const [handled, failed] = [vi.fn(), vi.fn()];
+    void receive(gadget, { prompt: "hi" }).then(handled, failed);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(run).toHaveBeenCalledTimes(1);
+    await gadget.updateConfig({ paused: true });
+    await vi.advanceTimersByTimeAsync(45_000);
+    expect(failed).not.toHaveBeenCalled();
+    expect(handled).toHaveBeenCalledTimes(1);
+    expect(reply).not.toHaveBeenCalled();
+    expect(await outcomes(gadget)).toEqual([["ignored", "Bot is paused"]]);
+    expect(room().seenIds).toEqual(["m1"]);
   });
 
   it("never answers it either when dropping it could not be stored, and the bot restarts before the retry", async () => {

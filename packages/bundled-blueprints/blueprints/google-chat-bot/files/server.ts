@@ -83,6 +83,8 @@ const MAX_ACTIVITY = 100;
 const MAX_SEEN = 500;
 /** How many times a thread's cursor is asked for more, as a batch may come back empty. */
 const MAX_THREAD_BATCHES = 5;
+/** Bounds a stalled model call so one delivery cannot block a room's hook batch. */
+const MODEL_TIMEOUT_MS = 45_000;
 
 // Another conversation or connection may be put in place of this one for a while, as by a draft that
 // is tried and discarded. So what belongs to either is stored under a key of its own, and is there
@@ -440,11 +442,19 @@ export class Gadget extends DurableObject<GadgetEnv> {
 
   async #ask(prompt: ModelPrompt): Promise<string> {
     if (!this.env.LLM) throw new Error("Connect an AI model to this gadget first");
+    const timeout = Promise.withResolvers<never>();
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      timeout.reject(new Error("Model request timed out"));
+    }, MODEL_TIMEOUT_MS);
     try {
-      return await this.env.LLM.run(prompt);
+      return await Promise.race([this.env.LLM.run(prompt), timeout.promise]);
     } catch {
       // A provider's error may quote the prompt, or its whole response, so it is neither logged nor shown.
-      throw new Error("Model request failed");
+      throw new Error(timedOut ? "Model request timed out" : "Model request failed");
+    } finally {
+      clearTimeout(timer);
     }
   }
 
