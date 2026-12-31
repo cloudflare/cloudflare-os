@@ -120,12 +120,14 @@ returns the `ChatBotHook` whose `receiveMessage()` runs the private `#handleInco
 
 - **Facts it should know**: put them in the Team notes (`knowledge`), or bind a source such as a
   Google Doc and add what it returns to the prompt in `#write()`.
-- **Tools and several steps**: swap `LLM` for an `agentSpawner` in `#write()`'s place. Give the
-  spawner the same Google Chat Bot connection. Call the agent with plain data
-  (`{ messageId, threadId, question }`), and await that call, which returns once it is queued. The
-  agent answers with `(await env.GOOGLE_CHAT_BOT.getMessage(messageId)).message.reply(...)` when
-  there is a `threadId`, or `env.GOOGLE_CHAT_BOT.post(...)`. Keep `LLM` for the AI check: a busy
-  room can send hundreds of messages a day, so never start an agent for each one.
+- **Tools and several steps**: hand off to an `agentSpawner` in `#handle()`, after the pause and
+  listening checks, in place of `#write()` and posting. Keep `#write()` model-only: `testMessage()`
+  shares it, and must never queue a real Google Chat post. Give the spawner the same Google Chat Bot
+  connection. Call the agent with plain data (`{ messageId, threadId, question }`), and await that
+  call, which returns once it is queued. The agent answers with
+  `(await env.GOOGLE_CHAT_BOT.getMessage(messageId)).message.reply(...)` when there is a `threadId`,
+  or `env.GOOGLE_CHAT_BOT.post(...)`. Keep `LLM` for the AI check too: a busy room can send hundreds
+  of messages a day, so never start an agent for each one.
 - **Richer cards**: `formatReply()` builds the card options. Chat also takes `fields`, `links` and
   `details` there.
 - **Scheduled posts**: use a Durable Object alarm and `this.env.GOOGLE_CHAT_BOT.post()`.

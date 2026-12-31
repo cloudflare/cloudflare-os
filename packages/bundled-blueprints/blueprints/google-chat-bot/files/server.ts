@@ -408,7 +408,7 @@ export class Gadget extends DurableObject<GadgetEnv> {
             reserved = true;
             this.#pendingReplies++;
           }
-          const thread = config.includeThreadContext ? await this.#readThread(conversation, info, config.maxThreadMessages) : [];
+          const thread = config.includeThreadContext && info.isReply ? await this.#readThread(conversation, info, config.maxThreadMessages) : [];
           // Reading may have taken a while, and there is no use in asking the model for a reply that is dropped.
           if (wasPaused()) outcome = { ignore: "Bot is paused" };
           else outcome = { answer: await this.#write(config, { sender, isReply: info.isReply }, text, thread), reason };
@@ -464,9 +464,10 @@ export class Gadget extends DurableObject<GadgetEnv> {
   }
 
   /**
-   * Has the model answer a message, as what to post. This is the seam for an upgrade from `LLM` to an
-   * `agentSpawner`, with its tools, skills and knowledge bases: replace what happens in here, and
-   * #decide(), the pause checks and the activity log around it stay as they are.
+   * Asks the model for a reply, as what to post. Live replies and testMessage() share it. To upgrade
+   * live replies from `LLM` to an `agentSpawner`, with its tools, skills and knowledge bases, hand off
+   * in #handle() after the pause and listening checks, in place of #write() and posting. Keep this
+   * model-only, so that testMessage() never queues a live post.
    */
   async #write(config: BotConfig, facts: { sender: string; isReply: boolean }, text: string, thread?: ThreadMessage[]): Promise<Reply> {
     const answer = await this.#ask({ systemPrompt: buildSystemPrompt(config), prompt: buildUserPrompt(facts, text, thread) });

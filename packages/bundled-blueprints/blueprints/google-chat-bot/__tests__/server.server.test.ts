@@ -793,6 +793,13 @@ describe("an @mention", () => {
     expect(reply).not.toHaveBeenCalled();
   });
 
+  it("that starts a thread is answered in it, without looking for earlier messages there", async () => {
+    await receive(await setUp(), { prompt: "hi", threadId: "t1", isReply: false });
+    expect(getThread).not.toHaveBeenCalled();
+    expect(reply).toHaveBeenCalledExactlyOnceWith("Sure!", {});
+    expect(post).not.toHaveBeenCalled();
+  });
+
   it("is answered knowing its thread, including the bot's own cards, but not itself", async () => {
     const batches = [
       [],
@@ -802,7 +809,7 @@ describe("an @mention", () => {
     ];
     const dispose = vi.fn();
     getThread.mockResolvedValue({ thread: { listMessages: async () => ({ next: async () => batches.shift(), [Symbol.dispose]: dispose }) }, [Symbol.dispose]: dispose });
-    await receive(await setUp(), { prompt: "what now?" });
+    await receive(await setUp(), { prompt: "what now?", isReply: true });
     const { prompt } = run.mock.calls[0]![0];
     expect(sentThread()).toEqual([{ sender: "Bo", text: "First question" }, { sender: "App", text: "Earlier answer" }]);
     expect(prompt.match(/what now\?/g)).toHaveLength(1);
@@ -814,7 +821,7 @@ describe("an @mention", () => {
     const pages = [[{ info: { id: "m0", text: "Before", cards: [], sender: { name: "Bo", type: "human" } } }], null];
     const listMessages = vi.fn(async () => ({ next: async () => pages.shift() }));
     getThread.mockResolvedValue({ thread: { listMessages } });
-    await receive(await setUp(), { prompt: "what now?", createdAt });
+    await receive(await setUp(), { prompt: "what now?", isReply: true, createdAt });
     expect(listMessages).toHaveBeenCalledExactlyOnceWith({ order: "newestFirst", before: createdAt });
     expect(sentThread()).toEqual([{ sender: "Bo", text: "Before" }]);
   });
@@ -823,7 +830,7 @@ describe("an @mention", () => {
     const pages = [[{ info: { id: "m1", text: "what now?", cards: [] } }, { info: { id: "m0", text: "Before", cards: [], sender: { name: "Bo", type: "human" } } }], null];
     const listMessages = vi.fn(async () => ({ next: async () => pages.shift() }));
     getThread.mockResolvedValue({ thread: { listMessages } });
-    await receive(await setUp(), { prompt: "what now?", createdAt: new Date(0) });
+    await receive(await setUp(), { prompt: "what now?", isReply: true, createdAt: new Date(0) });
     expect(listMessages).toHaveBeenCalledExactlyOnceWith({ order: "newestFirst" });
     expect(sentThread()).toEqual([{ sender: "Bo", text: "Before" }]);
   });
@@ -838,12 +845,12 @@ describe("an @mention", () => {
     getThread.mockResolvedValue({ thread: { listMessages: async () => ({ next: async () => pages.shift() }) } });
     const gadget = await setUp();
     await gadget.updateConfig({ maxThreadMessages: 2 });
-    await receive(gadget, { prompt: "what now?" });
+    await receive(gadget, { prompt: "what now?", isReply: true });
     expect(sentThread()).toEqual([{ sender: "Bo", text: "First" }, { sender: "Bo", text: "Second" }]);
   });
 
   it("is answered even if its thread cannot be read", async () => {
-    await receive(await setUp(), { prompt: "hi" });
+    await receive(await setUp(), { prompt: "hi", isReply: true });
     expect(getThread).toHaveBeenCalled();
     expect(reply).toHaveBeenCalledTimes(1);
   });
@@ -853,7 +860,7 @@ describe("an @mention", () => {
     const stalled = Promise.withResolvers<unknown>();
     getThread.mockReturnValueOnce(stalled.promise);
     const gadget = await setUp();
-    const received = receive(gadget, { prompt: "what now?" });
+    const received = receive(gadget, { prompt: "what now?", isReply: true });
     await vi.advanceTimersByTimeAsync(9_999);
     expect(run).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
@@ -878,7 +885,7 @@ describe("an @mention", () => {
     const next = vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(stalled.promise);
     getThread.mockResolvedValue({ thread: { listMessages: async () => ({ next, [Symbol.dispose]: cursor }) }, [Symbol.dispose]: found });
     const gadget = await setUp();
-    const received = receive(gadget, { prompt: "what now?" });
+    const received = receive(gadget, { prompt: "what now?", isReply: true });
     await vi.advanceTimersByTimeAsync(6_000);
     first.resolve([{ info: { id: "m0", text: "Before", cards: [], sender: { name: "Bo", type: "human" } } }]);
     await vi.advanceTimersByTimeAsync(3_999);
@@ -1104,7 +1111,7 @@ describe("a paused bot", () => {
     vi.useFakeTimers();
     getThread.mockReturnValueOnce(Promise.withResolvers<never>().promise);
     const gadget = await setUp();
-    const received = receive(gadget, { prompt: "hi" });
+    const received = receive(gadget, { prompt: "hi", isReply: true });
     await vi.advanceTimersByTimeAsync(0);
     expect(getThread).toHaveBeenCalledTimes(1);
     await gadget.updateConfig({ paused: true });
