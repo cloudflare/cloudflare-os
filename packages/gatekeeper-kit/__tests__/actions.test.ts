@@ -1122,7 +1122,7 @@ describe("defineActions", () => {
       await expect(actions.reject(id)).resolves.toBeUndefined();
       expect(outcomes).toEqual(["rejected"]);
       expect(journal.get(id)).toBeUndefined();
-      expect(logged).toHaveBeenCalled();
+      expect(JSON.stringify(logged.mock.calls)).toMatch(/reject\.hook\.failed(?!.*cleanup failed)/);
     } finally {
       logged.mockRestore();
     }
@@ -1154,6 +1154,7 @@ describe("defineActions", () => {
       // Dropped, but never silently: each failure is reported for someone to act on.
       expect(logged.mock.calls.map(([entry]) => (entry as { outcome: string }).outcome))
         .toEqual(["applied", "failed"]);
+      expect(JSON.stringify(logged.mock.calls)).not.toContain("cache unreachable");
     } finally {
       logged.mockRestore();
     }
@@ -1378,6 +1379,24 @@ describe("defineActions", () => {
       }
       await actions.reject(id);
       expect([host.ran, journal.get(id)]).toEqual([[], undefined]);
+    });
+
+    it("logs which check failed and how, without the words a provider can have written", async () => {
+      const logged = vi.spyOn(console, "warn").mockImplementation(() => {});
+      try {
+        const { actions, orphan } = withRecover(async () => {
+          throw Object.assign(new TypeError("ERR token=live\n    at live (secret.ts:1:1)"), { status: 503 });
+        });
+        const id = await orphan();
+        await expect(actions.apply(id, { generation: "g1" })).rejects.toThrow("could not be checked");
+        const text = JSON.stringify(logged.mock.calls);
+        expect(text).not.toMatch(/live|secret/);
+        expect(logged.mock.calls[0]![0]).toMatchObject({
+          event: "actions.recover.failed", action: id, error: expect.stringMatching(/^TypeError 503 at .*actions\.test\.ts/),
+        });
+      } finally {
+        logged.mockRestore();
+      }
     });
 
     it("is left out of what a session replays until it is known, since it may have landed", async () => {

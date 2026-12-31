@@ -51,6 +51,20 @@ type ActionLogFields = {
 
 const logger = createLogger<ActionLogFields>({ component: "gatekeeper.actions" });
 
+/**
+ * What a hook's failure is logged as: its class, any status, and where it was thrown. Its message
+ * can quote what a provider answered -- the kit's own git transport does -- and no log may hold that.
+ */
+function hookFailure(error: unknown): string {
+  if (!(error instanceof Error)) return "a value that is no Error";
+  const name = /^\w{1,60}$/.test(error.name) ? error.name : "Error";
+  const { status } = error as { status?: unknown };
+  // The stack opens with the message, which can have lines that look like frames.
+  const said = error.stack?.indexOf(error.message) ?? -1;
+  const at = said < 0 ? undefined : /^\n\s+at (.*)/.exec(error.stack!.slice(said + error.message.length))?.[1];
+  return `${name}${typeof status === "number" ? ` ${status}` : ""}${at === undefined ? "" : ` at ${at}`}`;
+}
+
 // Serialize submissions per journal so pruning cannot remove an in-flight staged record.
 const submissions = new WeakMap<object, SerialTaskQueue>();
 
@@ -315,7 +329,8 @@ export type ActionDefinition<Payload, Host> = {
    * At the provider it must only look, since it can itself be cut short and asked again. An `applied`
    * answer ends the action, so first finish what `apply` would have recorded here, such as
    * `ProvisionalIds.bind()`, in a way that can be repeated. Dependents wait on that. Throw when the provider
-   * cannot be asked now: nothing is settled, and the next apply asks again.
+   * cannot be asked now: nothing is settled, and the next apply asks again. The log gets the
+   * error's class and `status`, never its message, which can quote the provider.
    * @param payload Stored action payload.
    * @param host Bound provider host.
    * @param ctx Durable action context, as `apply` had it.
@@ -810,7 +825,7 @@ export function defineActions<Host, M extends Record<string, unknown>>(
           attributed.error("afterResolve hook failed", {
             event: "actions.afterResolve.failed",
             outcome,
-            error,
+            error: hookFailure(error),
           });
         }
       };
@@ -908,7 +923,7 @@ export function defineActions<Host, M extends Record<string, unknown>>(
           attributed.warn("could not check an interrupted action", {
             event: "actions.recover.failed",
             action: id,
-            error,
+            error: hookFailure(error),
           });
           await resolved("failed");
           throw new Error(APPLY_UNCHECKED_MESSAGE, { cause: error });
@@ -1088,7 +1103,7 @@ export function defineActions<Host, M extends Record<string, unknown>>(
           attributed.warn("reject hook failed; removing the action anyway", {
             event: "actions.reject.hook.failed",
             action: id,
-            error,
+            error: hookFailure(error),
           });
         }
         journal.remove(id);
@@ -1268,7 +1283,7 @@ export function defineActions<Host, M extends Record<string, unknown>>(
             attributed.debug("batch failed; applying its actions one at a time", {
               event: "actions.batch.retried",
               action: run[0]!.id,
-              error,
+              error: hookFailure(error),
             });
             return "retry";
           }
