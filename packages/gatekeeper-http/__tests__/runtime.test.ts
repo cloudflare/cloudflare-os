@@ -87,6 +87,10 @@ it("does not resolve a preview from an unrelated branch", async () => {
   const anchor = queue.submitted[0]!.description.location!.anchor;
   expect(await other.previewChange(anchor)).toEqual({ state: "settled" });
   expect(await author.previewChange(anchor)).not.toEqual({ state: "settled" });
+  // The page that a card opens is on no branch.
+  for (const view of [{ branch: null }, undefined]) {
+    expect(await (await gate.open(queue.stub(), view)).previewChange(anchor)).not.toEqual({ state: "settled" });
+  }
 });
 
 it("does not infer that a lost write failed from a rate-limited retry", async () => {
@@ -1329,6 +1333,44 @@ describe("what a session, a check and a preview may reach", () => {
   });
 });
 
+describe("a waiting change that a read may show", () => {
+  const items = { "GET /items": {}, "GET /item": {}, "PATCH /item": { body: { schema: { type: "object", properties: { title: { type: "string" } } } } } } as any;
+
+  it("is shown when it is approved while the read is under way", async () => {
+    let version = 1, title = "old";
+    let onList = async (): Promise<unknown> => undefined;
+    const { gate, session } = await over({ reads: { "GET /items": everything, "GET /item": everything }, writes: { "PATCH /item": {
+      ...change, subresources: [],
+      state: async (_: unknown, get: any) => (await get("/item")).version,
+      overlay: { "GET /items": (_: unknown, { input }: any) => [{ title: input.body.title }] },
+    } } } as any, items, { fetch: async (request: Request) => {
+      if (request.method === "PATCH") { ({ title } = await request.json() as any); version++; return Response.json({}); }
+      if (new URL(request.url).pathname === "/item") return Response.json({ title, version });
+      const answer = [{ title }];
+      await onList();
+      return Response.json(answer);
+    } });
+    await session.request({ route: "PATCH /item", body: { title: "new" } });
+    onList = () => gate.applyActions(MAIN, [1]);
+    expect((await session.request({ route: "GET /items" })).data).toEqual([{ title: "new" }]);
+    expect(version).toBe(2);
+  });
+
+  it("is left out past the limit, also where `state` takes a failed read for an answer", async () => {
+    const live = new Set<string>();
+    const q = { query: { q: { schema: { type: "string" } } } } as any;
+    const { session } = await over({ reads: { "GET /a": everything, "GET /b": { ...everything, query: ["q"] } }, writes: { "POST /a": {
+      ...change, query: ["q"], subresources: [],
+      state: async ({ query }: any, get: any) => get(`/b?q=${query.q}`).then(() => "there", () => "absent"),
+      overlay: { "GET /a": (live: any, { input }: any) => ({ notes: [...live.notes ?? [], input.query.q] }) },
+    } } } as any, { "GET /a": {}, "GET /b": q, "POST /a": q }, { fetch: async ({ url }: Request) =>
+      new URL(url).pathname === "/a" || live.has(new URL(url).search) ? Response.json({}) : new Response(null, { status: 404 }) });
+    for (let i = 0; i < 12; i++) await session.request({ route: "POST /a", query: { q: `${i}` } });
+    for (let i = 0; i < 12; i++) live.add(`?q=${i}`);
+    expect((await session.request({ route: "GET /a" })).data).toEqual({});
+  });
+});
+
 describe("what was approved is what is sent", () => {
   const rules = { writes: { "POST /a": change } };
   const files = [{ field: "f", name: "a.txt", type: "text/plain", bytes: new TextEncoder().encode("one") }];
@@ -1350,6 +1392,17 @@ describe("what was approved is what is sent", () => {
       .toMatchObject({ retryable: false, message: expect.stringContaining("what it would send has changed") });
     expect(fetch).not.toHaveBeenCalled();
     expect(await now.gate.applyActions(MAIN, [2])).toEqual({ applied: [2] });
+  });
+
+  it("answers though a read made in the background goes on", async () => {
+    const loop = { on: true };
+    const { session } = await over({ reads: { "GET /a": everything } } as any, { "GET /a": {} });
+    const answer = await session.readTogether(async ({ request }: any) => {
+      void (async () => { while (loop.on) await request({ route: "GET /a" }); })().catch(() => {});
+      return { report: { title: "", description: "", subresources: [] }, answer: 1 };
+    });
+    loop.on = false;
+    expect(answer).toBe(1);
   });
 
   it("sends a form under a refreshed token, though each writing has its own boundary", async () => {
@@ -1406,6 +1459,73 @@ describe("what was approved is what is sent", () => {
   });
 });
 
+describe("a change that could not be sent", () => {
+  const files = [{ field: "f", name: "a.txt", type: "text/plain", bytes: new Uint8Array([1]) }];
+  const form = { "POST /a": { body: { form: true, schema: { type: "object", properties: { f: { type: "string", binary: true } } } } } } as any;
+  const stored = (storage: ReturnType<typeof memoryStorage>) => [...storage.kv.list<any>({ prefix: "" })];
+  const start = async (options: object = {}, rule: object = {}) => {
+    const storage = memoryStorage();
+    const fetch = vi.fn(async (_: Request) => Response.json({}));
+    const world = await over({ reads: { "GET /b": everything }, writes: { "POST /a": { ...change, ...rule } } } as any, { ...form, "GET /b": {} }, { storage, fetch, ...options });
+    await world.session.request({ route: "POST /a", files });
+    return { ...world, storage, fetch };
+  };
+  const NAME = /^Request 1, "Add" \(/;
+
+  it("says which one after a reconnect, which stops the newer ones too", async () => {
+    let generation = "1";
+    let away = false;
+    const { gate } = await start({ connect: async () => { if (away) throw new Error("Offline."); return { ...connection, generation }; } });
+    const failure = async () => (await gate.applyActions(MAIN, [1])).failed;
+    away = true;
+    expect(await failure()).toMatchObject({ retryable: true, message: expect.stringMatching(/^Request 1, "Add" \([^)]*\): Not sent\. the Example sign-in could not be read\./) });
+    away = false;
+    generation = "2";
+    for (let again = 0; again < 2; again++) {
+      expect(await failure()).toMatchObject({
+        retryable: false, message: expect.stringMatching(/^Request 1, "Add" \([^)]*\), was not sent: This action was approved under a connection that has since been replaced\./),
+      });
+    }
+  });
+
+  it("is refused for good once its files are gone, and can be tried again when one is not read", async () => {
+    for (const [lose, retryable, words] of [
+      [(value: any) => { if (value?.action) delete value.action.payload.files; return value; }, false, "its files are gone"],
+      [(value: any, key: string) => key.startsWith("http-gate-file:") ? undefined : value, true, "could not be read"],
+    ] as const) {
+      const { gate, storage, fetch } = await start();
+      for (const [key, value] of stored(storage)) {
+        const left = lose(value, key);
+        if (left === undefined) storage.kv.delete(key); else storage.kv.put(key, left);
+      }
+      const { failed } = await gate.applyActions(MAIN, [1]);
+      expect(failed).toMatchObject({ retryable, message: expect.stringMatching(NAME) });
+      expect(failed!.message).toContain(words);
+      expect(fetch).not.toHaveBeenCalled();
+    }
+  });
+
+  it("leaves no files behind once no one can tell what became of it", async () => {
+    const { gate, storage } = await start({ fetch: async () => { throw new Error("lost"); } });
+    const files = () => stored(storage).filter(([key]) => key.startsWith("http-gate-file:")).length;
+    expect(files()).toBeGreaterThan(0);
+    expect((await gate.applyActions(MAIN, [1])).failed).toMatchObject({ outcomeUnknown: true });
+    expect(files()).toBe(0);
+  });
+
+  it("says why the fetch it was given asked nothing, and not what a hook found", async () => {
+    let why: Error | undefined;
+    const { gate } = await start(
+      { fetch: async () => { if (why) throw why; return Response.json({}); } },
+      { check: async (_: unknown, read: any) => { await read("/b"); } },
+    );
+    why = new NotSent("Reconnect Example in Settings");
+    expect((await gate.applyActions(MAIN, [1])).failed).toMatchObject({ retryable: true, message: expect.stringContaining("Reconnect Example in Settings") });
+    why = new Error("private");
+    expect((await gate.applyActions(MAIN, [1])).failed?.message).not.toContain("private");
+  });
+});
+
 describe("an outcome that is known", () => {
   it("is a refused sign-in, though the notice of it never ends", async () => {
     vi.useFakeTimers();
@@ -1444,13 +1564,22 @@ describe("an outcome that is known", () => {
   it.each([204, 205])("is left to `refusedBy` when a %i has no body", async status => {
     const refusedBy = vi.fn(() => undefined);
     const { gate, session } = await over(
-      { writes: { "POST /a": { ...change, refusedBy } } }, { "POST /a": {} },
+      { writes: { "POST /a": { ...change, refusedBy } } }, { "POST /a": { empty: true } },
       { fetch: async () => new Response(null, { status }) },
     );
     await session.request({ route: "POST /a" });
     expect(await gate.applyActions(MAIN, [1])).toEqual({ applied: [1] });
     expect(refusedBy).toHaveBeenCalledWith(undefined);
   });
+  it("is unknown when a 204 has no body and the API says it would have one", async () => {
+    const refusedBy = vi.fn(() => undefined);
+    const { gate, session } = await over({ writes: { "POST /a": { ...change, refusedBy } } }, { "POST /a": {} },
+      { fetch: async () => new Response(null, { status: 204 }) });
+    await session.request({ route: "POST /a" });
+    expect((await gate.applyActions(MAIN, [1])).failed).toMatchObject({ outcomeUnknown: true });
+    expect(refusedBy).not.toHaveBeenCalled();
+  });
+
 });
 
 describe("a refusal that is about no item", () => {

@@ -13,7 +13,7 @@ export type CompiledRoute = {
   query: Record<string, Param>;
   /** Headers the description requires. A request is refused while the connection does not supply them. */
   headers?: string[];
-  /** The description says that a success has no body, so none is shown. */
+  /** The description says that a success has no body, so none is shown. On a change with `refusedBy`: that one may have none. */
   empty?: true;
   /**
    * `type` is the JSON media type to send where it is not `application/json`. `unsentOnly` is for a

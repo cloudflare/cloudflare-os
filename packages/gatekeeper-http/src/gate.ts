@@ -161,6 +161,8 @@ function valuesIn({ path, ...rest }: Input): unknown[] {
 
 /** Requests one read may add to check the waiting changes it shows. A change past them is left out. */
 const MAX_STATE_READS = 10;
+/** How often `readTogether` waits again for reads that others led to. */
+const MAX_ROUNDS = 20;
 const LIMITS: Limits = { maxBodyBytes: 5 * 1024 * 1024, maxFiles: 20 };
 // Not a 401, 403, 408, 429 or 5xx, which clients take as a reason to sign in again or to retry.
 const REFUSED = 422;
@@ -297,10 +299,11 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
     function standing(read: Read, target: string | undefined, answer: unknown): (write: SavedWrite) => Promise<boolean> {
       const live = new Map<string, Promise<unknown>>(target === undefined ? [] : [[target, Promise.resolve(answer)]]);
       let left = MAX_STATE_READS;
+      let denied = 0;
       const once = async (path: string): Promise<unknown> => {
         let found = live.get(path);
         if (!found) {
-          if (left-- <= 0) throw new Error("Too many reads to check what is waiting.");
+          if (left-- <= 0 && ++denied) throw new Error("Too many reads to check what is waiting.");
           live.set(path, found = read(path));
         }
         return structuredClone(await found);
@@ -308,8 +311,10 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
       return async write => {
         const { state } = writes.ruleOf(write.route);
         if (!state) return write.state === undefined;
+        const before = denied;
         try {
-          return canonical(await state(lent(write.input), once as Read, binding)) === write.state;
+          // A hook can take the refused read for an item that is not there.
+          return canonical(await state(lent(write.input), once as Read, binding)) === write.state && denied === before;
         } catch { return false; }
       };
     }
@@ -437,7 +442,8 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
           // Reported anyway, an edit of a private item would keep people from every list it is not in.
           if (canonical(next) === canonical(data)) continue;
           // Asked last, as it can cost a request: only of a change this answer would show.
-          if (!await stands(payload)) continue;
+          // One applied meanwhile moved its own state, and this answer can be from before it.
+          if (!await stands(payload) && ["staged", "pending"].includes(writes.journal.get(id)?.state ?? "")) continue;
           data = next;
           ids.push(...subresources.flatMap(rule => subresourceIds(rule, writes.valuesOf(payload))));
         }
@@ -523,14 +529,19 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
         const collect: Report = async ({ subresources }) => { live(); reads++; subresources?.forEach(id => ids.add(id)); };
         const report = ({ subresources = [], ...rest }: ObservationDescription): Promise<void> =>
           authorize({ ...rest, subresources: [...everyRead, ...ids, ...subresources] });
-        // The answer can hold a read that is still under way, whose IDs the report would lack.
-        const open = new Set<Promise<unknown>>();
-        let over = false;
-        const settle = async (): Promise<void> => {
-          for (let seen = -1; seen !== open.size;) { seen = open.size; await Promise.allSettled(open); }
-          over = true;
-        };
-        const request = (call: GateCall): Promise<GateReply> => {
+        // The answer can hold a read that is still under way, whose IDs the report would lack. One
+      // read can lead to another, but a loop that nobody waits for must not hold up the answer.
+      const open = new Set<Promise<unknown>>();
+      let over = false;
+      const settle = async (): Promise<void> => {
+        for (let seen = -1, round = 0; seen !== open.size && round < MAX_ROUNDS; round++) {
+          seen = open.size;
+          await Promise.allSettled(open);
+        }
+        over = true;
+        await Promise.allSettled(open);
+      };
+      const request = (call: GateCall): Promise<GateReply> => {
           if (over) return Promise.reject(new NotSent("reads made together cannot go on once they are answered"));
           const read = requestWith(call, collect);
           open.add(read);
@@ -561,7 +572,9 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
       pending: () => (live(), writes.customOf(session.pending())) as unknown as (JournalEntry<TaggedAction<M>> & { generation?: string; origin?: string })[],
       observe: description => authorize({ ...description, subresources: [...everyRead, ...description.subresources] }),
       async previewChange(anchor) {
-        const found = await writes.find(anchor, session.undecided());
+        const found = await writes.find(anchor,
+          // The page a card opens belongs to no chat, and has to find the change of any.
+          (branch?.branch ?? null) === null ? writes.journal.listUndecidedAcrossBranches() : session.undecided());
         if (!found) return { state: "settled" };
         const { write, generation } = found;
       const unavailable = (reason: string): ChangePreview => ({ state: "unavailable", reason });

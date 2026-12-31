@@ -124,8 +124,7 @@ export function createWrites(
     `Request ${id}, "${titleOf(write)}" (${write.queuedAt.slice(0, 16).replace("T", " ")} UTC),`;
   /** A later release's card may not read an earlier one's request, which is then refused by name. */
   const titleOf = (write: SavedWrite): string => {
-    const { card } = ruleOf(write.route);
-    try { return sanitizeTitle(card(lent(write.input)).title); } catch { return write.route; }
+    try { return sanitizeTitle(ruleOf(write.route).card(lent(write.input)).title); } catch { return write.route; }
   };
 
   async function describe(write: SavedWrite): Promise<ActionPresentation> {
@@ -197,7 +196,10 @@ export function createWrites(
     if (connection.generation !== generation || baseOf(connection, policy.baseUrl) !== write.base) {
       return stop(`the ${policy.provider} account was disconnected or reconnected after it was asked for`);
     }
-    const files = await Promise.all(write.input.files.map((_, index) => bytesOf(index)));
+    if (write.queuedAt && (write.files ?? []).length !== write.input.files.length) return stop("its files are gone");
+    const files = await Promise.all(write.input.files.map((_, index) => bytesOf(index))).catch(() => {
+      throw new SendFailed("not-sent", `${name} was not sent: a file of it could not be read. If this repeats, deny it and ask for it again.`);
+    });
     // One a custom action makes was built from the policy just now, and nobody approved it alone.
     if (write.queuedAt && write.sends === undefined) stop("it was asked for before this gatekeeper kept what it would send");
     // Written out before any hook runs: one that changes what it is handed must not change what is sent.
@@ -208,7 +210,11 @@ export function createWrites(
     if (write.queuedAt && await digestOf(out, connection) !== write.sends) {
       stop("what it would send has changed since it was asked for");
     }
-    const read = reader(connection, policy, fetch, routes);
+    let stopped: NotSent | undefined;
+    const read = reader(connection, policy, request => fetch(request).catch((error: unknown) => {
+      if (error instanceof NotSent) stopped = error;
+      throw error;
+    }), routes);
     const inScope = async (): Promise<void> => {
       await checkPins(policy, binding, read);
       await checkBounds(rule, compiledFor.get(write.route)!, policy, sentValuesOf(write), read);
@@ -237,7 +243,9 @@ export function createWrites(
       if (error instanceof SendFailed) throw error;
       deps.onError?.(new Error("Approved request check failed."));
       if (error instanceof OutOfBounds) return stop("its item is gone, or is no longer in this connection");
-      // Nothing was sent. The cause can quote what is live, so it is not repeated here.
+      // The `fetch` the gate was given says why it asked nothing. Any other cause can quote what is
+      // live, so it is not repeated here.
+      if (stopped) throw new SendFailed("not-sent", `${name} was not sent: ${stopped.message}.`);
       throw new SendFailed("not-sent", `${name} was not sent: what is live could not be checked. Try again.`);
     }
     let answer: Answer | undefined;
@@ -271,8 +279,8 @@ export function createWrites(
       if (!rule.refusedBy) return { status, data, response };
       let refused: unknown;
       try {
-        // These statuses have no body to read a refusal from. Any other has lost its own.
-        if (data === undefined && status !== 204 && status !== 205) throw new Error("No JSON.");
+        // Only where the API says a success can have no body. Any other lost its own.
+      if (data === undefined && !((status === 204 || status === 205) && compiledFor.get(write.route)?.empty)) throw new Error("No JSON.");
         refused = rule.refusedBy(data as never);
       } catch {
         throw unknown("gave an answer that could not be read");
@@ -317,7 +325,8 @@ export function createWrites(
       await dispatch(name, write, connection, fence?.generation, async index => store.read(write.files![index]!.file), unasked);
     } catch (error) {
       const reason = settled(error, false);
-      if (reason instanceof ActionApplyError) drop(write);
+      // One that is unknown is never sent again either.
+      if (reason instanceof ActionApplyError || reason instanceof ActionOutcomeUnknownError) drop(write);
       throw reason;
     }
     drop(write);
@@ -493,6 +502,18 @@ export function createWrites(
   };
   const pathOf = (write: SavedWrite): string => `${write.base}${write.target.split("?")[0]}`;
 
+  /** A failure stops every newer change too, so it says which one to deny, also where the kit words it. */
+  const named = (result: ApplyActionsResult): ApplyActionsResult => {
+    const { failed } = result;
+    const record = failed && journal.get(failed.action);
+    if (!failed || !record || !isRoute(record)) return result;
+    const name = nameOf(record.action.payload, failed.action);
+    if (failed.message.includes(name)) return result;
+    // The kit refused it before it reached a handler, and says only why.
+    const said = record.undispatched ? `${name} was not sent` : name.replace(/,$/, "");
+    return { ...result, failed: { ...failed, message: `${said}: ${failed.message}` } };
+  };
+
   return {
     journal,
     session: (queue: ActionSessionQueue, branch?: BranchView) => actions.session(queue, branch),
@@ -546,7 +567,7 @@ export function createWrites(
     async applyActions(branch: BranchView, ids: number[], gitCache?: RpcStub<GitCache>): Promise<ApplyActionsResult> {
       const cache = gitCache && { gitCache };
       const connection = await connect().catch((error: Error) => error);
-      if (!(connection instanceof Error)) return actions.applyList(branch, ids, { generation: connection.generation, ...cache });
+      if (!(connection instanceof Error)) return named(await actions.applyList(branch, ids, { generation: connection.generation, ...cache }));
       // Only what still waits was not sent. The journal knows what became of the rest, and an apply
       // the Workshop never heard of has to be acknowledged, connected or not.
       await actions.acknowledgeList(ids);
@@ -554,12 +575,12 @@ export function createWrites(
       for (const id of ids) {
         const record = journal.get(id);
         if (record?.state === "staged" || record?.state === "pending") {
-          return { applied, failed: { action: id, message: `Not sent. ${connection.message}`, retryable: true } };
+          return named({ applied, failed: { action: id, message: `Not sent. ${connection.message}`, retryable: true } });
         }
         // Its own sign-in, so that an unfinished one is asked about again later rather than given up.
         const one = await actions.applyList(branch, [id], { generation: record?.fence?.generation ?? "", ...cache });
         applied.push(...one.applied);
-        if (one.failed) return { ...one, applied };
+        if (one.failed) return named({ ...one, applied });
       }
       return { applied };
     },

@@ -47,8 +47,10 @@ export function call(session: GateCaller, shape: CallShape, request: FormRequest
   } catch (error) {
     return Promise.reject(error);
   }
-  return session.request(sorted).then(({ data, headers }) => {
-    if (shape.change) return data;
+  return session.request(sorted).then(({ data, headers, response }) => {
+    // A session queues a change and answers with its receipt. In a custom action it was sent, and
+    // this is what the provider says of it.
+    if (shape.change && !response) return data;
     return {
       data,
       ...(shape.headers && { headers: Object.fromEntries(shape.headers.flatMap(name => {
