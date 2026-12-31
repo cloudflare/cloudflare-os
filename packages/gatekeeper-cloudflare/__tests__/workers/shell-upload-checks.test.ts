@@ -48,6 +48,29 @@ test("an upload can set a json variable, and nothing the schema does not list", 
   expect(JSON.parse(changes()[0]!.body).bindings).toContainEqual(binding);
 });
 
+test("curl does not upload a file that is missing or empty", async () => {
+  const upload = (setup: string) =>
+    run(
+      `echo 'export default {}' > a.js; ${setup}; curl -sS ` +
+        `-F 'metadata={"main_module":"a.js"};type=application/json' ` +
+        `-F 'a.js=@a.js;type=application/javascript+module' ` +
+        `-F 'page.txt=@page.txt;type=text/plain' ${API}/workers/scripts/api/versions`,
+    );
+  for (const setup of ["true", "touch page.txt"]) {
+    const refused = await upload(setup);
+    expect(refused.stderr).toContain('Not sent: "page.txt" is missing or empty');
+    expect(refused).toMatchObject({ stdout: "", exitCode: 1, submitted: [], files: 0 });
+  }
+  expect((await upload("echo hi > page.txt")).submitted).toHaveLength(1);
+});
+
+test("upload-version can upload an empty file", async () => {
+  const uploaded = await run(
+    "echo 'export default {}' > a.js; touch page.txt; upload-version --worker api a.js page.txt",
+  );
+  expect(uploaded.submitted).toHaveLength(1);
+});
+
 test.each<[string, object]>([
   ["Durable Objects", { migration_tag: "v1" }],
   ["assets", { assets: { config: { html_handling: "none" } } }],

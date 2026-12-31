@@ -186,6 +186,23 @@ async function runCf(args: string[], ctx: ResolvedCommandContext, accountId: str
 }
 
 /**
+ * `curl -F` sends a file it cannot read as an empty one, so a mistyped name would
+ * ask the user to approve an empty module. By now the two look the same, so both
+ * are refused. A form that cannot be read is left for the gate to refuse.
+ */
+async function emptyFile(headers?: HeadersInit, body?: BodyInit): Promise<string | undefined> {
+  const type = new Headers(headers).get("content-type") ?? "";
+  if (!body || !type.toLowerCase().startsWith("multipart/form-data")) return undefined;
+  const form = await new Response(body, { headers: { "content-type": type } })
+    .formData()
+    .catch(() => new FormData());
+  for (const part of form.values()) {
+    if (typeof part !== "string" && part.size === 0) return part.name;
+  }
+  return undefined;
+}
+
+/**
  * The shell's own defaults allow far more than an isolate's 128 MB of memory
  * or the 32 MiB an RPC can return, where a script dies with no useful error.
  */
@@ -257,6 +274,12 @@ export default class Isolate extends WorkerEntrypoint {
       customCommands: [cf, uploadVersion(accountId, send), ...unavailable],
       // For `curl`, whose own time limit is not part of the signal.
       fetch: async (url, { timeoutMs, signal, method, headers, body } = {}) => {
+        const empty = await emptyFile(headers, body);
+        if (empty !== undefined) {
+          throw new Error(
+            `Not sent: "${empty}" is missing or empty. To upload an empty file, use upload-version.`,
+          );
+        }
         const response = await send(
           url,
           { method, headers, body, redirect: "manual", signal },
