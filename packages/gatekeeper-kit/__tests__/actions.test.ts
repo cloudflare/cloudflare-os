@@ -1055,6 +1055,15 @@ describe("defineActions", () => {
     expect(journal.listPending()).toEqual([]);
   });
 
+  it("asks a retention predicate by the text of a kind, which is what a number's key becomes", () => {
+    const asked: string[] = [];
+    defineActions<object, { 7: string }>({ 7: {
+      kind: { tag: "seven", label: "Seven" }, autoApprovable: false, delivery: "await-decision",
+      describe: () => presentation, apply: async () => {},
+    } }, { fence: "none", retainApplied: kind => { asked.push(kind satisfies "7"); return kind === "7"; } });
+    expect(asked).toEqual(["7"]);
+  });
+
   it("dispatches by kind rather than assuming the first definition", async () => {
     const { actions, journal, host } = bind();
     const id = journal.allocate({ kind: "publish", payload: { page: "home" } });
@@ -1325,6 +1334,15 @@ describe("defineActions", () => {
       }
       await actions.reject(id);
       expect([host.ran, journal.get(id)]).toEqual([[], undefined]);
+    });
+
+    it("is left out of what a session replays until it is known, since it may have landed", async () => {
+      const { actions, orphan } = withRecover(async () => { throw new Error("down"); });
+      const session = await actions.session({ submitAction: submitSpy(), holdsAction: async () => true } as never);
+      const id = orphan();
+      const waiting = await session.submit("execute", { sql: "next" }, { fence: { generation: "g1" } });
+      await expect(actions.apply(id, { generation: "g1" })).rejects.toThrow("could not be checked");
+      expect(session.pending().map(entry => entry.id)).toEqual([waiting]);
     });
 
     it("is not asked under another authority, whose view proves nothing", async () => {

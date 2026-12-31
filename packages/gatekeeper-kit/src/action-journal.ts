@@ -50,7 +50,19 @@ type JournalState = "staged" | "pending" | "claimed" | "failed" | "applied";
  * than connection-scoped fencing stores its own stable provider account id here instead, and
  * passes that same id at apply.
  */
-export type ActionFence = { generation: string };
+export type ActionFence = {
+  generation: string;
+  /** Where the staged action would be sent, for a gatekeeper whose connection can change its server. Kept for the handler to compare. */
+  origin?: string;
+};
+
+/**
+ * A fence with only its own fields, since a whole `CredentialRead` may be passed as one.
+ * @param fence Fence to copy.
+ * @returns The copy.
+ */
+export const copyFence = ({ generation, origin }: ActionFence): ActionFence =>
+  ({ generation, ...(origin !== undefined && { origin }) });
 
 /**
  * A stored action. Failed records always include a reason, and classify whether the provider
@@ -291,7 +303,7 @@ export class ActionJournal<A> {
     this.#write(this.#pendingKey(id), {
       state: "staged",
       action,
-      ...(fence ? { fence: { generation: fence.generation } } : {}),
+      ...(fence ? { fence: copyFence(fence) } : {}),
       ...(view ? { view: copyView(view) } : {}),
     });
     return id;
@@ -830,7 +842,7 @@ export class ActionJournal<A> {
       const { state, action, error, fence, view, undispatched, outcome, recoverable } =
         raw as StoredJournalRecord<A>;
       const kept = {
-        ...(fence ? { fence: { generation: fence.generation } } : {}),
+        ...(fence ? { fence: copyFence(fence) } : {}),
         ...(isView(view) ? { view: copyView(view) } : {}),
       };
       if (state === "failed") {

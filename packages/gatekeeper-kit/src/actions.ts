@@ -15,6 +15,7 @@ import type {
 } from "@gadgets/workshop-shared/gatekeeper";
 import {
   ActionJournal,
+  copyFence,
   copyView,
   couldSee,
   type ActionFence,
@@ -106,7 +107,7 @@ function stage<A>(
   },
 ): Promise<number> {
   // Snapshotted before the lane yields, as `submit` does before `describe`.
-  const staged = fence && { generation: fence.generation };
+  const staged = fence && copyFence(fence);
   let lane = submissions.get(journal);
   if (!lane) submissions.set(journal, lane = new SerialTaskQueue());
   let inFlight = submitting.get(journal);
@@ -363,9 +364,10 @@ export type ActionSetOptions<Host, M> = {
   fenceOverrides?: Partial<Record<keyof M, FencePolicy>>;
   /**
    * Keeps applied records for revert or consumer-managed retention. A predicate is resolved once
-   * per declared kind in `defineActions()` so retention cannot fail after a provider write.
+   * per declared kind in `defineActions()` so retention cannot fail after a provider write. It is
+   * given the kind as text, as the journal stores it, even where the key is a number.
    */
-  retainApplied?: boolean | ((kind: keyof M) => boolean);
+  retainApplied?: boolean | ((kind: `${Extract<keyof M, string | number>}`) => boolean);
   /**
    * Handles a completed resolution. Failures are logged and do not change the action outcome.
    * @param host Bound provider host.
@@ -589,7 +591,7 @@ export type ActionSession<M extends Record<string, unknown>> = {
   /**
    * The pending actions this session simulates, in the order to replay them: those submitted
    * before the gatekeeper adopted branches, then staged ones, then this branch's and its
-   * ancestors'. Read it afresh for every read: staging changes under every chat. Replay it in this
+   * ancestors'. One whose apply was cut short is left out: it may have landed already. Read it afresh for every read: staging changes under every chat. Replay it in this
    * order, which is not ID order (`createSimulationView` keeps it with `keepOrder: true`).
    * @returns Projected pending actions visible in this view.
    */
@@ -720,7 +722,7 @@ export function defineActions<Host, M extends Record<string, unknown>>(
     retainByKind.set(
       name,
       typeof options.retainApplied === "function"
-        ? Boolean(options.retainApplied(name as keyof M))
+        ? Boolean(options.retainApplied(name as `${Extract<keyof M, string | number>}`))
         : options.retainApplied === true,
     );
     // Without it apply passes provisional strings to the provider, and the cascade's `unbound`
@@ -1349,7 +1351,7 @@ export function defineActions<Host, M extends Record<string, unknown>>(
         // Snapshotted before the first await: the payload must be the one describe rendered, the
         // fence the connection this call staged under.
         const staged = structuredClone(payload);
-        const pinned = fence && { generation: fence.generation };
+        const pinned = fence && copyFence(fence);
         // Cloned for the same reason as the payload: staging serializes behind the journal's
         // lane, and `describe` may still own what it returned.
         const {
@@ -1411,7 +1413,10 @@ export function defineActions<Host, M extends Record<string, unknown>>(
                   throw error;
                 }
               }),
-            pending: () => journal.listPendingIn(view),
+            // An apply cut short may have landed. Replayed over what the provider now shows, it would
+            // be there twice, so it waits unseen for the next apply to find out.
+            pending: () => journal.listPendingIn(view)
+              .filter(({ id }) => claimedHere.has(id) || journal.get(id)?.state !== "claimed"),
             undecided: () => journal.listUndecidedIn(view),
           };
           return Object.freeze(handle);
