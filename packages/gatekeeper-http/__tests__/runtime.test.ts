@@ -1661,3 +1661,69 @@ it("leaves an answer without a body as it is while a change to it waits", async 
   await session.request({ route: "POST /a" });
   expect(await session.request({ route: "GET /a" })).toMatchObject({ status: 204, data: undefined });
 });
+
+describe("a waiting change whose state has moved", () => {
+  const PATHS = Array.from({ length: 12 }, (_, i) => `/b?q=${i}`);
+  async function world(state: unknown, waiting = 1) {
+    const live: Record<string, unknown> = { "/a": { version: 1 } };
+    const asked: string[] = [];
+    const overlay = { "GET /a": (item: any, { input }: any) => ({ ...item, notes: [...item.notes ?? [], input.query.q] }) };
+    const { session, gate } = await over(
+      { reads: { "GET /a": everything, "GET /b": everything }, writes: { "POST /a": { ...change, query: ["q"], subresources: [], state, overlay } } } as any,
+      { "GET /a": {}, "GET /b": { query: { q: { schema: { type: "string" } } } }, "POST /a": { query: { q: { schema: { type: "string" } } } } },
+      { fetch: async ({ url }) => {
+        const { pathname, search } = new URL(url);
+        asked.push(pathname + search);
+        const answer = live[pathname + search] ?? live[pathname];
+        return answer === undefined ? new Response(null, { status: 500 }) : Response.json(answer);
+      } });
+    for (let i = 0; i < waiting; i++) {
+      live[PATHS[i]!] = { version: 1 };
+      await session.request({ route: "POST /a", query: { q: `${i}` } });
+    }
+    asked.length = 0;
+    return { live, asked, gate, notes: async () => ((await session.request({ route: "GET /a" })).data as any).notes ?? [] };
+  }
+  const own = async (_: unknown, get: any) => (await get("/a")).version;
+  const other = async ({ query }: any, get: any) => (await get(`/b?q=${query.q}`)).version;
+
+  it("is left out of a read, at no request where that read tells", async () => {
+    const { live, asked, notes } = await world(own, 3);
+    expect(await notes()).toEqual(["0", "1", "2"]);
+    live["/a"] = { version: 2 };
+    expect(await notes()).toEqual([]);
+    live["/a"] = { version: 1 };
+    expect(await notes()).toEqual(["0", "1", "2"]);
+    expect(asked).toEqual(["/a", "/a", "/a"]);
+  });
+
+  it("is told apart from others by its own item, or left out while that cannot be read", async () => {
+    const { live, notes } = await world(other, 3);
+    live[PATHS[1]!] = { version: 2 };
+    expect(await notes()).toEqual(["0", "2"]);
+    delete live[PATHS[0]!];
+    expect(await notes()).toEqual(["2"]);
+  });
+
+  it("costs a read no more than ten requests", async () => {
+    const { asked, notes } = await world(other, 12);
+    expect(await notes()).toHaveLength(10);
+    expect(asked).toHaveLength(11);
+  });
+
+  it("cannot change the answer it reads", async () => {
+    const { notes } = await world(async (_: unknown, get: any) => {
+      const item = await get("/a");
+      const { version } = item;
+      item.version = "changed";
+      return version;
+    }, 2);
+    expect(await notes()).toEqual(["0", "1"]);
+  });
+
+  it("asks nothing for one that has no state", async () => {
+    const { asked, notes } = await world(undefined, 2);
+    expect(await notes()).toEqual(["0", "1"]);
+    expect(asked).toEqual(["/a"]);
+  });
+});

@@ -19,7 +19,7 @@ import { encodeBody, fillPath, MissingValue, misnamed, parseRequest, subresource
 import { canonical } from "./schema";
 import { baseOf, follow, isJsonType, isLimited, NotSent, passedHeaders, saysMissing, send, type Connection, type Fetch, type ProviderResponse } from "./send";
 import {
-  asPending, createWrites, lent, parse, pendingId, PENDING_ID, providerDetail, refusalBody, whileAsked, type GateDeps, type QueuedWrite,
+  asPending, createWrites, lent, parse, pendingId, PENDING_ID, providerDetail, refusalBody, whileAsked, type GateDeps, type QueuedWrite, type SavedWrite,
 } from "./writes";
 
 export { NotSent, type Connection, type Fetch, type ProviderResponse } from "./send";
@@ -159,6 +159,8 @@ function valuesIn({ path, ...rest }: Input): unknown[] {
   return [...Object.values(path).flatMap(value => String(value).split("/")), ...leaves(rest)];
 }
 
+/** Requests one read may add to check the waiting changes it shows. A change past them is left out. */
+const MAX_STATE_READS = 10;
 const LIMITS: Limits = { maxBodyBytes: 5 * 1024 * 1024, maxFiles: 20 };
 // Not a 401, 403, 408, 429 or 5xx, which clients take as a reason to sign in again or to retry.
 const REFUSED = 422;
@@ -287,6 +289,31 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
       return refusal(why);
     }
 
+    /**
+     * Whether a waiting change could still be sent, as far as its `state` tells: approving one whose
+     * state has moved sends nothing, so no read shows it as if it would happen. The changes of one
+     * answer share their reads, which begin with that answer. One that cannot be checked does not stand.
+     */
+    function standing(read: Read, target: string | undefined, answer: unknown): (write: SavedWrite) => Promise<boolean> {
+      const live = new Map<string, Promise<unknown>>(target === undefined ? [] : [[target, Promise.resolve(answer)]]);
+      let left = MAX_STATE_READS;
+      const once = async (path: string): Promise<unknown> => {
+        let found = live.get(path);
+        if (!found) {
+          if (left-- <= 0) throw new Error("Too many reads to check what is waiting.");
+          live.set(path, found = read(path));
+        }
+        return structuredClone(await found);
+      };
+      return async write => {
+        const { state } = writes.ruleOf(write.route);
+        if (!state) return write.state === undefined;
+        try {
+          return canonical(await state(lent(write.input), once as Read, binding)) === write.state;
+        } catch { return false; }
+      };
+    }
+
     async function answerRead(connection: Connection, parsed: Parsed, rule: ReadRule<unknown, unknown>, authorize: Report, seen: Seen): Promise<Response> {
       // Listed before the provider is asked: a change approved while this read runs then shows for a
       // moment as both, never as neither, which would have the caller ask for it again.
@@ -397,17 +424,20 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
         await checkBounds(rule, parsed.compiled, policy, { ...values, response: data ?? null }, read);
         // From the answer as it came: an overlay can move an item elsewhere, and hiding can hide an ID.
         ids = reportedIds(rule.subresources, values, data);
+        const stands = standing(read, parsed.compiled.route.startsWith("GET ") && !rule.redirectTo ? parsed.target : undefined, data);
         for (const { id, action: { payload } } of waiting) {
           // One left over from an earlier release, whose route is gone. It is refused when it is applied.
           if (!own(policy.writes ?? {}, payload.route)) continue;
           const { overlay = {}, subresources = [] } = writes.ruleOf(payload.route);
           const show = own(overlay, parsed.compiled.route) as ((...given: unknown[]) => unknown) | undefined;
           // An answer without a body has nothing to change, and its status allows none.
-        if (!show || data === undefined || !agrees(payload.input.path, parsed.input.path)) continue;
+          if (!show || data === undefined || !agrees(payload.input.path, parsed.input.path)) continue;
           const copy = structuredClone(data);
           const next = show(copy, structuredClone(asPending(id, payload)), structuredClone(parsed.input)) ?? copy;
           // Reported anyway, an edit of a private item would keep people from every list it is not in.
           if (canonical(next) === canonical(data)) continue;
+          // Asked last, as it can cost a request: only of a change this answer would show.
+          if (!await stands(payload)) continue;
           data = next;
           ids.push(...subresources.flatMap(rule => subresourceIds(rule, writes.valuesOf(payload))));
         }
