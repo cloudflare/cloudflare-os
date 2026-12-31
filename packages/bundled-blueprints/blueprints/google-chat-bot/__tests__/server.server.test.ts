@@ -775,6 +775,52 @@ describe("an @mention", () => {
     expect(getThread).toHaveBeenCalled();
     expect(reply).toHaveBeenCalledTimes(1);
   });
+
+  it("is answered without its thread once that has stalled for 10 seconds, and releases it if it comes later", async () => {
+    vi.useFakeTimers();
+    const stalled = Promise.withResolvers<unknown>();
+    getThread.mockReturnValueOnce(stalled.promise);
+    const gadget = await setUp();
+    const received = receive(gadget, { prompt: "what now?" });
+    await vi.advanceTimersByTimeAsync(9_999);
+    expect(run).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await received;
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(sentThread()).toBeUndefined();
+    expect(reply).toHaveBeenCalledExactlyOnceWith("Sure!", {});
+    expect(await outcomes(gadget)).toEqual([["replied", "Mentioned the bot"]]);
+    expect(console.warn).toHaveBeenCalledExactlyOnceWith("Could not read the thread");
+    expect(vi.getTimerCount()).toBe(0);
+
+    const dispose = vi.fn();
+    stalled.resolve({ thread: {}, [Symbol.dispose]: dispose });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(dispose).toHaveBeenCalledTimes(1);
+  });
+
+  it("is answered knowing what was read of its thread within 10 seconds in all, and releases the rest", async () => {
+    vi.useFakeTimers();
+    const [found, cursor, late] = [vi.fn(), vi.fn(), vi.fn()];
+    const [first, stalled] = [Promise.withResolvers<unknown>(), Promise.withResolvers<unknown>()];
+    const next = vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(stalled.promise);
+    getThread.mockResolvedValue({ thread: { listMessages: async () => ({ next, [Symbol.dispose]: cursor }) }, [Symbol.dispose]: found });
+    const gadget = await setUp();
+    const received = receive(gadget, { prompt: "what now?" });
+    await vi.advanceTimersByTimeAsync(6_000);
+    first.resolve([{ info: { id: "m0", text: "Before", cards: [], sender: { name: "Bo", type: "human" } } }]);
+    await vi.advanceTimersByTimeAsync(3_999);
+    expect(next).toHaveBeenCalledTimes(2);
+    expect(run).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await received;
+    expect(sentThread()).toEqual([{ sender: "Bo", text: "Before" }]);
+    expect(await outcomes(gadget)).toEqual([["replied", "Mentioned the bot"]]);
+
+    stalled.resolve(Object.assign([], { [Symbol.dispose]: late }));
+    await vi.advanceTimersByTimeAsync(0);
+    for (const dispose of [found, cursor, late]) expect(dispose).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("a delivery that is repeated", () => {
@@ -961,6 +1007,22 @@ describe("a paused bot", () => {
     await gadget.updateConfig({ paused: false });
     await receive(gadget, { id: "m2", text: "help" });
     expect(reply).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not ask the model when it was paused and resumed while the thread was still being read", async () => {
+    vi.useFakeTimers();
+    getThread.mockReturnValueOnce(Promise.withResolvers<never>().promise);
+    const gadget = await setUp();
+    const received = receive(gadget, { prompt: "hi" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(getThread).toHaveBeenCalledTimes(1);
+    await gadget.updateConfig({ paused: true });
+    await gadget.updateConfig({ paused: false });
+    await vi.advanceTimersByTimeAsync(10_000);
+    await received;
+    expect(run).not.toHaveBeenCalled();
+    expect(reply).not.toHaveBeenCalled();
+    expect(await outcomes(gadget)).toEqual([["ignored", "Bot is paused"]]);
   });
 
   it("drops a reply that was paused and resumed while still being written", async () => {

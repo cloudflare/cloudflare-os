@@ -109,7 +109,10 @@ export function createSetup(onRegister: () => Promise<void>, onEnsure: () => Pro
   const app = step(appTitle, [appHint]);
 
   const outlook = el("p", { class: "fine" });
+  // One of these shows.
   const hookTitle = el("strong");
+  const hookNamed = el("span", {}, ["\"", hookTitle, "\""]);
+  const hookUnnamed = el("span", {}, "this bot's Google Chat hook");
   const testMessage = el("code");
   const mention = el("strong");
   const chatLink = externalLink("btn", ["Open Google Chat", icon("external")]);
@@ -118,7 +121,7 @@ export function createSetup(onRegister: () => Promise<void>, onEnsure: () => Pro
     el("code", {}, "slug:"), " after the mention. Mention the app with \"help\" to list them.",
   ]);
   const turnOn = el("div", { class: "turn-on" }, [
-    el("p", {}, ["Open Automations in this workspace and switch on \"", hookTitle, "\". Then send this in Google Chat. This step is done when it arrives."]),
+    el("p", {}, ["Open Automations in this workspace and switch on ", hookNamed, hookUnnamed, ". Then send this in Google Chat. This step is done when it arrives."]),
     el("div", { class: "copy-row" }, [testMessage, copyButton(testMessage), chatLink]),
     mentioning,
   ]);
@@ -163,8 +166,8 @@ export function createSetup(onRegister: () => Promise<void>, onEnsure: () => Pro
       const connected = setup.chatConnected && setup.modelConnected;
       const active = phase === "active";
       const direct = setup.space?.type === "directMessage";
-      const appName = setup.space?.appName || DEFAULT_APP_NAME;
-      const how = `In Google Chat, open the space's menu, choose Apps & integrations, and add ${appName}. We can only tell that it worked once a message arrives.`;
+      // Each deployment names its app, so until the connection has said which it is, it goes unnamed.
+      const appName = setup.space ? setup.space.appName || DEFAULT_APP_NAME : undefined;
       const hooked = setup.hookRegisteredAt !== null;
       mode.textContent = describeMode(setup.space);
 
@@ -174,9 +177,12 @@ export function createSetup(onRegister: () => Promise<void>, onEnsure: () => Pro
       connections.set(connected ? "done" : "current");
 
       app.element.hidden = direct;
-      appTitle.textContent = `Add the ${appName} app`;
+      appTitle.textContent = appName ? `Add the ${appName} app` : "Add the Google Chat app";
       if (active) appHint.textContent = "The app is there: messages are arriving.";
-      else appHint.textContent = setup.space ? how : `If connecting a room or group chat, add the ${appName} app to it (not needed for 1:1 DMs). ${how}`;
+      else {
+        const first = appName ? "" : "If connecting a room or group chat, add your deployment's Google Chat app to it first (not needed for 1:1 DMs). ";
+        appHint.textContent = `${first}In Google Chat, open the space's menu, choose Apps & integrations, and add ${appName ?? "the app"}. We can only tell that it worked once a message arrives.`;
+      }
       const pending = connected ? "current" : "todo";
       app.set(active ? "done" : pending);
 
@@ -193,16 +199,18 @@ export function createSetup(onRegister: () => Promise<void>, onEnsure: () => Pro
       missing = setup.chatConnected && !hooked;
 
       // What Automations calls it depends on the connection's mode.
-      hookTitle.textContent = setup.space?.listenAll ? "Listen to every message in a Google Chat conversation" : `Answer in Google Chat as the ${appName} app`;
+      if (appName) hookTitle.textContent = setup.space?.listenAll ? "Listen to every message in a Google Chat conversation" : `Answer in Google Chat as the ${appName} app`;
+      hookNamed.hidden = !appName;
+      hookUnnamed.hidden = !!appName;
       outlook.replaceChildren(...(active
         ? [HISTORY_NOTE]
         : setup.lastDeliveryAt === null
           ? ["The bot's first reply may wait for your approval."]
           : ["The last message arrived ", timeAgo(setup.lastDeliveryAt), ", before this hook was registered."]));
       mentioning.hidden = direct;
-      mention.textContent = `@${appName}`;
+      mention.textContent = appName ? `@${appName}` : "the app";
       // In a direct message there is nobody else to tell the bot from.
-      testMessage.textContent = direct ? "What can you help me with?" : `@${appName} what can you help me with?`;
+      testMessage.textContent = direct || !appName ? "What can you help me with?" : `@${appName} what can you help me with?`;
       const url = chatUrl(setup.space);
       if (url) chatLink.href = url;
       setHidden(chatLink, !url, enableTitle);

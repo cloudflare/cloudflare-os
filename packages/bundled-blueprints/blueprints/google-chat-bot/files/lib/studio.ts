@@ -277,11 +277,10 @@ export function createSettings(draft: ConfigDraft, { onTest, onUpgrade, onRefres
   return {
     studio,
     listening,
-    update({ setup }: GadgetState) {
-      const connected = setup.space?.id ?? spaceId;
-      // Even while the user is typing there: what it holds was written for the last conversation.
-      if (spaceId && connected !== spaceId) knowledge.set(draft.config.knowledge, true);
-      spaceId = connected;
+    update({ setup }: GadgetState, activeSpaceId: string | undefined) {
+      // Even while the user is typing there: what it holds may be the last conversation's.
+      if (activeSpaceId !== spaceId) knowledge.set(draft.config.knowledge, true);
+      spaceId = activeSpaceId;
       // Until it is known which conversation's they are, they are not shown, and must not be written over.
       const checking = setup.chatConnected && !setup.space;
       knowledge.input.disabled = checking;

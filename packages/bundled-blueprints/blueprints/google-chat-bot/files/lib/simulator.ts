@@ -119,7 +119,7 @@ export function createSimulator(run: (input: PreviewInput) => Promise<PreviewRes
   /** Whether the user picked the mode, which then no longer follows the connection's. */
   let modeChosen = false;
   let space: SpaceSummary | null = null;
-  /** The conversation last known, which stays while the server checks which is connected. */
+  /** The conversation the preview is for, which `space` does not say while the server checks which is connected. */
   let spaceId: string | undefined;
   /** Grows with every run and every change to the message, so that a result is only ever shown beside what it is of. */
   let runSeq = 0;
@@ -228,14 +228,14 @@ export function createSimulator(run: (input: PreviewInput) => Promise<PreviewRes
   return {
     content,
     prompt: () => input.value,
-    update(nextSpace: SpaceSummary | null) {
-      if (spaceId && nextSpace && nextSpace.id !== spaceId) {
+    update(nextSpace: SpaceSummary | null, activeSpaceId: string | undefined) {
+      if (spaceId && activeSpaceId !== spaceId) {
         // It was written with the last conversation's notes, and under its names.
         if (stage.contains(document.activeElement)) input.focus({ preventScroll: true });
         discard();
       }
       space = nextSpace;
-      spaceId = space?.id ?? spaceId;
+      spaceId = activeSpaceId;
       for (const [label, name] of [[names.app, space?.appName || DEFAULT_APP_NAME], [names.bot, space?.botName || "Your bot"]] as const) {
         // Only when it changed, as a screen reader says what does on the stage.
         if (label.textContent !== name) label.textContent = name;

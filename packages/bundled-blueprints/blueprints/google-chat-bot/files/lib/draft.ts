@@ -1,6 +1,6 @@
 // The settings as this page shows them: the server's, with edits on top that are saved shortly
 // after the last one. An edit is never lost to a failed save or to another tab's change. Only team
-// notes are dropped, when another conversation is connected: they were written for the last one.
+// notes are dropped, when another conversation or none is connected: they were written for the last one.
 // Instructions put in by a click, from a template or by Undo, give way to newer ones instead.
 
 import { normalizeConfigPatch } from "./bot.ts";
@@ -30,8 +30,10 @@ export class ConfigDraft {
   readonly #onStatus: (status: SaveStatus) => void;
   /** The settings as the server last sent them. */
   #received: BotConfig;
-  /** The conversation edits are made for, once one is known. */
+  /** The conversation edits are made for, from when it is known until it is disconnected. */
   #spaceId: string | undefined;
+  /** Grows each time that conversation is left, so that a save begun in it brings none of its notes back. */
+  #spaceEpoch = 0;
   /** The edits on their way to the server, and those made since. */
   #sending: BotConfigPatch | undefined;
   #unsaved: BotConfigPatch | undefined;
@@ -67,12 +69,13 @@ export class ConfigDraft {
     void this.flush().catch(() => {});
   }
 
-  /** Takes the server's settings for `spaceId`, under the edits made here that it does not have yet. */
+  /** Takes the server's settings for `spaceId`, if one is connected, under the edits made here that it does not have yet. */
   receive(config: BotConfig, spaceId: string | undefined): void {
-    const moved = this.#spaceId !== undefined && spaceId !== undefined && spaceId !== this.#spaceId;
+    const moved = this.#spaceId !== undefined && spaceId !== this.#spaceId;
     const unsaved = this.#unsaved;
-    this.#spaceId = spaceId ?? this.#spaceId;
+    this.#spaceId = spaceId;
     if (moved) {
+      this.#spaceEpoch++;
       this.#sending = this.#sending && withoutNotes(this.#sending);
       this.#unsaved = unsaved && withoutNotes(unsaved);
     }
@@ -115,23 +118,23 @@ export class ConfigDraft {
       const edits = this.#unsaved;
       const replacement = edits ? undefined : this.#replacement;
       const patch = edits ?? replacement!;
-      const spaceId = this.#spaceId;
+      const epoch = this.#spaceEpoch;
       this.#sending = edits;
       this.#unsaved = undefined;
       this.#sent = patch.instructions !== undefined ? normalizeConfigPatch(this.#received, patch).instructions : undefined;
       this.#onStatus("saving");
       try {
-        const saved = await this.#save(patch, spaceId, replacement === undefined ? undefined : this.#base);
+        const saved = await this.#save(patch, this.#spaceId, replacement === undefined ? undefined : this.#base);
         this.#sending = undefined;
         // Unless another click replaced it meanwhile.
         if (this.#replacement === replacement) this.#replacement = undefined;
-        this.#take(saved);
+        this.#take(epoch === this.#spaceEpoch ? saved : { ...saved, knowledge: this.#received.knowledge });
         this.#sent = undefined;
       } catch (error) {
         this.#sending = undefined;
         this.#sent = undefined;
-        // Another conversation was connected meanwhile: the rest is saved without the notes.
-        const moved = spaceId !== undefined && spaceId !== this.#spaceId;
+        // Another conversation or none was connected meanwhile: the rest is saved without the notes.
+        const moved = epoch !== this.#spaceEpoch;
         const kept = edits && moved ? withoutNotes(edits) : edits;
         if (kept) this.#unsaved = merge(kept, this.#unsaved ?? {});
         this.#show();

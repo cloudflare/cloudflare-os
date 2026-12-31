@@ -167,6 +167,8 @@ function createBar(tabs: HTMLElement, { onStatus, onPause }: BarActions) {
 /** Opens the page. `ready` settles once the server's first state is on it. */
 function start(gadget: GadgetStub, host: GadgetHost | undefined): { ready: Promise<void>; goTo(anchor: string): boolean } {
   let state: GadgetState;
+  /** The connected conversation. The last one stands while the server checks which it is, but not once there is none. */
+  let activeSpaceId: string | undefined;
   let draft: ConfigDraft | undefined;
   let closed = false;
   let update = (): void => {};
@@ -176,8 +178,9 @@ function start(gadget: GadgetStub, host: GadgetHost | undefined): { ready: Promi
   // The one way state reaches the page: every change, this page's own included, comes back here.
   const apply = (next: GadgetState): void => {
     state = next;
+    activeSpaceId = state.setup.chatConnected ? (state.setup.space?.id ?? activeSpaceId) : undefined;
     if (!draft) build();
-    draft!.receive(state.config, state.setup.space?.id);
+    draft!.receive(state.config, activeSpaceId);
     update();
   };
 
@@ -249,9 +252,9 @@ function start(gadget: GadgetStub, host: GadgetHost | undefined): { ready: Promi
     update = () => {
       bar.update(state);
       tabs.setBadge("setup", setup.update(state));
-      settings.update(state);
-      simulator.update(state.setup.space);
-      activity.update(state);
+      settings.update(state, activeSpaceId);
+      simulator.update(state.setup.space, activeSpaceId);
+      activity.update(state, activeSpaceId);
       countUnread();
       // Where the page opens, and where it goes if the bot turns out to need setting up again, as when
       // the server has just found another conversation connected.

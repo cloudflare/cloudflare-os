@@ -3,7 +3,7 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { GadgetFocus, GadgetHost } from "@gadgets/bundled-blueprints/libraries/ui/client";
 import app from "../files/client.ts";
 import { defaultConfig, LIMITS, normalizeConfigPatch, sliceActivityPage, TEMPLATES, TEST_SAMPLES } from "../files/lib/bot.ts";
-import type { ActivityEntry, ActivityFilter, ActivityOutcome, BotConfigPatch, GadgetState, GadgetStub, GadgetSubscriber, PreviewInput, PreviewResult, SetupState } from "../files/lib/protocol.ts";
+import type { ActivityEntry, ActivityFilter, ActivityOutcome, BotConfig, BotConfigPatch, GadgetState, GadgetStub, GadgetSubscriber, PreviewInput, PreviewResult, SetupState } from "../files/lib/protocol.ts";
 
 const SPACE = { id: "spaces/A", connectionId: "conn1", name: "Launch room", type: "space" as const, url: "https://chat.google.com/room/A", memberCount: 4 };
 const PREVIEW: PreviewResult = { outcome: "replied", reason: "Mentioned the bot", replyText: "Hi", cardOptions: {}, latencyMs: 1234, decisionSteps: [{ label: "Mentioned the bot", passed: true }] };
@@ -225,6 +225,24 @@ describe("setup", () => {
     expect(document.querySelectorAll(".step h3")[1]!.textContent).toBe(`Add the ${name} app (done)`);
   });
 
+  it.each([false, true])("names no app until the connection says which it is (connected: %j)", async (chatConnected) => {
+    const gadget = await open(unregistrable({ chatConnected }));
+    const hook = () => $(".turn-on p > span:not([hidden])").textContent;
+    expect($("#panel-setup").textContent).not.toContain("Cloudflare OS");
+    expect(appStep()).toContain("Add the Google Chat app");
+    expect(appStep()).toContain("add your deployment's Google Chat app to it first");
+    expect(hook()).toBe("this bot's Google Chat hook");
+    expect($(".turn-on .fine strong").textContent).toBe("the app");
+    expect($(".copy-row code").textContent).toBe("What can you help me with?");
+
+    await gadget.change({ setup: { ...ACTIVE, lastDeliveryAt: null, space: { ...SPACE, appName: "Acme Bot" } } });
+    expect($("#panel-setup").textContent).not.toContain("Cloudflare OS");
+    expect(appStep()).toContain("Add the Acme Bot app");
+    expect(hook()).toBe("\"Answer in Google Chat as the Acme Bot app\"");
+    expect($(".turn-on .fine strong").textContent).toBe("@Acme Bot");
+    expect($(".copy-row code").textContent).toBe("@Acme Bot what can you help me with?");
+  });
+
   it("asks for a hook registered again to be turned on, and still says when a message last arrived", async () => {
     await open(fakeGadget(ACTIVE));
     expect(steps()[2]).toBe("done");
@@ -240,7 +258,7 @@ describe("setup", () => {
     const snippet = () => $(".copy-row code").textContent;
     const link = $<HTMLAnchorElement>(".copy-row a");
     const connect = (space: SetupState["space"]) => gadget.change({ setup: { chatConnected: true, modelConnected: true, hookRegisteredAt: 1, lastDeliveryAt: null, space } });
-    expect(snippet()).toBe("@Cloudflare OS what can you help me with?");
+    expect(snippet()).toBe("What can you help me with?");
     expect(link.hidden).toBe(true);
     await connect(SPACE);
     expect(snippet()).toBe("@Cloudflare OS what can you help me with?");
@@ -991,6 +1009,89 @@ describe("the settings", () => {
     });
   });
 
+  describe("team notes once the conversation they were for is disconnected", () => {
+    const disconnected = {
+      config: { ...defaultConfig(), knowledge: "Refunds take a week." },
+      setup: { chatConnected: false, modelConnected: true, hookRegisteredAt: null, lastDeliveryAt: null, space: null },
+    };
+
+    it.each([false, true])("are dropped, even from the field in use, and other edits are kept (on their way: %j)", async (sent) => {
+      const gadget = await open(fakeGadget(ACTIVE));
+      const refused = Promise.withResolvers<never>();
+      if (sent) gadget.updateConfig.mockReturnValueOnce(refused.promise);
+      // Picked by the user, so that the page does not go to Setup.
+      await click("Studio");
+      type(labelled("Card footer"), "AI");
+      type(notes(), "The launch is on Friday.");
+      if (sent) await vi.waitFor(() => expect(gadget.updateConfig).toHaveBeenCalled(), { timeout: 2000 });
+      await gadget.change(disconnected);
+      expect(document.activeElement).toBe(notes());
+      expect(notes().value).toBe("Refunds take a week.");
+      refused.promise.catch(() => {});
+      refused.reject(new Error("Connected conversation changed"));
+      await settle();
+      await saved();
+      expect(gadget.updateConfig.mock.calls).toEqual([
+        ...(sent ? [[{ notice: "AI", knowledge: "The launch is on Friday." }, "spaces/A", undefined]] : []),
+        [{ notice: "AI" }, undefined, undefined],
+      ]);
+      expect(notes().value).toBe("Refunds take a week.");
+    });
+
+    it.each([true, false])("do not come back when their save ends late, even once it is connected again (stored: %j)", async (stored) => {
+      const gadget = await open(fakeGadget(ACTIVE));
+      const late = Promise.withResolvers<BotConfig>();
+      gadget.updateConfig.mockReturnValueOnce(late.promise);
+      type(labelled("Card footer"), "AI");
+      type(notes(), "The launch is on Friday.");
+      await vi.waitFor(() => expect(gadget.updateConfig).toHaveBeenCalled(), { timeout: 2000 });
+      await gadget.change(disconnected);
+      if (stored) late.resolve({ ...defaultConfig(), notice: "AI", knowledge: "The launch is on Friday." });
+      else {
+        await gadget.change({ setup: ACTIVE });
+        late.reject(new Error("offline"));
+      }
+      await settle();
+      await saved();
+      expect(gadget.updateConfig.mock.calls).toEqual([
+        [{ notice: "AI", knowledge: "The launch is on Friday." }, "spaces/A", undefined],
+        ...(stored ? [] : [[{ notice: "AI" }, "spaces/A", undefined]]),
+      ]);
+      expect([notes().value, labelled<HTMLInputElement>("Card footer").value]).toEqual(["Refunds take a week.", "AI"]);
+    });
+
+    it("give way to those of the next one connected, even in the field in use", async () => {
+      const gadget = await open(fakeGadget(ACTIVE));
+      await click("Studio");
+      type(notes(), "The launch is on Friday.");
+      await gadget.change(disconnected);
+      await gadget.change({ config: { ...defaultConfig(), knowledge: "Ask in #support." }, setup: { ...ACTIVE, space: { ...SPACE, id: "spaces/B" } } });
+      expect(document.activeElement).toBe(notes());
+      expect(notes().value).toBe("Ask in #support.");
+    });
+
+    it("are saved for no conversation when written since", async () => {
+      const gadget = await open(fakeGadget(ACTIVE));
+      await gadget.change(disconnected);
+      type(notes(), "Refunds take a day.");
+      await saved();
+      expect(gadget.updateConfig.mock.calls).toEqual([[{ knowledge: "Refunds take a day." }, undefined, undefined]]);
+      expect(notes().value).toBe("Refunds take a day.");
+    });
+
+    it("are still saved for it while it is only being checked", async () => {
+      const gadget = await open(fakeGadget(ACTIVE));
+      // The server finds the same conversation connected before it stores them.
+      gadget.updateConfig.mockImplementationOnce(async (patch) => normalizeConfigPatch(defaultConfig(), patch));
+      type(notes(), "The launch is on Friday.");
+      await gadget.change({ setup: { ...ACTIVE, space: null } });
+      expect(notes().value).toBe("The launch is on Friday.");
+      await saved();
+      expect(gadget.updateConfig.mock.calls).toEqual([[{ knowledge: "The launch is on Friday." }, "spaces/A", undefined]]);
+      expect(notes().value).toBe("The launch is on Friday.");
+    });
+  });
+
   it("keep the team notes from being written over while it is not known whose they are", async () => {
     const gadget = await open(unregistrable());
     expect([notes().disabled, notes().placeholder]).toEqual([true, "Checking connected conversation..."]);
@@ -1127,6 +1228,29 @@ describe("the simulator", () => {
     expect(document.querySelector(".chat-card")).toBeNull();
     expect($(".stage").textContent).toContain("Pick an example or write a message");
     expect(document.activeElement).toBe(labelled("Message to try"));
+    expect(labelled<HTMLTextAreaElement>("Message to try").value).toBe("hi");
+  });
+
+  it("takes the last result away once the conversation is disconnected, and drops that of a run still going", async () => {
+    const gadget = await open(fakeGadget(ACTIVE));
+    const disconnect = () => gadget.change({ setup: { ...ACTIVE, chatConnected: false, space: null } });
+    await click("Test");
+    type(labelled("Message to try"), "hi");
+    await click("Run preview");
+    expect(document.querySelector(".chat-card")).not.toBeNull();
+    await disconnect();
+    expect($(".stage").textContent).toContain("Pick an example or write a message");
+
+    await gadget.change({ setup: ACTIVE });
+    const late = Promise.withResolvers<PreviewResult>();
+    gadget.testMessage.mockReturnValueOnce(late.promise);
+    await click("Run preview");
+    expect($(".stage").textContent).toBe("Thinking");
+    await disconnect();
+    late.resolve(PREVIEW);
+    await settle();
+    expect($(".stage").textContent).toContain("Pick an example or write a message");
+    expect(button("Run preview").getAttribute("aria-busy")).toBeNull();
     expect(labelled<HTMLTextAreaElement>("Message to try").value).toBe("hi");
   });
 
@@ -1511,6 +1635,17 @@ describe("the activity log", () => {
     // The first click was for the other log.
     await click("Clear log");
     expect(gadget.clearActivity).not.toHaveBeenCalled();
+  });
+
+  it("stays while the conversation is being checked, and goes at once when it is disconnected", async () => {
+    const gadget = await open(fakeGadget(ACTIVE, log));
+    await click("Activity");
+    await gadget.change({ setup: { ...ACTIVE, space: null } });
+    expect(prompts()).toHaveLength(10);
+    // Not only once the log has been read again.
+    gadget.getActivityPage.mockReturnValueOnce(Promise.withResolvers<never>().promise);
+    await gadget.change({ setup: { ...ACTIVE, chatConnected: false, space: null } });
+    expect(prompts()).toEqual([]);
   });
 
   it("starts another conversation's from the first page, though the first try to read it fails", async () => {

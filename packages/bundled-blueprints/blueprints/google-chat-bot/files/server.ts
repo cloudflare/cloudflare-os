@@ -85,6 +85,8 @@ const MAX_SEEN = 500;
 const MAX_THREAD_BATCHES = 5;
 /** Bounds a stalled model call so one delivery cannot block a room's hook batch. */
 const MODEL_TIMEOUT_MS = 45_000;
+/** Bounds the optional thread-history read so a stalled Google API call cannot block delivery. */
+const THREAD_READ_TIMEOUT_MS = 10_000;
 
 // Another conversation or connection may be put in place of this one for a while, as by a draft that
 // is tried and discarded. So what belongs to either is stored under a key of its own, and is there
@@ -382,6 +384,8 @@ export class Gadget extends DurableObject<GadgetEnv> {
           // A message Google gave no time comes with that of the epoch, before which there is nothing to read.
           const before = info.createdAt && info.createdAt.valueOf() > 0 ? info.createdAt : undefined;
           const thread = config.includeThreadContext && info.threadId ? await this.#readThread(conversation, info.threadId, info.id, config.maxThreadMessages, before) : [];
+          // Reading may have taken a while, and there is no use in asking the model for a reply that is dropped.
+          if (wasPaused()) return ignore("Bot is paused");
           answer = await this.#write(config, { sender, isReply: info.isReply }, text, thread);
         }
       } catch (error) {
@@ -458,16 +462,30 @@ export class Gadget extends DurableObject<GadgetEnv> {
     }
   }
 
-  /** The last `max` messages posted in a thread `before` a time, if given, but `skipId`, oldest first; those read so far if reading fails. */
+  /** The last `max` messages posted in a thread `before` a time, if given, but `skipId`, oldest first; those read so far if reading fails or stalls. */
   async #readThread(conversation: ChatConversation, threadId: string, skipId: string, max: number, before?: Date): Promise<ThreadMessage[]> {
     const newestFirst: ThreadMessage[] = [];
-    let found: unknown, cursor: Cursor<{ info: ChatMessageInfo }> | undefined;
+    let found: { thread: ChatThread } | undefined;
+    let cursor: Cursor<{ info: ChatMessageInfo }> | undefined;
+    const timeout = Promise.withResolvers<never>();
+    let closed = false;
+    const timer = setTimeout(() => {
+      closed = true;
+      timeout.reject(new Error("Thread read timed out"));
+    }, THREAD_READ_TIMEOUT_MS);
+    /** Waits for `call` until the deadline all of them share. What it returns after that is released. */
+    const within = <T>(call: Promise<T>): Promise<T> => {
+      const guarded = call.then((value) => {
+        if (closed) release(value);
+        return value;
+      });
+      return Promise.race([guarded, timeout.promise]);
+    };
     try {
-      const entry = await conversation.getThread(threadId);
-      found = entry;
-      cursor = await entry.thread.listMessages({ order: "newestFirst", ...(before && { before }) });
+      found = await within(conversation.getThread(threadId));
+      cursor = await within(found.thread.listMessages({ order: "newestFirst", ...(before && { before }) }));
       for (let batch = 0; batch < MAX_THREAD_BATCHES && newestFirst.length < max; batch++) {
-        const entries = await cursor.next();
+        const entries = await within(cursor.next());
         if (!entries) break;
         for (const { info } of entries) {
           if (info.pending || info.id === skipId) continue;
@@ -479,6 +497,8 @@ export class Gadget extends DurableObject<GadgetEnv> {
     } catch {
       console.warn("Could not read the thread");
     } finally {
+      closed = true;
+      clearTimeout(timer);
       release(cursor);
       release(found);
     }
