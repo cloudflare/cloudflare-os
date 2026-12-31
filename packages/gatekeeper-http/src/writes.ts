@@ -16,8 +16,8 @@ import { checkBounds, checkPins, OutOfBounds, reader, refusalOf, unheldName } fr
 import type { AnyPolicy, Comparison, Input, PendingWrite, Read, WriteRule } from "./policy";
 import { redact } from "./redact";
 import { canonical } from "./schema";
-import { encodeBody, encodingOf, misnamed, withoutUnsent, type CompiledRoutes, type Limits, type Parsed, type Values } from "./routes";
-import { type Answer, baseOf, type Connection, type Fetch, isLimited, NotSent, passedHeaders, type ProviderResponse, send, Unanswered } from "./send";
+import { encodeBody, misnamed, withoutUnsent, type CompiledRoutes, type Limits, type Parsed, type UploadedFile, type Values } from "./routes";
+import { type Answer, baseOf, digestOf, type Connection, type Fetch, isLimited, NotSent, type Outgoing, passedHeaders, type ProviderResponse, send, sha256, Unanswered } from "./send";
 
 /** A change as it was checked, which is exactly what approving it sends. */
 export type SavedWrite = {
@@ -34,8 +34,8 @@ export type SavedWrite = {
   queuedAt: string;
   /** What `state` found when this was asked for, as canonical JSON. */
   state?: string;
-  /** The media type its body goes out as: a provider can read the same JSON differently under another. */
-  encoding?: string;
+  /** The digest of the request it stands for: see `digestOf`. One without it was asked for by an earlier release, and is not sent. */
+  sends?: string;
 };
 type Writes = Record<string, SavedWrite>;
 
@@ -158,12 +158,19 @@ export function createWrites(
     };
   }
 
+  const outgoing = (
+    compiled: Parsed["compiled"], url: string, body: unknown,
+    files: readonly (Pick<UploadedFile, "field" | "name" | "type" | "bytes">)[],
+  ): Outgoing => ({ method: compiled.route.split(" ")[0]!, url, ...encodeBody(compiled, body, files) });
+
   /**
-   * Whether the policy would still make exactly this request of what was asked. A release can remove
-   * a parameter or fix one between the asking and the approval, and the person approved this text.
+   * What the policy makes of the request now. A release can remove a parameter or fix one between
+   * the asking and the approval, and the person approved this request.
    */
-  async function stillStands(write: SavedWrite, connection: Connection, files: Uint8Array[]): Promise<boolean> {
-    const { fixedQuery = {}, unsent } = ruleOf(write.route);
+  async function rebuilt(
+    write: SavedWrite, connection: Connection, files: Uint8Array[],
+  ): Promise<Outgoing | undefined> {
+    const { fixedQuery = {}, unsent = {} } = ruleOf(write.route);
     const { path, query, body } = write.input;
     try {
       const now = await parseCall({
@@ -172,12 +179,9 @@ export function createWrites(
         ...(write.files && { files: write.files.map(({ field, name, type }, index) => ({ field, name, type, bytes: files[index]! })) }),
         // It was under the limit as it came. Written again, a form can be some bytes longer.
       }, connection, { ...limits, maxBodyBytes: Infinity });
-      if ("refuse" in now || now.compiled.route !== write.route || now.target !== write.target
-        || encodingOf(now.compiled) !== write.encoding) return false;
-      return canonical(withoutUnsent(now.input.body, unsent ?? {}, now.compiled)) === canonical(sentBody(write));
-    } catch {
-      return false;
-    }
+      if ("refuse" in now || now.compiled.route !== write.route) return undefined;
+      return outgoing(now.compiled, write.base + now.target, withoutUnsent(now.input.body, unsent, now.compiled), now.files);
+    } catch { return undefined; }
   }
 
   /**
@@ -194,14 +198,16 @@ export function createWrites(
       return stop(`the ${policy.provider} account was disconnected or reconnected after it was asked for`);
     }
     const files = await Promise.all(write.input.files.map((_, index) => bytesOf(index)));
-    // One a custom action makes was built from the policy just now.
-    if (write.queuedAt && !await stillStands(write, connection, files)) {
-      return stop("this gatekeeper's rules for it have changed since it was asked for");
-    }
+    // One a custom action makes was built from the policy just now, and nobody approved it alone.
+    if (write.queuedAt && write.sends === undefined) stop("it was asked for before this gatekeeper kept what it would send");
     // Written out before any hook runs: one that changes what it is handed must not change what is sent.
-    const out = { method: write.route.split(" ")[0]!, url: write.base + write.target,
-      ...encodeBody(compiledFor.get(write.route)!, sentBody(write), write.input.files.map((file, index) => ({ ...file, bytes: files[index]! }))),
-    };
+    const out = write.queuedAt ? await rebuilt(write, connection, files)
+      : outgoing(compiledFor.get(write.route)!, write.base + write.target, sentBody(write),
+        write.input.files.map((file, index) => ({ ...file, bytes: files[index]! })));
+    if (!out) return stop("this gatekeeper's rules for it have changed since it was asked for");
+    if (write.queuedAt && await digestOf(out, connection) !== write.sends) {
+      stop("what it would send has changed since it was asked for");
+    }
     const read = reader(connection, policy, fetch, routes);
     const inScope = async (): Promise<void> => {
       await checkPins(policy, binding, read);
@@ -498,9 +504,9 @@ export function createWrites(
       const write: SavedWrite = {
         route: compiled.route, target, base: baseOf(connection, policy.baseUrl), input,
         queuedAt: new Date().toISOString(), ...(rule.unsent && { sent: { body: withoutUnsent(input.body, rule.unsent, compiled) } }), ...(rule.state && { state: canonical(state) }),
-        ...(compiled.body && { encoding: encodingOf(compiled) }),
       };
-      const digests = await Promise.all(files.map(file => digest(file.bytes)));
+      write.sends = await digestOf(outgoing(compiled, write.base + target, sentBody(write), files), connection);
+      const digests = await Promise.all(files.map(file => sha256(file.bytes)));
       // Comparing and submitting are one step: two scripts that ask at once would both see nothing
       // waiting, and approving both would do it twice.
       return lane.run(async () => {
@@ -508,7 +514,7 @@ export function createWrites(
         refuseInDoubt(session.view, action => isRoute({ action }) && identity(action.payload) === asked);
         const waiting = session.pending();
         const same = ({ action: { payload } }: (typeof waiting)[number]): boolean =>
-          identity(payload) === asked && payload.state === write.state;
+          identity(payload) === asked && payload.state === write.state && payload.sends === write.sends;
         // A second identical update still counts when another change to the same item came between.
         // A custom action between them may have changed it too, and only its author can tell.
         const latest = waiting.findLast(one => !isRoute(one) || pathOf(one.action.payload) === pathOf(write));
@@ -645,7 +651,8 @@ export function createWrites(
     ruleOf, valuesOf, sentValuesOf, titleOf,
     /** Whether a waiting change could still be sent under this sign-in. */
     isCurrent: (id: number, write: SavedWrite, connection: Connection): boolean =>
-      journal.get(id)?.fence?.generation === connection.generation && write.base === baseOf(connection, policy.baseUrl),
+      write.sends !== undefined && journal.get(id)?.fence?.generation === connection.generation
+        && write.base === baseOf(connection, policy.baseUrl),
     /** The waiting change an approval card's anchor names. */
     async find(anchor: string, entries: readonly JournalEntry<TaggedAction<Writes>>[]): Promise<{ write: SavedWrite; generation?: string } | undefined> {
       for (const { id, action } of entries.filter(isRoute)) {
@@ -689,12 +696,7 @@ export function whileAsked(
 /** A change's name in the preview its card opens. Everyone who reads the log sees it, so it is a hash. */
 async function anchorOf({ route, target, input, queuedAt, files }: SavedWrite): Promise<string> {
   const digests = files?.map(({ name, file }) => [name, file.digest]);
-  return `change-${await digest(new TextEncoder().encode(canonical([route, target, input, queuedAt, digests])))}`;
-}
-
-async function digest(bytes: Uint8Array): Promise<string> {
-  const hash = await crypto.subtle.digest("SHA-256", bytes as BufferSource);
-  return Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, "0")).join("");
+  return `change-${await sha256(canonical([route, target, input, queuedAt, digests]))}`;
 }
 
 function decode(bytes: Uint8Array): string | undefined {

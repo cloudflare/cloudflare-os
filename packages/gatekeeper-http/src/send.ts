@@ -2,6 +2,7 @@
 
 import { readBytesCapped, ResponseTooLargeError } from "@gadgets/gatekeeper-kit/response-body";
 import { holdsSecret, scrub } from "./redact";
+import { canonical } from "./schema";
 
 /** Nothing reached the provider, for a reason the caller is told. */
 export class NotSent extends Error {}
@@ -30,6 +31,41 @@ export type Outgoing = { method: string; url: string; body?: BodyInit; contentTy
 
 /** The provider took longer than it has. What it was sent may be carried out yet. */
 export class Unanswered extends Error {}
+
+/**
+ * Built here rather than copied from the caller, whose own headers could override the method or
+ * name another tenant.
+ */
+function headersOf(out: Outgoing, connection: Connection): Headers {
+  const headers = new Headers({ accept: out.accept ?? "application/json, */*;q=0.1" });
+  for (const [name, value] of Object.entries(connection.headers)) headers.set(name, value);
+  // The type belongs to the body, which was approved with it. `fetch` writes that of a form itself.
+  if (out.body !== undefined) headers.delete("content-type");
+  if (out.contentType) headers.set("content-type", out.contentType);
+  return headers;
+}
+
+export async function sha256(content: Uint8Array | string): Promise<string> {
+  const bytes = typeof content === "string" ? new TextEncoder().encode(content) : content;
+  const hash = await crypto.subtle.digest("SHA-256", bytes as BufferSource);
+  return Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, "0")).join("");
+}
+
+/**
+ * What a request does, as one digest to approve it by. Read from what `send` is given, so that
+ * nothing between the two can differ. A header that holds a credential is left out, since a
+ * refresh changes it, and a form is taken by its parts, since each writing has its own boundary.
+ */
+export async function digestOf(out: Outgoing, connection: Connection): Promise<string> {
+  const headers = [...headersOf(out, connection)].filter(([name, value]) =>
+    !/^(proxy-)?authorization$|^cookie$/.test(name) && !holdsSecret(value, connection.secrets));
+  const body = out.body instanceof FormData
+    ? await Promise.all([...out.body as unknown as Iterable<[string, string | File]>].map(async ([name, part]) =>
+      typeof part === "string" ? [name, part]
+        : [name, part.name, part.type, await sha256(new Uint8Array(await part.arrayBuffer()))]))
+    : out.body === undefined ? [] : JSON.parse(out.body as string) as unknown;
+  return sha256(canonical([out.method, out.url, headers, body]));
+}
 
 /** How long a provider has to answer. Approvals wait in line, so one that never came would hold up all of them. */
 const ANSWER_MS = 60_000;
@@ -76,13 +112,7 @@ export async function send(out: Outgoing, connection: Connection, fetch: Fetch):
 async function exchange(
   out: Outgoing, connection: Connection, fetch: Fetch, inTime: <T>(step: Promise<T>) => Promise<T>,
 ): Promise<Answer> {
-  // Built here rather than copied from the caller, whose own headers could override the method or
-  // name another tenant.
-  const headers = new Headers({ accept: out.accept ?? "application/json, */*;q=0.1" });
-  for (const [name, value] of Object.entries(connection.headers)) headers.set(name, value);
-  // The type belongs to the body, which was approved with it. `fetch` writes that of a form itself.
-  if (out.body !== undefined) headers.delete("content-type");
-  if (out.contentType) headers.set("content-type", out.contentType);
+  const headers = headersOf(out, connection);
   // Following a redirect would send the credentials wherever it points.
   const response = await inTime(fetch(new Request(out.url, {
     method: out.method, headers, body: out.body, redirect: "manual",

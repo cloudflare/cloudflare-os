@@ -7,6 +7,7 @@ import { createHttpGate, NotSent, Retry, type HttpGateOptions } from "../src/gat
 import type { AnyPolicy } from "../src/policy";
 import { fillPath, type CompiledRoute } from "../src/routes";
 import { bodyProblem, textProblem, type JsonSchema } from "../src/schema";
+import { digestOf } from "../src/send";
 import { FakeQueue, memoryStorage } from "../src/testing";
 
 const reader = (...args: [Parameters<typeof readerOf>[0], AnyPolicy, Parameters<typeof readerOf>[2]]) =>
@@ -173,7 +174,7 @@ it.each<[string, object, Partial<CompiledRoute>, boolean]>([
   const result = await gate.applyActions(MAIN, [1]);
   expect(fetch).toHaveBeenCalledTimes(sent ? 1 : 0);
   if (sent) expect(result).toEqual({ applied: [1] });
-  else expect(result.failed).toMatchObject({ retryable: false, message: expect.stringContaining("rules for it have changed") });
+  else expect(result.failed).toMatchObject({ retryable: false, message: expect.stringContaining("changed since it was asked for") });
 });
 
 it("sends an approved form with its files, fixed parameters and all, when nothing changed", async () => {
@@ -423,7 +424,7 @@ it("does not send an approved body as another media type", async () => {
   const old = await over({ writes: { "POST /a": change } }, { "POST /a": { body: { schema } } }, { storage, fetch });
   await old.session.request({ route: "POST /a", body: { title: "x" } });
   const { gate } = await over({ writes: { "POST /a": change } }, { "POST /a": { body: { schema, type: "application/merge-patch+json" } } }, { storage, fetch });
-  expect(await gate.applyActions(MAIN, [1])).toMatchObject({ failed: { message: expect.stringContaining("rules for it have changed") } });
+  expect(await gate.applyActions(MAIN, [1])).toMatchObject({ failed: { message: expect.stringContaining("changed since it was asked for") } });
   expect(fetch).not.toHaveBeenCalled();
 });
 
@@ -697,7 +698,7 @@ it("does not send a change whose state nothing compares any more", async () => {
   const old = await over({ writes: { "POST /a": { ...change, state: async () => 1 } } }, { "POST /a": {} }, { storage, fetch });
   await old.session.request({ route: "POST /a" });
   const { gate } = await over({ writes: { "POST /a": change } }, { "POST /a": {} }, { storage, fetch });
-  expect((await gate.applyActions(MAIN, [1])).failed?.message).toContain("rules for it have changed");
+  expect((await gate.applyActions(MAIN, [1])).failed?.message).toContain("changed since it was asked for");
   expect(fetch).not.toHaveBeenCalled();
 });
 
@@ -1170,6 +1171,7 @@ describe("a hook that acts on its own", () => {
       const { gate, session } = await over({ writes: { "PUT /a": { ...change, retryPolicy: "idempotent" } } }, { "PUT /a": {} }, { fetch });
       await session.request({ route: "PUT /a" });
       const result = gate.applyActions(MAIN, [1]);
+      await vi.waitFor(() => expect(fetch).toHaveBeenCalled());
       await vi.advanceTimersByTimeAsync(130_000);
       expect((await result).failed).toMatchObject({ outcomeUnknown: true });
       expect(fetch).toHaveBeenCalledTimes(1);
@@ -1327,16 +1329,95 @@ describe("what a session, a check and a preview may reach", () => {
   });
 });
 
+describe("what was approved is what is sent", () => {
+  const rules = { writes: { "POST /a": change } };
+  const files = [{ field: "f", name: "a.txt", type: "text/plain", bytes: new TextEncoder().encode("one") }];
+  const form = { "POST /a": { body: { form: true, schema: {
+    type: "object", properties: { t: { type: "string" }, f: { type: "string", binary: true } },
+  } } } } as any;
+  const signedIn = (headers: Record<string, string>, token: string) => ({ connect: async () => ({
+    generation: "1", headers: { authorization: `Bearer ${token}`, ...headers }, secrets: [token],
+  }) });
+
+  it("refuses a request another API version would read, and takes it when asked again", async () => {
+    const fetch = vi.fn(async () => Response.json({}));
+    const storage = memoryStorage();
+    const old = await over(rules, { "POST /a": {} }, { storage, fetch, ...signedIn({ "x-version": "1" }, "t-1") });
+    await old.session.request({ route: "POST /a" });
+    const now = await over(rules, { "POST /a": {} }, { storage, fetch, ...signedIn({ "x-version": "2" }, "t-1") });
+    expect((await now.session.request({ route: "POST /a" })).data).toMatchObject({ actionId: 2, repeated: false });
+    expect((await now.gate.applyActions(MAIN, [1])).failed)
+      .toMatchObject({ retryable: false, message: expect.stringContaining("what it would send has changed") });
+    expect(fetch).not.toHaveBeenCalled();
+    expect(await now.gate.applyActions(MAIN, [2])).toEqual({ applied: [2] });
+  });
+
+  it("sends a form under a refreshed token, though each writing has its own boundary", async () => {
+    const types: (string | null)[] = [];
+    const storage = memoryStorage();
+    const fetch = async (request: Request) => { types.push(request.headers.get("content-type")); return Response.json({}); };
+    const old = await over(rules, form, { storage, fetch, ...signedIn({}, "t-1") });
+    for (const t of ["x", "y"]) await old.session.request({ route: "POST /a", body: { t }, files });
+    const now = await over(rules, form, { storage, fetch, ...signedIn({}, "t-2") });
+    expect(await now.gate.applyActions(MAIN, [1, 2])).toEqual({ applied: [1, 2] });
+    expect(new Set(types).size).toBe(2);
+  });
+
+  it("tells the parts of a request apart, and not the credential", async () => {
+    const out = (more: object = {}, name = "a.txt", type = "text/plain", bytes = "one") => {
+      const body = new FormData();
+      body.append("f", new File([bytes], name, { type }));
+      return { method: "POST", url: "https://a.test/a", body, ...more };
+    };
+    const at = (key: string, version = "1") =>
+      ({ generation: "1", headers: { "x-key": key, "x-version": version }, secrets: [key] });
+    const same = await digestOf(out(), at("k-1"));
+    expect(await digestOf(out(), at("k-2"))).toBe(same);
+    // One that `connect` left out of `secrets`.
+    const unlisted = (token: string) => ({ ...at("k-1"), headers: { authorization: token } });
+    expect(await digestOf(out(), unlisted("a"))).toBe(await digestOf(out(), unlisted("b")));
+    const others = await Promise.all([
+      digestOf(out(), at("k-1", "2")), digestOf(out({ method: "PUT" }), at("k-1")),
+      digestOf(out({ url: "https://a.test/b" }), at("k-1")), digestOf(out({}, "b.txt"), at("k-1")),
+      digestOf(out({}, "a.txt", "text/html"), at("k-1")), digestOf(out({}, "a.txt", "text/plain", "two"), at("k-1")),
+      digestOf(out({ body: "{}", contentType: "application/json" }), at("k-1")),
+      digestOf(out({ body: "{}", contentType: "application/merge-patch+json" }), at("k-1")),
+    ]);
+    expect(new Set([same, ...others]).size).toBe(9);
+  });
+
+  it("refuses a change an earlier release kept no digest of, and stops showing it", async () => {
+    const fetch = vi.fn(async () => Response.json({}));
+    const storage = memoryStorage();
+    const all = { reads: { "GET /a": everything }, writes: { "POST /a": { ...change, subresources: [], overlay: { "GET /a": () => ({ shown: true }) } } } } as any;
+    const { gate, session } = await over(all, { "GET /a": {}, "POST /a": {} }, { storage, fetch });
+    await session.request({ route: "POST /a" });
+    expect((await session.request({ route: "GET /a" })).data).toEqual({ shown: true });
+    for (const [key, value] of storage.kv.list<any>({ prefix: "" })) {
+      if (!value?.action?.payload?.sends) continue;
+      delete value.action.payload.sends;
+      storage.kv.put(key, value);
+    }
+    fetch.mockClear();
+    expect((await session.request({ route: "GET /a" })).data).toEqual({});
+    expect((await gate.applyActions(MAIN, [1])).failed)
+      .toMatchObject({ retryable: false, message: expect.stringContaining("before this gatekeeper kept") });
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("an outcome that is known", () => {
   it("is a refused sign-in, though the notice of it never ends", async () => {
     vi.useFakeTimers();
+    const fetch = vi.fn(async () => new Response(null, { status: 401 }));
     try {
       const { gate, session } = await setup({
         connect: async () => ({ ...connection, rejected: () => new Promise<void>(() => {}) }),
-        fetch: async () => new Response(null, { status: 401 }),
+        fetch,
       });
       await session.request(write);
       const result = gate.applyActions(MAIN, [1]);
+      await vi.waitFor(() => expect(fetch).toHaveBeenCalled());
       await vi.advanceTimersByTimeAsync(60_000);
       expect((await result).failed).toMatchObject({
         retryable: true, message: expect.stringContaining("did not accept the sign-in"),
@@ -1356,7 +1437,7 @@ describe("an outcome that is known", () => {
       { storage, fetch },
     );
     expect((await gate.applyActions(MAIN, [1])).failed)
-      .toMatchObject({ retryable: false, message: expect.stringContaining("rules for it have changed") });
+      .toMatchObject({ retryable: false, message: expect.stringContaining("changed since it was asked for") });
     expect(fetch).not.toHaveBeenCalled();
   });
 

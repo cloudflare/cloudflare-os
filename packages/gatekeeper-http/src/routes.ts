@@ -170,10 +170,6 @@ export function withoutFiles(schema: JsonSchema, files: readonly Pick<UploadedFi
   };
 }
 
-/** The media type a route's body goes out as. */
-export const encodingOf = ({ body }: CompiledRoute): string | undefined =>
-  body && (body.form ? "multipart/form-data" : body.type ?? "application/json");
-
 /** A request's body as its route sends it, whether it reads or changes something. */
 export function encodeBody(
   route: CompiledRoute, body: unknown, files: readonly (Pick<UploadedFile, "field" | "name" | "type"> & { bytes: Uint8Array })[],
