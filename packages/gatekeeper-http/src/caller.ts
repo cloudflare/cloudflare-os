@@ -4,7 +4,7 @@
  * other caller's, so a wrong sort is refused there and cannot reach further.
  */
 
-import { NotSent, type GateCaller } from "./gate";
+import { NotSent, type GateCall, type GateCaller } from "./gate";
 
 export type Json = null | boolean | number | string | Json[] | { [name: string]: Json };
 /** A file of a form, by the field that holds it. */
@@ -36,7 +36,30 @@ export type CallShape = {
   headers?: readonly string[];
 };
 
-export async function call(session: GateCaller, shape: CallShape, request: FormRequest = {}): Promise<unknown> {
+/**
+ * Not `async`: a promise made from the gate's own lets the gate see whether anyone waited for it,
+ * where one that awaited it would count as someone who did.
+ */
+export function call(session: GateCaller, shape: CallShape, request: FormRequest = {}): Promise<unknown> {
+  let sorted: GateCall;
+  try {
+    sorted = sort(session, shape, request);
+  } catch (error) {
+    return Promise.reject(error);
+  }
+  return session.request(sorted).then(({ data, headers }) => {
+    if (shape.change) return data;
+    return {
+      data,
+      ...(shape.headers && { headers: Object.fromEntries(shape.headers.flatMap(name => {
+        const value = headers[name.toLowerCase()];
+        return value === undefined ? [] : [[name, value]];
+      })) }),
+    };
+  });
+}
+
+function sort(session: GateCaller, shape: CallShape, request: FormRequest): GateCall {
   const left = new Map(Object.entries(request).filter(([, value]) => value !== undefined));
   for (const [name, limits] of Object.entries(shape.fixed ?? {})) {
     if (left.has(name)) continue;
@@ -67,15 +90,5 @@ export async function call(session: GateCaller, shape: CallShape, request: FormR
   // Dropped, it would look as if it had been heeded.
   if (left.size > 0) throw new NotSent(`this takes no "${[...left.keys()].join('", "')}"`);
 
-  const { data, headers } = await session.request({
-    route: shape.route, path, query, ...(body !== undefined && { body }), ...(files && { files }),
-  });
-  if (shape.change) return data;
-  return {
-    data,
-    ...(shape.headers && { headers: Object.fromEntries(shape.headers.flatMap(name => {
-      const value = headers[name.toLowerCase()];
-      return value === undefined ? [] : [[name, value]];
-    })) }),
-  };
+  return { route: shape.route, path, query, ...(body !== undefined && { body }), ...(files && { files }) };
 }

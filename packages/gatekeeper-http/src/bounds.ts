@@ -1,7 +1,8 @@
 /** Keeps a request inside what the binding is to. */
 
-import { bindSources, type AnyPolicy, type Bind, type Read, type Refusal } from "./policy";
-import { fillPath, isId, MissingValue, parseRequest, readSource, type CompiledRoute, type CompiledRoutes, type Values } from "./routes";
+import { redact } from "./redact";
+import { bindSources, templateOf, type AnyPolicy, type Bind, type Read, type Refusal } from "./policy";
+import { decodePath, fillPath, findRoute, isId, MissingValue, parseRequest, readSource, type CompiledRoute, type CompiledRoutes, type Values } from "./routes";
 import { baseOf, isLimited, NotSent, saysMissing, send, type Connection, type Fetch } from "./send";
 import { isObject } from "./schema";
 
@@ -27,17 +28,38 @@ export function refusalOf(checked: Refusal): { refuse: string; subresources?: re
  * Reads for the gate's own checks. `used` says whether one ran, since a refusal may then show its
  * result. `ask` asks one route by name, for what its answer proves about the binding.
  */
-export type Reader = Read & { used: boolean; ask(route: string, path: Readonly<Record<string, string>>): Promise<unknown> };
+export type Reader = Read & { used: boolean; /** As `read`, with what the gate hides hidden. */ shown: Read; ask(route: string, path: Readonly<Record<string, string>>): Promise<unknown> };
 
 export function reader(connection: Connection, policy: AnyPolicy, fetch: Fetch, routes: CompiledRoutes): Reader {
   const base = baseOf(connection, policy.baseUrl);
   const root = new URL(base);
+  const routeOf = ({ pathname }: URL): string | undefined => {
+    const segments = decodePath(pathname.slice(root.pathname.replace(/\/$/, "").length));
+    return segments && findRoute(routes, "GET", segments)?.compiled.route;
+  };
+  const changes = Object.keys(policy.writes ?? {}).filter(route => route.startsWith("GET "));
+  /** The change a path is taken for, also by a server that ignores case or a last slash. */
+  const changeAt = (url: URL): string | undefined => {
+    const exact = routeOf(url);
+    if (changes.length === 0 || (exact !== undefined && Object.hasOwn(policy.reads, exact))) return undefined;
+    const path = url.pathname.slice(root.pathname.replace(/\/$/, "").length);
+    // A `%2F` can stay inside its segment or split it, depending on the server.
+    const readings = [path.split("/").map(decodeURIComponent), decodeURIComponent(path).split("/")]
+      .map(segments => segments.filter(Boolean).map(segment => segment.toLowerCase()));
+    return changes.find(route => {
+      const parts = templateOf(route).toLowerCase().split("/").filter(Boolean);
+      return readings.some(segments => parts.length === segments.length && parts.every((part, i) => part.startsWith("{") || part === segments[i]));
+    });
+  };
   const read = (async (path: string): Promise<unknown> => {
     const url = new URL(base + path);
     // A hook builds the path from a request's values. One left unencoded would move it elsewhere.
     if (!path.startsWith("/") || url.origin !== root.origin ||
         !url.pathname.startsWith(root.pathname.replace(/\/$/, "") + "/") ||
         `${url.origin}${url.pathname}${url.search}` !== base + path) throw new Error("A check needs an encoded path.");
+    const asked = changeAt(url);
+    // Some APIs change things on a GET. That needs an approval, which a check does not have.
+    if (asked) throw new Error(`"${asked}" is a change, so no check can ask it.`);
     read.used = true;
     const { status, headers, text } = await send({ method: "GET", url: url.href }, connection, fetch).catch((error: unknown) => {
       // Its message is written to be shown, as when the `fetch` it was given stops for its own reason.
@@ -59,6 +81,11 @@ export function reader(connection: Connection, policy: AnyPolicy, fetch: Fetch, 
     }
   }) as Reader;
   read.used = false;
+  read.shown = async path => {
+    const route = routeOf(new URL(base + path));
+    const { waive = {} } = (route !== undefined && Object.hasOwn(policy.reads, route) && policy.reads[route]) || {};
+    return redact(await read(path), policy.redact ?? [], Object.keys(waive));
+  };
   read.ask = async (route, path) => {
     // Sent as it is, without the approval a change waits for.
     if (!Object.hasOwn(policy.reads, route)) throw new Error(`"${route}" is not one of the policy's reads, so no check can ask it.`);

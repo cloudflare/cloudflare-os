@@ -2,7 +2,8 @@ import { describe, expect, it, vi } from "vitest";
 import { ActionApplyError, ActionOutcomeUnknownError } from "@gadgets/gatekeeper-kit/actions";
 import { ActionFileStore } from "@gadgets/gatekeeper-kit/action-files";
 import { reader as readerOf } from "../src/bounds";
-import { createHttpGate, NotSent, type HttpGateOptions } from "../src/gate";
+import { call } from "../src/caller";
+import { createHttpGate, NotSent, Retry, type HttpGateOptions } from "../src/gate";
 import type { AnyPolicy } from "../src/policy";
 import { fillPath, type CompiledRoute } from "../src/routes";
 import { bodyProblem, textProblem, type JsonSchema } from "../src/schema";
@@ -1086,6 +1087,132 @@ describe("a hook that acts on its own", () => {
     }
   });
 
+  it.each([true, false])("sees a failure it was not waiting for, which came before it returned (through a wrapper: %s)", async wrapped => {
+    const { gate, session } = await setup({
+      ...custom({ apply: async (_: unknown, host: any) => {
+        const request = { route: "POST /items", query: { p: "one" } };
+        void (wrapped ? call(host, { route: "POST /items", change: true, query: ["p"] }, { p: "one" }) : host.request(request));
+        await new Promise(resolve => setTimeout(resolve, 20));
+      } }),
+      fetch: async () => Response.json({}, { status: 422 }),
+    });
+    await edit(session);
+    expect(await gate.applyActions(MAIN, [1])).toMatchObject({ applied: [], failed: { action: 1 } });
+  });
+
+  it("may allow for a failure that it saw", async () => {
+    const { gate, session } = await setup({
+      ...custom({ apply: async (_: unknown, host: any) => {
+        const request = host.request({ route: "POST /items", query: { p: "one" } });
+        await new Promise(resolve => setTimeout(resolve, 20));
+        await request.catch(() => {});
+        await host.request({ route: "POST /items", query: { p: "one" } }).catch(() => {}).finally(() => {});
+      } }),
+      fetch: async () => Response.json({}, { status: 422 }),
+    });
+    await edit(session);
+    expect(await gate.applyActions(MAIN, [1])).toEqual({ applied: [1] });
+  });
+
+  it.each<[string, (request: any) => unknown]>([
+    ["catch", request => request.catch(() => {})], ["then and catch", request => request.then(() => {}).catch(() => {})],
+    ["finally and catch", request => request.finally(() => {}).catch(() => {})],
+  ])("may let go of a request whose failure it catches, whenever that comes (%s)", async (_name, letGo) => {
+    for (const order of [["a", "b"], ["b", "a"]]) {
+      let asked = 0;
+      const { gate, session } = await setup({
+        ...custom({ apply: async (_: unknown, host: any) => {
+          letGo(host.request({ route: "POST /items", query: { p: "one" } }));
+          await host.request({ route: "POST /items", query: { p: "one" } });
+        } }),
+        fetch: async () => {
+          const q = asked++ === 0 ? "a" : "b";
+          await new Promise(resolve => setTimeout(resolve, order.indexOf(q) * 20));
+          return Response.json({}, { status: q === "a" ? 422 : 200 });
+        },
+      });
+      await edit(session);
+      expect(await gate.applyActions(MAIN, [1])).toEqual({ applied: [1] });
+    }
+  });
+
+  it.each<[string, (request: any) => unknown]>([["then", request => request.then(() => {})], ["finally", request => request.finally(() => {})]])(
+    "still fails for a failure that %s only hands on", async (_name, letGo) => {
+      const { gate, session } = await setup({
+        ...custom({ apply: async (_: unknown, host: any) => { letGo(host.request({ route: "POST /items", query: { p: "one" } })); } }),
+        fetch: async () => Response.json({}, { status: 422 }),
+      });
+      await edit(session);
+      expect((await gate.applyActions(MAIN, [1])).failed).toBeDefined();
+    });
+
+  it("does not run again as a whole when a request it had not heard from landed", async () => {
+    let asked = 0;
+    const { gate, session } = await setup({
+      ...custom({ apply: async (_: unknown, host: any) => {
+        const request = () => host.request({ route: "POST /items", query: { p: "one" } });
+        await Promise.all([request(), request()]).catch(() => { throw new Retry("try again"); });
+      } }),
+      fetch: async () => {
+        if (asked++ === 0) return Response.json({}, { status: 429 });
+        await new Promise(resolve => setTimeout(resolve, 20));
+        return Response.json({});
+      },
+    });
+    await edit(session);
+    expect((await gate.applyActions(MAIN, [1])).failed).toMatchObject({ outcomeUnknown: true });
+  });
+
+  it("does not repeat a change whose first try may still land", async () => {
+    vi.useFakeTimers();
+    try {
+      const fetch = vi.fn(() => new Promise<Response>(() => {}));
+      const { gate, session } = await over({ writes: { "PUT /a": { ...change, retryPolicy: "idempotent" } } }, { "PUT /a": {} }, { fetch });
+      await session.request({ route: "PUT /a" });
+      const result = gate.applyActions(MAIN, [1]);
+      await vi.advanceTimersByTimeAsync(130_000);
+      expect((await result).failed).toMatchObject({ outcomeUnknown: true });
+      expect(fetch).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("gives up when it waits on a provider that never answers", async () => {
+    vi.useFakeTimers();
+    try {
+      const { gate, session } = await setup({
+        ...custom({ apply: (_: unknown, host: any) => host.request({ route: "POST /items", query: { p: "one" } }) }),
+        fetch: () => new Promise<Response>(() => {}),
+      });
+      await edit(session);
+      const result = gate.applyActions(MAIN, [1]);
+      await vi.advanceTimersByTimeAsync(130_000);
+      expect((await result).failed).toMatchObject({ outcomeUnknown: true });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("sends nothing once its action is over, though it was still being checked", async () => {
+    vi.useFakeTimers();
+    try {
+      const checked = Promise.withResolvers<void>();
+      const fetch = vi.fn(async () => Response.json({}));
+      const { gate, session } = await over({ writes: { "POST /a": { ...change, check: () => checked.promise } } }, { "POST /a": {} },
+        { ...custom({ apply: async (_: unknown, host: any) => { void host.request({ route: "POST /a" }); } }), fetch });
+      await edit(session);
+      const result = gate.applyActions(MAIN, [1]);
+      await vi.advanceTimersByTimeAsync(31_000);
+      expect((await result).failed).toMatchObject({ outcomeUnknown: true });
+      checked.resolve();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(fetch).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("neither runs nor recovers against another server", async () => {
     const storage = memoryStorage();
     const apply = vi.fn(async () => { await new Promise(() => {}); });
@@ -1110,6 +1237,104 @@ it("reports a change as unknown when its answer is nested too deep to pass on", 
     { fetch: async () => new Response(deep, { status: 500, headers: { "content-type": "application/json" } }) });
   await session.request({ route: "POST /a" });
   expect((await gate.applyActions(MAIN, [1])).failed).toMatchObject({ outcomeUnknown: true });
+});
+
+describe("what a session, a check and a preview may reach", () => {
+  it("sends no credential without TLS", async () => {
+    const fetch = vi.fn(async () => Response.json({}));
+    const { session } = await over({ reads: { "GET /a": everything } }, { "GET /a": {} },
+      { fetch, connect: async () => ({ ...connection, baseUrl: "http://example.test" }) });
+    await expect(session.request({ route: "GET /a" })).rejects.toThrow("address that cannot be used");
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it.each(["/rotate/7", "/Rotate/7", "/rotate/7/", "/rotate/%37", "/%72otate/7", "/rotate/a%2Fb", "/rotate%2F7"])("does not let a check ask what the policy calls a change, as %s", async path => {
+    const fetch = vi.fn(async (_: Request) => Response.json({}));
+    const { session } = await over({
+      reads: { "GET /a": { ...everything, check: async (_: unknown, read: any) => { await read(path); } } },
+      writes: { "GET /rotate/{id}": change },
+    }, { "GET /a": {}, "GET /rotate/{id}": { path: { id: { schema: text } } } }, { fetch });
+    await expect(session.request({ route: "GET /a" })).rejects.toThrow();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("asks again whose the item is after a check that took a while", async () => {
+    let owner = "one";
+    const sent: string[] = [];
+    const { gate, session } = await over({
+      reads: { "GET /i/{id}": everything },
+      writes: { "POST /i/{id}": { ...change, unbound: undefined, bind: { project: { read: "GET /i/{id}", from: "response:project" } },
+        check: async () => { await Promise.resolve(); if (sent.includes("approved")) owner = "other"; } } },
+    } as any, { "GET /i/{id}": { path: { id: { schema: text } } }, "POST /i/{id}": { path: { id: { schema: text } } } },
+    { fetch: async request => { sent.push(request.method); return Response.json({ project: owner }); } });
+    await session.request({ route: "POST /i/{id}", path: { id: "7" } });
+    sent.push("approved");
+    expect((await gate.applyActions(MAIN, [1])).failed).toBeDefined();
+    expect(sent).not.toContain("POST");
+  });
+
+  it("hides in a comparison what it hides in a read, unless the read waives it", async () => {
+    const compare = async (_: unknown, read: any) => {
+      const { phone, api_key, order_key } = await read("/i");
+      return { comparison: [{ label: "All", before: [phone, api_key, order_key].join(), after: "x" }], subresources: [] };
+    };
+    const { session, queue } = await over({ redact: ["phone"], reads: { "GET /i": { ...everything, waive: { order_key: "a sort key" } } },
+      writes: { "POST /i": { ...change, compare, subresources: [] } } } as any, { "GET /i": {}, "POST /i": {} },
+    { fetch: async () => Response.json({ phone: "555", api_key: "abc", order_key: "3" }) });
+    await session.request({ route: "POST /i" });
+    expect(await session.previewChange(queue.submitted[0]!.description.location!.anchor)).toMatchObject({ comparison: [{ before: "[hidden],[hidden],3" }] });
+  });
+
+  it("hides a passed header by name, unless the read waives it", async () => {
+    const headers = { "x-phone": "555", "x-api-key": "abc", "x-page-token": "3" };
+    const { session } = await over({ redact: ["X-Phone"], reads: { "GET /a": { ...everything, headers: Object.keys(headers), waive: { "X-Page-Token": "a page" } } } },
+      { "GET /a": {} }, { fetch: async () => Response.json({}, { headers }) });
+    const reply = await session.request({ route: "GET /a" });
+    for (const shown of [reply.headers, reply.response!.headers]) {
+      expect(shown).toMatchObject({ "x-phone": "[hidden]", "x-api-key": "[hidden]", "x-page-token": "3" });
+    }
+  });
+
+  it("gives the address a waiting custom action was asked for under", async () => {
+    const { session } = await setup({ actions: { edit: { kind: { tag: "edit", label: "Edit" }, autoApprovable: false,
+      delivery: "await-decision", describe: () => ({ title: "Edit", description: "", implementsRevert: false }), apply: async () => {} } } } as any);
+    await (session as any).submit(() => ({ kind: "edit", payload: {} }));
+    expect(session.pending()).toMatchObject([{ generation: "1", origin: "https://example.test" }]);
+  });
+});
+
+describe("an item that leaves while it is asked about", () => {
+  it.each(["GET", "POST"])("quotes no item that left while a check read it (%s)", async method => {
+    let owner = "one";
+    const rule = { bind: { project: { read: "GET /i/{id}", from: "response:project" } }, subresources: [],
+      check: async (_: unknown, read: any) => { owner = "other"; await read("/i/7"); return { refuse: "Secret is locked", subresources: [] }; } };
+    const { session } = await over({ reads: { "GET /i/{id}": everything, "GET /i/{id}/log": { title: "Log", ...rule } }, writes: { "POST /i/{id}/log": { ...change, unbound: undefined, ...rule } } } as any,
+      Object.fromEntries(["GET /i/{id}", "GET /i/{id}/log", "POST /i/{id}/log"].map(route => [route, { path: { id: { schema: text } } }])),
+      { fetch: async () => Response.json({ project: owner }) });
+    await expect(session.request({ route: `${method} /i/{id}/log`, path: { id: "7" } })).rejects.toThrow("no such item");
+  });
+
+  it("stays unsaid once the item left while the provider answered", async () => {
+    let owner = "one";
+    const { session } = await over({ reads: {
+      "GET /i/{id}": everything,
+      "GET /i/{id}/log": { title: "Log", subresources: [{ item: "path:id" }], providerErrors: true, bind: { project: { read: "GET /i/{id}", from: "response:project" } } },
+    } } as any, { "GET /i/{id}": { path: { id: { schema: text } } }, "GET /i/{id}/log": { path: { id: { schema: text } } } },
+    { fetch: async request => {
+      if (!request.url.endsWith("/log")) return Response.json({ project: owner });
+      owner = "other";
+      return Response.json({ message: "about the other" }, { status: 422 });
+    } });
+    const error: any = await session.request({ route: "GET /i/{id}/log", path: { id: "7" } }).catch((thrown: unknown) => thrown);
+    expect(error.message).not.toContain("about the other");
+    expect(error.response?.body).toBeUndefined();
+  });
+});
+
+it("takes null for a nullable choice, also one whose list leaves it out", () => {
+  const schema: JsonSchema = { type: "object", properties: { reason: { type: "string", nullable: true, enum: ["done"] } } };
+  expect(bodyProblem(schema, { reason: null }, {})).toBeUndefined();
+  expect(bodyProblem(schema, { reason: "other" }, {})).toBeDefined();
 });
 
 describe("an answer that is refused", () => {

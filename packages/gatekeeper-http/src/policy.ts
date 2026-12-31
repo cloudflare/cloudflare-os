@@ -27,7 +27,7 @@ type AnyOperation = { readonly path: `/${string}`; readonly response: unknown; r
 type RouteOf<O> = O extends AnyOperation ? `${Uppercase<O["method"]>} ${O["path"]}` : never;
 type At<S, R extends string> = Extract<Operations<S>, { method: Lowercase<R extends `${infer M} ${string}` ? M : never>;
   path: R extends `${string} ${infer P}` ? P : never }>;
-type BodyOf<O> = O extends { body?: infer B } ? B : undefined;
+type BodyOf<O> = O extends { body: infer B } ? B : O extends { body?: infer B } ? B | undefined : undefined;
 type ResponseOf<O> = O extends { response: infer R } ? R : unknown;
 type InputOf<O> = Omit<Input, "body" | "path"> & {
   path: O extends AnyOperation
@@ -187,7 +187,9 @@ export type ReadRule<S, O> = RouteRule & {
  * Why a request is refused, or nothing to let it through. `missing` answers as for an item that is not
  * there, which is the only answer that does not tell a caller it exists outside the binding. Once
  * the check has read what is live, `refuse` is shown only beside `subresources`: what it was read
- * from, or `[]` where the rule's own already cover that. Without them a fixed reason is given.
+ * from, or `[]` where the rule's own already cover that. A `response:` source or a function of the
+ * rule names nothing yet at this point, so what it would name has to be listed. Without
+ * `subresources` a fixed reason is given.
  */
 export type Refusal = { refuse: string; subresources?: readonly string[] } | { missing: true } | undefined | void;
 

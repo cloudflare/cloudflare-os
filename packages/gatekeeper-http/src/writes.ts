@@ -17,7 +17,7 @@ import type { AnyPolicy, Comparison, Input, PendingWrite, Read, WriteRule } from
 import { redact } from "./redact";
 import { canonical } from "./schema";
 import { encodeBody, encodingOf, misnamed, withoutUnsent, type CompiledRoutes, type Limits, type Parsed, type Values } from "./routes";
-import { type Answer, baseOf, type Connection, type Fetch, isLimited, NotSent, passedHeaders, type ProviderResponse, send } from "./send";
+import { type Answer, baseOf, type Connection, type Fetch, isLimited, NotSent, passedHeaders, type ProviderResponse, send, Unanswered } from "./send";
 
 /** A change as it was checked, which is exactly what approving it sends. */
 export type SavedWrite = {
@@ -179,7 +179,7 @@ export function createWrites(
    */
   async function dispatch(
     name: string, write: SavedWrite, connection: Connection, generation: string | undefined,
-    bytesOf: (index: number) => Promise<Uint8Array>, unasked = false,
+    bytesOf: (index: number) => Promise<Uint8Array>, unasked = false, sending: Fetch = fetch,
   ): Promise<{ status: number; data: unknown; response: ProviderResponse }> {
     const rule = ruleOf(write.route);
     const stop = (why: string): never => { throw new SendFailed("refused", `${name} was not sent: ${why}.`); };
@@ -196,11 +196,17 @@ export function createWrites(
       ...encodeBody(compiledFor.get(write.route)!, sentBody(write), write.input.files.map((file, index) => ({ ...file, bytes: files[index]! }))),
     };
     const read = reader(connection, policy, fetch, routes);
-    const inBounds = async (): Promise<void> => {
+    const inScope = async (): Promise<void> => {
       await checkPins(policy, binding, read);
       await checkBounds(rule, compiledFor.get(write.route)!, policy, sentValuesOf(write), read);
+    };
+    const inBounds = async (): Promise<void> => {
+      await inScope();
+      const checked = rule.check?.(lent(write.input), read, binding);
       // Its reason can quote what is live, and everyone who reads the log would see it here.
-      if (refusalOf(await rule.check?.(lent(write.input), read, binding)) !== undefined) stop("what is live now rules it out");
+      if (refusalOf(await checked) !== undefined) stop("what is live now rules it out");
+      // The item can have moved while the check asked. One that answers at once left it no time to.
+      if (checked !== undefined) await inScope();
     };
     // What it was approved against can no longer be compared.
     if (write.state !== undefined && !rule.state) return stop("this gatekeeper's rules for it have changed since it was asked for");
@@ -223,14 +229,17 @@ export function createWrites(
     }
     let answer: Answer | undefined;
     let lostBefore = false;
+    let late = false;
     for (let attempts = rule.retryPolicy === "idempotent" ? 2 : 1; attempts > 0; attempts--) {
-      answer = await send(out, connection, fetch).catch((error: unknown) => {
+      answer = await send(out, connection, sending).catch((error: unknown) => {
         // The `fetch` it was given says that it never left, unlike any other failure.
         if (error instanceof NotSent && !lostBefore) throw new SendFailed("not-sent", `${name} was not sent: ${error.message}.`);
+        late = error instanceof Unanswered;
         return undefined;
       });
       if (answer && !isLost(answer.status)) break;
-      if (attempts === 1) break;
+      // One that is still on its way could land after the second, and after a later change too.
+      if (attempts === 1 || late) break;
       lostBefore = true;
       // The first try took a while, and the item may have moved out of bounds. `state` is not asked
       // again, since that try may have changed it.
@@ -323,24 +332,23 @@ export function createWrites(
         ...(unsent && { sent: { body: withoutUnsent(input.body, unsent, parsed.compiled) } }),
       };
       try {
-        const reply = await dispatch(`"${route}"`, write, connection, fence.generation, async index => files[index]!.bytes);
-        run.landed = true;
+        const reply = await dispatch(`"${route}"`, write, connection, fence.generation, async index => files[index]!.bytes,
+          false, async request => {
+            // Nobody waits for this any more, and the change may be approved a second time.
+            if (run.closed) throw new NotSent("its action is over");
+            return fetch(request);
+          });
+        run.landed++;
         return { ...reply, headers: {} };
       } catch (error) {
-        if (error instanceof SendFailed && error.outcome === "unknown") run.landed = true;
+        if (error instanceof SendFailed && error.outcome === "unknown") run.landed++;
         throw error;
       }
     };
     return {
       binding, read,
       request(call) {
-        const sending = change(call);
-        if (run) {
-          run.open.add(sending);
-          const done = (): void => { run.open.delete(sending); };
-          sending.then(done, done);
-        }
-        return sending;
+        return run ? Sent.of(run, change(call)) : change(call);
       },
     };
   }
@@ -354,20 +362,27 @@ export function createWrites(
   async function whole<T>(run: Run, hook: () => T | Promise<T>): Promise<T> {
     const settle = async (): Promise<PromiseSettledResult<unknown>[]> => {
       run.ended = true;
-      if (run.open.size === 0) return [];
+      const open = run.sent.filter(one => !one.done || !one.seen);
+      if (open.length === 0) return [];
       let timer!: ReturnType<typeof setTimeout>;
       const late = new Promise<undefined>(resolve => { timer = setTimeout(() => resolve(undefined), LATE_MS); });
-      const results = await Promise.race([Promise.allSettled(run.open), late]);
+      const results = await Promise.race([Promise.allSettled(open), late]);
       clearTimeout(timer);
-      if (results) return results;
-      run.landed = true;
+      if (results) return results.filter((_, i) => !open[i]!.caught);
+      run.landed++;
+      run.closed = true;
       return [{ status: "rejected", reason: new SendFailed("unknown", `${policy.provider} did not answer. Check what is live, then deny this request.`) }];
     };
     let result: T;
     try {
       result = await hook();
     } catch (error) {
+      const known = run.landed;
       await settle();
+      // It said that all of it can run again without having heard about this one.
+      if (error instanceof Retry && run.landed > known) {
+        throw new SendFailed("unknown", "A request that the change did not wait for may have happened. Check what is live, then deny this request.");
+      }
       throw error;
     }
     // The hook never saw how these ended, so it cannot have allowed for a failure.
@@ -381,7 +396,7 @@ export function createWrites(
     ...action, claimBeforeApply: true,
     describe: payload => action.describe(payload, hostFor(undefined)),
     apply: async (payload, _host, ctx) => {
-      const run: Run = { landed: false, ended: false, open: new Set() };
+      const run = newRun();
       try {
         // The kit compares the sign-in alone, and a hook may send with its own `fetch`.
         const connection = await connect().catch((error: Error) => { throw new SendFailed("not-sent", `Not sent. ${error.message}`); });
@@ -390,7 +405,7 @@ export function createWrites(
         }
         return await whole(run, () => action.apply(payload, hostFor(ctx.fence, run), ctx));
       } catch (error) {
-        throw settled(error, run.landed);
+        throw settled(error, run.landed > 0);
       }
     },
     ...(recover && {
@@ -562,7 +577,7 @@ export function createWrites(
       const record = journal.get(id);
       const revert = record?.state === "applied" ? custom[record.action.kind]?.revert : undefined;
       if (!record || !revert) return { message: "This change cannot be undone automatically.", canRetry: false };
-      const run: Run = { landed: false, ended: false, open: new Set() };
+      const run = newRun();
       let outcome: RevertOutcome;
       try {
         const connection = await connect();
@@ -575,7 +590,7 @@ export function createWrites(
         storage.kv.put(key, "started");
         outcome = await whole(run, () => revert(record.action.payload, hostFor(fence, run), { id, fence }));
       } catch (error) {
-        const unknown = !(error instanceof Retry) && (run.landed || error instanceof ActionOutcomeUnknownError
+        const unknown = !(error instanceof Retry) && (run.landed > 0 || error instanceof ActionOutcomeUnknownError
           || (error instanceof SendFailed && error.outcome === "unknown"));
         if (!unknown) storage.kv.delete(key);
         if (error instanceof NotSent) {
@@ -593,8 +608,11 @@ export function createWrites(
       return outcome;
     }),
     /** The custom ones of what a session has waiting. */
-    customOf: <T extends { id: number; action: { kind: string } }>(entries: readonly T[]): (T & { generation?: string })[] =>
-      entries.filter(one => !isRoute(one)).map(one => ({ ...one, generation: journal.get(one.id)?.fence?.generation })),
+    customOf: <T extends { id: number; action: { kind: string } }>(entries: readonly T[]): (T & { generation?: string; origin?: string })[] =>
+      entries.filter(one => !isRoute(one)).map(one => {
+        const { generation, origin } = journal.get(one.id)?.fence ?? {};
+        return { ...one, generation, origin };
+      }),
     // A kind that this binding refuses in every case would be a setting that does nothing.
     autoApprovableKinds: () => actions.autoApprovableKinds().filter(({ tag }) => offered.has(tag)),
     ruleOf, valuesOf, sentValuesOf, titleOf,
@@ -668,8 +686,54 @@ export function parse(text: string | undefined): unknown {
   }
 }
 
-/** What a hook sent: whether any of it may have happened, and whether it can still send. */
-type Run = { landed: boolean; ended: boolean; readonly open: Set<Promise<unknown>> };
+/**
+ * What a hook sent. `landed`: how much of it may have happened. `ended`: it can ask for no more.
+ * `closed`: what it asked for and is not on its way is not sent either.
+ */
+type Run = { landed: number; ended: boolean; closed: boolean; readonly sent: Sent<unknown>[] };
+const newRun = (): Run => ({ landed: 0, ended: false, closed: false, sent: [] });
+
+/**
+ * A request of a hook's, and every promise made from it. It knows whether anyone
+ * waited for it: a hook that sends without `await` returns as if all went well,
+ * and a failure it never saw must not be recorded as a change that was made.
+ */
+class Sent<T> extends Promise<T> {
+  done = false;
+  seen = false;
+  /** Whether its failure went on to what `then`, `catch` or `finally` made, which is followed in its place. */
+  caught = false;
+  #run?: Run;
+
+  static of<T>(run: Run, request: Promise<T>): Sent<T> {
+    return new Sent<T>((resolve, reject) => { request.then(resolve, reject); }).#join(run);
+  }
+
+  #join(run: Run): this {
+    this.#run = run;
+    run.sent.push(this);
+    const done = (): void => { this.done = true; };
+    super.then(done, done);
+    return this;
+  }
+
+  override finally(then?: (() => void) | null): Promise<T> {
+    const next = super.finally(then);
+    this.caught = true;
+    return next;
+  }
+
+  // oxlint-disable-next-line unicorn/no-thenable -- it is a promise, and has to know who waits for it.
+  override then<A = T, B = never>(
+    fulfilled?: ((value: T) => A | PromiseLike<A>) | null, rejected?: ((reason: unknown) => B | PromiseLike<B>) | null,
+  ): Promise<A | B> {
+    this.seen = true;
+    // With both, it could be an `await`, whose failure went to code that nothing here can follow.
+    if (!rejected || !fulfilled) this.caught = true;
+    const next = super.then(fulfilled, rejected) as Sent<A | B>;
+    return this.#run ? next.#join(this.#run) : next;
+  }
+}
 
 /** How long to wait for an answer that a hook left behind. */
 const LATE_MS = 30_000;

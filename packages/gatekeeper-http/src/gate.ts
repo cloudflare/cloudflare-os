@@ -92,10 +92,10 @@ export type GateSession<M extends Record<string, unknown> = {}> = Disposable & {
   submit(prepare: (read: Read) => TaggedAction<M> | undefined | Promise<TaggedAction<M> | undefined>): Promise<number | undefined>;
   /**
    * The custom actions waiting in this view, oldest first. Take it before the read it is laid over.
-   * `generation` is the sign-in one was asked for under: leave out those of another, which can no
-   * longer be approved.
+   * `generation` is the sign-in one was asked for under, and `origin` the address its account had:
+   * leave out those of another of either, which can no longer be approved.
    */
-  pending(): (JournalEntry<TaggedAction<M>> & { readonly generation?: string })[];
+  pending(): (JournalEntry<TaggedAction<M>> & { readonly generation?: string; readonly origin?: string })[];
   /**
    * Reports a read made beside the gate, such as of a log or a git pack, adding the policy's
    * `everyRead`. Call it before showing any of the answer: it throws once the session has ended.
@@ -177,8 +177,9 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
       }
       if (!connection) throw new NotSent(`the ${options.policy.provider} account is disconnected. Ask the user to reconnect it`);
       const base = URL.parse(baseOf(connection, options.policy.baseUrl));
-      // A credential kept in the address would be sent, stored and shown as part of every request.
-      if (!base || base.username || base.password || /[?#]/.test(base.href)) {
+      // A credential kept in the address would be sent, stored and shown as part of every request, and
+      // one sent without TLS can be read on the way.
+      if (base?.protocol !== "https:" || base.username || base.password || /[?#]/.test(base.href)) {
         throw new NotSent(`the ${options.policy.provider} account has an address that cannot be used. Ask the user to reconnect it`);
       }
       return connection;
@@ -191,6 +192,9 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
   // Nothing reads those answers for the binding, so the rule would hold in name only.
   if (answered) throw new Error(`"${answered[0]}" cannot be limited by its answer. Use { read, from } in its bind.`);
   const { policy, routes, binding, connect } = deps;
+  /** Those a rule passes on, by the same names that hide a field of the body. */
+  const shownHeaders = (headers: Headers, { waive = {} }: ReadRule<unknown, unknown>, names?: readonly string[]) =>
+    redact(passedHeaders(headers, names), (policy.redact ?? []).map(name => name.toLowerCase()), Object.keys(waive).map(name => name.toLowerCase())) as Record<string, string>;
   /** The header `route`, or a read that places what it names, needs and the connection lacks. */
   const absentHeader = (route: string, connection: Connection): string | undefined => {
     const supplied = new Headers(connection.headers);
@@ -279,7 +283,14 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
       await checkPins(policy, binding, read);
       const ofRequest = requestIds(rule.subresources, values);
       const refused = refusalOf(await rule.check?.(lent(parsed.input), asked, binding));
-      if (refused !== undefined) return refuse(refused, asked, ofRequest, authorize);
+      if (refused !== undefined) {
+        // The reason can quote an item that left the binding while the check read it.
+        if (asked.used) {
+          await checkPins(policy, binding, read);
+          await checkBounds(rule, parsed.compiled, policy, values, read);
+        }
+        return refuse(refused, asked, ofRequest, authorize);
+      }
 
       const [method] = parsed.compiled.route.split(" ");
       let answer = await send({
@@ -294,7 +305,7 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
       // The rule's own headers can describe the item, such as its file name, so
       // they go only with an answer that is reported as the item's.
       const see = (body?: Uint8Array, more: readonly string[] = []): void => {
-        seen.response = { status, headers: passedHeaders(headers, ["content-type", ...more]), ...(body && { body }) };
+        seen.response = { status, headers: { ...passedHeaders(headers, ["content-type"]), ...shownHeaders(headers, rule, more) }, ...(body && { body }) };
       };
       const title = sanitizeTitle(fillTitle(rule.title, parsed.input));
       const details = buildDescription("This only reads. Nothing was changed.")
@@ -318,7 +329,18 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
         // What it says can be about the item. One that is not there is never named: that would shut
         // out everyone who cannot be shown to have access to it. So it is passed on only where the
         // rule has no item to name.
-        const says = rule.providerErrors && !byAnswer && ofRequest !== undefined && (!missing || ofRequest.length === 0);
+        let says = !byAnswer && rule.providerErrors === true && ofRequest !== undefined && (!missing || ofRequest.length === 0);
+        // The item can have moved while the provider answered, and this would be about where it is now.
+        if (says) {
+          try {
+            await checkPins(policy, binding, read);
+            await checkBounds(rule, parsed.compiled, policy, values, read);
+          } catch (error) {
+            if (error instanceof NotSent) throw error;
+            // Such as the same rate limit. The status is still the answer, without the words.
+            says = false;
+          }
+        }
         const detail = says ? providerDetail(text, policy) : "";
         await record(detail ? ofRequest! : []);
         if (status >= 300 && status < 400) {
@@ -378,7 +400,7 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
       if (bindSources(rule.bind).some(([, source]) => typeof source !== "string")) await checkBounds(rule, parsed.compiled, policy, values, read);
       await record(ids);
       see(rule.text ? bytes : undefined, rule.headers);
-      const passed = passedHeaders(headers, rule.headers);
+      const passed = shownHeaders(headers, rule, rule.headers);
       // These statuses allow no body, not even an empty one.
       if (rule.text) return new Response(status === 204 || status === 205 ? null : shown as string, { status, headers: { ...passed, "content-type": "text/plain" } });
       return shown === undefined ? new Response(null, { status, headers: passed })
@@ -397,7 +419,13 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
       await checkBounds(rule, parsed.compiled, policy, sent, read);
       await checkPins(policy, binding, read);
       const refused = refusalOf(await rule.check?.(lent(parsed.input), asked, binding));
-      if (refused !== undefined) return refuse(refused, asked, rule.subresources && ids, authorize);
+      if (refused !== undefined) {
+        if (asked.used) {
+          await checkPins(policy, binding, read);
+          await checkBounds(rule, parsed.compiled, policy, sent, read);
+        }
+        return refuse(refused, asked, rule.subresources && ids, authorize);
+      }
       const state = await rule.state?.(lent(parsed.input), read, binding);
       // It would stay queued if what was read with it may then not be shown. Last, since asking for a
       // change that its `check` always refuses is how a caller has one checked without queueing it.
@@ -467,7 +495,7 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
           return made as { kind: string; payload: unknown } | undefined;
         });
       },
-      pending: () => writes.customOf(session.pending()) as unknown as (JournalEntry<TaggedAction<M>> & { generation?: string })[],
+      pending: () => (live(), writes.customOf(session.pending())) as unknown as (JournalEntry<TaggedAction<M>> & { generation?: string; origin?: string })[],
       observe: description => authorize({ ...description, subresources: [...everyRead, ...description.subresources] }),
       async previewChange(anchor) {
         const found = await writes.find(anchor, session.undecided());
@@ -496,7 +524,7 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
             return unavailable("What is live now rules this change out.");
           }
           const stale = state !== undefined && canonical(await state(lent(write.input), read, binding)) !== write.state;
-          compared = await compare(lent(write.input), read, binding);
+          compared = await compare(lent(write.input), read.shown, binding);
           // The hooks read a while after the first check, and what they read may have moved since.
           await checkPins(policy, binding, read);
           await checkBounds({ bind, unbound }, routes.routes.find(({ route }) => route === write.route)!, policy,

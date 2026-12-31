@@ -193,6 +193,7 @@ function boundsProblem(s: JsonSchema, value: unknown, name: string): string | un
 function mismatch(schema: JsonSchema, value: unknown, at: string, definitions: Definitions): string | undefined {
   const s = resolveSchema(schema, definitions);
   const name = at || "the body";
+  // Also where its `enum` leaves `null` out, which GitHub and GitLab do for fields that `null` clears.
   if (value === null && s.nullable) return undefined;
   if (s.type !== undefined && !hasType(value, s.type)) return `${name} must be of type ${s.type}`;
   if (s.enum && !s.enum.some(one => canonical(one) === canonical(value))) return `${name} must be one of ${s.enum.join(", ")}`;

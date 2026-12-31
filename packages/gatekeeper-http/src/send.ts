@@ -28,6 +28,11 @@ export type Fetch = (request: Request) => Promise<Response>;
 
 export type Outgoing = { method: string; url: string; body?: BodyInit; contentType?: string; accept?: string };
 
+/** The provider took longer than it has. What it was sent may be carried out yet. */
+export class Unanswered extends Error {}
+
+/** How long a provider has to answer. Approvals wait in line, so one that never came would hold up all of them. */
+const ANSWER_MS = 60_000;
 /** The most of an answer to hold. */
 export const MAX_RESPONSE_BYTES = 10 * 1024 * 1024;
 
@@ -53,6 +58,19 @@ export const isJsonType = (type: string | null): boolean => /^[^;]*[/+]json\s*(?
 
 /** Sends one request with the credentials, once, and returns the answer without any echo of them. */
 export async function send(out: Outgoing, connection: Connection, fetch: Fetch): Promise<Answer> {
+  let timer!: ReturnType<typeof setTimeout>;
+  // Raced, not aborted: a `fetch` that is a call to another Durable Object cannot carry a signal.
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Unanswered("The provider did not answer in time.")), ANSWER_MS);
+  });
+  try {
+    return await Promise.race([exchange(out, connection, fetch), late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function exchange(out: Outgoing, connection: Connection, fetch: Fetch): Promise<Answer> {
   // Built here rather than copied from the caller, whose own headers could override the method or
   // name another tenant.
   const headers = new Headers({ accept: out.accept ?? "application/json, */*;q=0.1" });

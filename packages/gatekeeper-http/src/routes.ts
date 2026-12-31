@@ -51,7 +51,7 @@ export type Parsed = {
 };
 
 /** The segments of a path, or `undefined` when a server could read them differently than the gate. */
-function decodePath(pathname: string): string[] | undefined {
+export function decodePath(pathname: string): string[] | undefined {
   // The base URL itself, which is a route like any other where a description has `/`.
   if (pathname === "/") return [""];
   try {
