@@ -55,7 +55,7 @@ export function createActivity({ load, onClear, onReplay }: ActivityActions) {
   let shown: number | undefined;
   let latest = 0;
   let reading = false;
-  let spaceId: string | undefined;
+  let spaceId: string | null | undefined;
 
   const problem = problemLine();
   const list = el("ol", { class: "events" });
@@ -167,7 +167,7 @@ export function createActivity({ load, onClear, onReplay }: ActivityActions) {
       pageHead("Activity", "The last 100 messages your bot processed, newest first. Replies may wait for approval depending on your workspace."),
       card("Recent messages", [filters.element, problem, list, empty, pager], { aside: clear }),
     ],
-    update({ activityRevision }: GadgetState, activeSpaceId: string | undefined) {
+    update({ activityRevision }: GadgetState, activeSpaceId: string | null | undefined) {
       latest = activityRevision;
       if (activeSpaceId !== spaceId) {
         // The log was the last conversation's, or nobody's yet: a page of it still being read is dropped, as another is asked for.

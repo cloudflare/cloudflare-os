@@ -29,7 +29,7 @@ messages logged since it was last open.
 | Method | What it does |
 | --- | --- |
 | `getState()` | The settings, the setup state, and the log's revision, which counts from 0 at each start, as known so far: `setup.space` is null, with no hook, log or Team notes, until Google has said which conversation is connected. |
-| `updateConfig(patch, expectedSpaceId?, expectedInstructions?)` | Changes settings and returns them as stored; numbers and text are held to their limits. `{ listening: {...} }` is merged. Given `expectedSpaceId`, it refuses a patch with `knowledge` unless that conversation is the one connected; it refuses any `knowledge` while Google cannot say which is. Given `expectedInstructions`, it changes nothing unless those are the instructions stored, which is how the page's templates and their Undo spare newer ones. |
+| `updateConfig(patch, expectedSpaceId?, expectedInstructions?)` | Changes settings and returns them as stored; numbers and text are held to their limits. `{ listening: {...} }` is merged. Given `expectedSpaceId`, a conversation's id or `null` for none, it refuses a patch with `knowledge` unless that is what is connected; it refuses any `knowledge` while Google cannot say which is. Given `expectedInstructions`, it changes nothing unless those are the instructions stored, which is how the page's templates and their Undo spare newer ones. |
 | `ensureHook()` | Registers the Chat hook, which starts switched off, unless one is registered. The page calls it by itself when a connection has none. |
 | `setupHook()` | Registers the Chat hook even if there is one, which adds another; see below for switching over. |
 | `refreshSpaceMetadata()` | Reads the conversation's name from Google again. |

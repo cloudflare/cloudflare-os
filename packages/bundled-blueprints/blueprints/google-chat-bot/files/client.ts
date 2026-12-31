@@ -167,8 +167,8 @@ function createBar(tabs: HTMLElement, { onStatus, onPause }: BarActions) {
 /** Opens the page. `ready` settles once the server's first state is on it. */
 function start(gadget: GadgetStub, host: GadgetHost | undefined): { ready: Promise<void>; goTo(anchor: string): boolean } {
   let state: GadgetState;
-  /** The connected conversation. The last one stands while the server checks which it is, but not once there is none. */
-  let activeSpaceId: string | undefined;
+  /** The connected conversation, or null if there is none. While the server checks which it is, the last one stands, or undefined if there was none. */
+  let activeSpaceId: string | null | undefined;
   let draft: ConfigDraft | undefined;
   let closed = false;
   let update = (): void => {};
@@ -178,7 +178,7 @@ function start(gadget: GadgetStub, host: GadgetHost | undefined): { ready: Promi
   // The one way state reaches the page: every change, this page's own included, comes back here.
   const apply = (next: GadgetState): void => {
     state = next;
-    activeSpaceId = state.setup.chatConnected ? (state.setup.space?.id ?? activeSpaceId) : undefined;
+    activeSpaceId = state.setup.chatConnected ? (state.setup.space?.id ?? activeSpaceId ?? undefined) : null;
     if (!draft) build();
     draft!.receive(state.config, activeSpaceId);
     update();

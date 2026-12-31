@@ -87,6 +87,8 @@ const MAX_THREAD_BATCHES = 5;
 const MODEL_TIMEOUT_MS = 45_000;
 /** Bounds the optional thread-history read so a stalled Google API call cannot block delivery. */
 const THREAD_READ_TIMEOUT_MS = 10_000;
+/** Bounds asking Google which conversation is connected, which everything that arrives meanwhile waits for. */
+const SPACE_VERIFY_TIMEOUT_MS = 10_000;
 
 // Another conversation or connection may be put in place of this one for a while, as by a draft that
 // is tried and discarded. So what belongs to either is stored under a key of its own, and is there
@@ -124,6 +126,19 @@ type Decision = { reply: boolean; reason: string; steps: DecisionStep[] };
 
 /** Releases an RPC result, and with it the stubs it holds. */
 const release = (result: unknown): void => (result as Partial<Disposable> | null | undefined)?.[Symbol.dispose]?.();
+
+class TimeoutError extends Error {}
+
+/** Waits for `call`, but throws a TimeoutError saying `message` after `ms`. How it ends after that is ignored. */
+async function raceTimeout<T>(call: Promise<T>, ms: number, message: string): Promise<T> {
+  const timeout = Promise.withResolvers<never>();
+  const timer = setTimeout(() => timeout.reject(new TimeoutError(message)), ms);
+  try {
+    return await Promise.race([call, timeout.promise]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 /* ---- The gadget ---- */
 
@@ -169,16 +184,20 @@ export class Gadget extends DurableObject<GadgetEnv> {
   }
 
   /**
-   * Changes settings, and returns them as stored. Refuses team notes written for `expectedSpaceId`,
-   * if that is given, once another conversation is connected, and any while Google cannot say which
-   * is. Changes nothing if `expectedInstructions` is given, and the instructions are others by now.
+   * Changes settings, and returns them as stored. Refuses team notes unless `expectedSpaceId` is the
+   * conversation connected, or null and none is; undefined skips that check. Refuses any while Google
+   * cannot say which is connected. Changes nothing if `expectedInstructions` is given, and the
+   * instructions are others by now.
    */
-  async updateConfig(patch: BotConfigPatch, expectedSpaceId?: string, expectedInstructions?: string): Promise<BotConfig> {
+  async updateConfig(patch: BotConfigPatch, expectedSpaceId?: string | null, expectedInstructions?: string): Promise<BotConfig> {
     const bound = !!this.env.GOOGLE_CHAT_BOT;
     const hasNotes = typeof patch.knowledge === "string";
     if (hasNotes) {
+      if (bound && expectedSpaceId === null) throw new Error("Connected conversation changed; review Team notes before saving.");
       if (bound) await this.#verifySpace();
-      if (expectedSpaceId !== undefined && expectedSpaceId !== this.#space?.id) throw new Error("Connected conversation changed; review Team notes before saving.");
+      if (expectedSpaceId !== undefined && expectedSpaceId !== (this.#space?.id ?? null)) {
+        throw new Error("Connected conversation changed; review Team notes before saving.");
+      }
     }
     const current = this.#settings;
     if (expectedInstructions !== undefined && expectedInstructions !== current.instructions) return current;
@@ -243,7 +262,7 @@ export class Gadget extends DurableObject<GadgetEnv> {
 
   /** Asks Google for the connected conversation, and takes up what is stored of it and of the connection. Stores nothing, as a draft that is discarded may be asking. */
   async #readSpace(): Promise<void> {
-    const { id, name, type, url, memberCount, bot } = await this.#chat().getMetadata();
+    const { id, name, type, url, memberCount, bot } = await raceTimeout(this.#chat().getMetadata(), SPACE_VERIFY_TIMEOUT_MS, "Timed out checking connected conversation");
     if (!bot) throw new Error("Connect a Google Chat Bot to this gadget");
     const unnamed = { space: "Google Chat space", groupChat: "Group chat", directMessage: "Direct message" }[type];
     // No wait from here on, so that of two looks that overlap, the second finds the switch made and
@@ -446,19 +465,11 @@ export class Gadget extends DurableObject<GadgetEnv> {
 
   async #ask(prompt: ModelPrompt): Promise<string> {
     if (!this.env.LLM) throw new Error("Connect an AI model to this gadget first");
-    const timeout = Promise.withResolvers<never>();
-    let timedOut = false;
-    const timer = setTimeout(() => {
-      timedOut = true;
-      timeout.reject(new Error("Model request timed out"));
-    }, MODEL_TIMEOUT_MS);
     try {
-      return await Promise.race([this.env.LLM.run(prompt), timeout.promise]);
-    } catch {
+      return await raceTimeout(this.env.LLM.run(prompt), MODEL_TIMEOUT_MS, "Model request timed out");
+    } catch (error) {
       // A provider's error may quote the prompt, or its whole response, so it is neither logged nor shown.
-      throw new Error(timedOut ? "Model request timed out" : "Model request failed");
-    } finally {
-      clearTimeout(timer);
+      throw new Error(error instanceof TimeoutError ? error.message : "Model request failed");
     }
   }
 

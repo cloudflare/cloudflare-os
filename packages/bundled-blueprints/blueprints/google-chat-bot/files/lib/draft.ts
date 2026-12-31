@@ -1,6 +1,6 @@
 // The settings as this page shows them: the server's, with edits on top that are saved shortly
 // after the last one. An edit is never lost to a failed save or to another tab's change. Only team
-// notes are dropped, when another conversation or none is connected: they were written for the last one.
+// notes are dropped, when a conversation is connected or disconnected: they were not written for what is now.
 // Instructions put in by a click, from a template or by Undo, give way to newer ones instead.
 
 import { normalizeConfigPatch } from "./bot.ts";
@@ -22,7 +22,7 @@ function withoutNotes({ knowledge: _knowledge, ...rest }: BotConfigPatch): BotCo
 }
 
 /** Stores `patch`, unless `expectedInstructions` are given and are not those stored. Returns what is stored then. */
-type Save = (patch: BotConfigPatch, spaceId: string | undefined, expectedInstructions: string | undefined) => Promise<BotConfig>;
+type Save = (patch: BotConfigPatch, spaceId: string | null | undefined, expectedInstructions: string | undefined) => Promise<BotConfig>;
 
 export class ConfigDraft {
   config: BotConfig;
@@ -30,9 +30,9 @@ export class ConfigDraft {
   readonly #onStatus: (status: SaveStatus) => void;
   /** The settings as the server last sent them. */
   #received: BotConfig;
-  /** The conversation edits are made for, from when it is known until it is disconnected. */
-  #spaceId: string | undefined;
-  /** Grows each time that conversation is left, so that a save begun in it brings none of its notes back. */
+  /** The conversation edits are made for: null while none is connected, undefined while it is not known which is. */
+  #spaceId: string | null | undefined;
+  /** Grows each time that changes, so that the answer to a save begun before does not replace the notes shown. */
   #spaceEpoch = 0;
   /** The edits on their way to the server, and those made since. */
   #sending: BotConfigPatch | undefined;
@@ -69,13 +69,14 @@ export class ConfigDraft {
     void this.flush().catch(() => {});
   }
 
-  /** Takes the server's settings for `spaceId`, if one is connected, under the edits made here that it does not have yet. */
-  receive(config: BotConfig, spaceId: string | undefined): void {
-    const moved = this.#spaceId !== undefined && spaceId !== this.#spaceId;
+  /** Takes the server's settings for `spaceId`, null if none is connected, under the edits made here that it does not have yet. */
+  receive(config: BotConfig, spaceId: string | null | undefined): void {
+    const changed = spaceId !== this.#spaceId;
+    const moved = this.#spaceId !== undefined && changed;
     const unsaved = this.#unsaved;
     this.#spaceId = spaceId;
+    if (changed) this.#spaceEpoch++;
     if (moved) {
-      this.#spaceEpoch++;
       this.#sending = this.#sending && withoutNotes(this.#sending);
       this.#unsaved = unsaved && withoutNotes(unsaved);
     }
@@ -133,7 +134,7 @@ export class ConfigDraft {
       } catch (error) {
         this.#sending = undefined;
         this.#sent = undefined;
-        // Another conversation or none was connected meanwhile: the rest is saved without the notes.
+        // A conversation was connected or disconnected meanwhile: the rest is saved without the notes.
         const moved = epoch !== this.#spaceEpoch;
         const kept = edits && moved ? withoutNotes(edits) : edits;
         if (kept) this.#unsaved = merge(kept, this.#unsaved ?? {});

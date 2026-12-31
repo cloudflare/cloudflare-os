@@ -575,6 +575,23 @@ describe("updateConfig", () => {
     expect((await gadget.getState()).config).toEqual(config);
     expect((await gadget.updateConfig({ instructions: "Older" }, undefined, "Newer")).instructions).toBe("Older");
   });
+
+  it("stores notes written for no conversation while none is connected", async () => {
+    const knowledge = "The launch is on Friday.";
+    expect(await wake({ LLM: { run } }).updateConfig({ knowledge }, null)).toMatchObject({ knowledge });
+    expect(data.get("config")).toMatchObject({ knowledge });
+  });
+
+  it("refuses notes written for no conversation once one is connected, without asking Google which, and leaves its own", async () => {
+    await (await settled()).updateConfig({ knowledge: "The launch is on Friday." });
+    const stored = structuredClone(data);
+    chat.getMetadata.mockClear();
+    const gadget = wake();
+    await expect(gadget.updateConfig({ knowledge: "Refunds take a week.", heading: "Answer" }, null)).rejects.toThrow("Connected conversation changed");
+    expect(chat.getMetadata).not.toHaveBeenCalled();
+    expect(data).toEqual(stored);
+    expect(room().knowledge).toBe("The launch is on Friday.");
+  });
 });
 
 describe("the same conversation connected again", () => {
@@ -633,6 +650,63 @@ describe("the connected conversation", () => {
     expect(run).not.toHaveBeenCalled();
     await receive(gadget, { prompt: "hi" });
     expect(reply).toHaveBeenCalledTimes(1);
+  });
+
+  it.each<[string, (look: PromiseWithResolvers<typeof ROOM>) => void]>([
+    ["names another", (look) => look.resolve({ ...ROOM, id: "spaces/B", bot: { ...ROOM.bot, connectionId: "conn2" } })],
+    ["fails", (look) => look.reject(new Error("503"))],
+  ])("fails a delivery once checking it has stalled for 10 seconds, and is checked anew for the retry, though the first check %s later", async (_how, settleLate) => {
+    vi.useFakeTimers();
+    await setUp();
+    chat.getMetadata.mockClear();
+    const stalled = Promise.withResolvers<typeof ROOM>();
+    chat.getMetadata.mockReturnValueOnce(stalled.promise);
+    const gadget = wake();
+    const [handled, failed] = [vi.fn(), vi.fn()];
+    void receive(gadget, { prompt: "hi" }).then(handled, failed);
+    await vi.advanceTimersByTimeAsync(9_999);
+    expect(chat.getMetadata).toHaveBeenCalledTimes(1);
+    expect(failed).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(failed).toHaveBeenCalledExactlyOnceWith(new Error("Could not check which conversation is connected"));
+    expect(handled).not.toHaveBeenCalled();
+    expect(run).not.toHaveBeenCalled();
+
+    await receive(gadget, { prompt: "hi" });
+    expect(chat.getMetadata).toHaveBeenCalledTimes(2);
+    expect(reply).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+
+    // Too late to matter. A rejection left unhandled would fail the test run.
+    const before = await gadget.getState();
+    settleLate(stalled);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(await gadget.getState()).toEqual(before);
+    await receive(gadget, { id: "m2", prompt: "still there?" });
+    expect(reply).toHaveBeenCalledTimes(2);
+  });
+
+  it("is checked once for a delivery and a page that wait together, which both fail after 10 seconds and can both be tried again", async () => {
+    vi.useFakeTimers();
+    await setUp();
+    chat.getMetadata.mockClear();
+    chat.getMetadata.mockReturnValueOnce(new Promise(() => {}));
+    const gadget = wake();
+    const knowledge = "The launch is on Friday.";
+    const both = () => Promise.allSettled([receive(gadget, { prompt: "hi" }), gadget.updateConfig({ knowledge }, "spaces/A")]);
+    const waiting = both();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(await waiting).toEqual([
+      { status: "rejected", reason: new Error("Could not check which conversation is connected") },
+      { status: "rejected", reason: new Error("Timed out checking connected conversation") },
+    ]);
+    expect(chat.getMetadata).toHaveBeenCalledTimes(1);
+    expect(room().knowledge).toBe("");
+
+    expect((await both()).map(({ status }) => status)).toEqual(["fulfilled", "fulfilled"]);
+    expect(chat.getMetadata).toHaveBeenCalledTimes(2);
+    expect(reply).toHaveBeenCalledTimes(1);
+    expect(room().knowledge).toBe(knowledge);
   });
 
   it("is needed for an answer: with none connected, a delivery is dropped", async () => {
@@ -987,6 +1061,23 @@ describe("a paused bot", () => {
     for (const paused of changes) await gadget.updateConfig({ paused });
     look.reject(new Error("Google is down"));
     await received;
+    for (const call of [run, reply, post]) expect(call).not.toHaveBeenCalled();
+  });
+
+  it("asks for no retry when checking the conversation stalls until it times out, and it was paused meanwhile", async () => {
+    vi.useFakeTimers();
+    await setUp();
+    chat.getMetadata.mockReturnValueOnce(new Promise(() => {}));
+    const gadget = wake();
+    const [handled, failed] = [vi.fn(), vi.fn()];
+    void receive(gadget, { prompt: "hi" }).then(handled, failed);
+    await vi.advanceTimersByTimeAsync(0);
+    await gadget.updateConfig({ paused: true });
+    await vi.advanceTimersByTimeAsync(9_999);
+    expect(handled).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(handled).toHaveBeenCalledTimes(1);
+    expect(failed).not.toHaveBeenCalled();
     for (const call of [run, reply, post]) expect(call).not.toHaveBeenCalled();
   });
 

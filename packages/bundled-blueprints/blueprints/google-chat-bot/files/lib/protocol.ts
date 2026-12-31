@@ -139,10 +139,11 @@ export interface GadgetSubscriber {
 export interface GadgetStub {
   getState(): Promise<GadgetState>;
   /**
-   * `expectedSpaceId` is the conversation any `knowledge` in the patch was written for. Given
+   * `expectedSpaceId` is what any `knowledge` in the patch was written for: a string expects that
+   * conversation, null expects none to be connected, and undefined skips the check. Given
    * `expectedInstructions`, changes nothing unless those are the instructions stored.
    */
-  updateConfig(patch: BotConfigPatch, expectedSpaceId?: string, expectedInstructions?: string): Promise<BotConfig>;
+  updateConfig(patch: BotConfigPatch, expectedSpaceId?: string | null, expectedInstructions?: string): Promise<BotConfig>;
   /** Registers the hook, again if there is one. */
   setupHook(): Promise<void>;
   /** Registers the hook unless there is one. */

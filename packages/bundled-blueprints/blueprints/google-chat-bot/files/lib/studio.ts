@@ -272,12 +272,12 @@ export function createSettings(draft: ConfigDraft, { onTest, onUpgrade, onRefres
     show(windowMinutes, String(config.listening.windowMinutes));
   }
 
-  let spaceId: string | undefined;
+  let spaceId: string | null | undefined;
 
   return {
     studio,
     listening,
-    update({ setup }: GadgetState, activeSpaceId: string | undefined) {
+    update({ setup }: GadgetState, activeSpaceId: string | null | undefined) {
       // Even while the user is typing there: what it holds may be the last conversation's.
       if (activeSpaceId !== spaceId) knowledge.set(draft.config.knowledge, true);
       spaceId = activeSpaceId;

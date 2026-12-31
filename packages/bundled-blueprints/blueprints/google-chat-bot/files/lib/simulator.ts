@@ -120,7 +120,7 @@ export function createSimulator(run: (input: PreviewInput) => Promise<PreviewRes
   let modeChosen = false;
   let space: SpaceSummary | null = null;
   /** The conversation the preview is for, which `space` does not say while the server checks which is connected. */
-  let spaceId: string | undefined;
+  let spaceId: string | null | undefined;
   /** Grows with every run and every change to the message, so that a result is only ever shown beside what it is of. */
   let runSeq = 0;
 
@@ -228,7 +228,7 @@ export function createSimulator(run: (input: PreviewInput) => Promise<PreviewRes
   return {
     content,
     prompt: () => input.value,
-    update(nextSpace: SpaceSummary | null, activeSpaceId: string | undefined) {
+    update(nextSpace: SpaceSummary | null, activeSpaceId: string | null | undefined) {
       if (spaceId && activeSpaceId !== spaceId) {
         // It was written with the last conversation's notes, and under its names.
         if (stage.contains(document.activeElement)) input.focus({ preventScroll: true });

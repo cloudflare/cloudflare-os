@@ -47,8 +47,9 @@ function fakeGadget(setup: Partial<SetupState> = {}, log: ActivityEntry[] = []) 
       this.leases.push(lease);
       return lease;
     },
-    updateConfig: vi.fn(async (patch: BotConfigPatch, expectedSpaceId?: string, expectedInstructions?: string) => {
-      if (patch.knowledge !== undefined && expectedSpaceId !== undefined && expectedSpaceId !== state.setup.space?.id) throw new Error("Connected conversation changed");
+    updateConfig: vi.fn(async (patch: BotConfigPatch, expectedSpaceId?: string | null, expectedInstructions?: string) => {
+      const { chatConnected, space } = state.setup;
+      if (patch.knowledge !== undefined && ((chatConnected && expectedSpaceId === null) || (expectedSpaceId !== undefined && expectedSpaceId !== (space?.id ?? null)))) throw new Error("Connected conversation changed");
       if (expectedInstructions === undefined || expectedInstructions === state.config.instructions) await change({ config: normalizeConfigPatch(state.config, patch) });
       return structuredClone(state.config);
     }),
@@ -999,13 +1000,44 @@ describe("the settings", () => {
       expect(notes().value).toBe("");
     });
 
-    it("are kept when it is the first one", async () => {
+    it.each([false, true])("give way to its own when none was connected before, and other edits are kept (on their way: %j)", async (sent) => {
       const gadget = await open(unregistrable({ chatConnected: false }));
+      const store = gadget.updateConfig.getMockImplementation()!;
+      const [arrives, answers] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+      if (sent) {
+        gadget.updateConfig.mockImplementationOnce(async (...args) => {
+          await arrives.promise;
+          return store(...args);
+        });
+      }
+      type(labelled("Card footer"), "AI");
       type(notes(), "The launch is on Friday.");
-      await gadget.change({ setup: { ...moved.setup, space: SPACE } });
+      // A field in use is not redrawn by a save.
+      notes().blur();
+      if (sent) await vi.waitFor(() => expect(gadget.updateConfig).toHaveBeenCalled(), { timeout: 2000 });
+      // Stored while the server checks which conversation it is, so answered without its notes, but late.
+      gadget.updateConfig.mockImplementationOnce(async (...args) => {
+        const stored = await store(...args);
+        await answers.promise;
+        return stored;
+      });
+      await gadget.change({ setup: { chatConnected: true, modelConnected: true, hookRegisteredAt: null, lastDeliveryAt: null, space: null } });
+      expect(notes().value).toBe("");
+      arrives.resolve();
+      const calls = [
+        ...(sent ? [[{ notice: "AI", knowledge: "The launch is on Friday." }, null, undefined]] : []),
+        [{ notice: "AI" }, undefined, undefined],
+      ];
+      await vi.waitFor(() => expect(gadget.updateConfig.mock.calls).toEqual(calls), { timeout: 2000 });
+      await settle();
+      expect($(".status").textContent).toBe("Saving...");
+
+      await gadget.change({ ...moved, config: { ...moved.config, notice: "AI", knowledge: "Ask in #support." } });
+      expect(notes().value).toBe("Ask in #support.");
+      answers.resolve();
       await saved();
-      expect(gadget.updateConfig.mock.calls).toEqual([[{ knowledge: "The launch is on Friday." }, "spaces/A", undefined]]);
-      expect(notes().value).toBe("The launch is on Friday.");
+      expect([notes().value, labelled<HTMLInputElement>("Card footer").value]).toEqual(["Ask in #support.", "AI"]);
+      expect(gadget.updateConfig.mock.calls).toEqual(calls);
     });
   });
 
@@ -1033,7 +1065,7 @@ describe("the settings", () => {
       await saved();
       expect(gadget.updateConfig.mock.calls).toEqual([
         ...(sent ? [[{ notice: "AI", knowledge: "The launch is on Friday." }, "spaces/A", undefined]] : []),
-        [{ notice: "AI" }, undefined, undefined],
+        [{ notice: "AI" }, null, undefined],
       ]);
       expect(notes().value).toBe("Refunds take a week.");
     });
@@ -1075,7 +1107,7 @@ describe("the settings", () => {
       await gadget.change(disconnected);
       type(notes(), "Refunds take a day.");
       await saved();
-      expect(gadget.updateConfig.mock.calls).toEqual([[{ knowledge: "Refunds take a day." }, undefined, undefined]]);
+      expect(gadget.updateConfig.mock.calls).toEqual([[{ knowledge: "Refunds take a day." }, null, undefined]]);
       expect(notes().value).toBe("Refunds take a day.");
     });
 
