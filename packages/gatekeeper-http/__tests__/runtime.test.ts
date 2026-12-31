@@ -1285,6 +1285,30 @@ describe("what a session, a check and a preview may reach", () => {
     expect(await session.previewChange(queue.submitted[0]!.description.location!.anchor)).toMatchObject({ comparison: [{ before: "[hidden],[hidden],3" }] });
   });
 
+  it.each([[200], [429]])("drops a passed header that carries the credential in any spelling (%i)", async status => {
+    const spelled = "\\u0074oken-1";
+    const leaks = ["token-1", btoa("token-1"), `"${spelled}"`, spelled, `limit;who=${spelled};r=0`, "t\\u006Fken-1", "token\\-1"];
+    const kept = ['"default";r=0;t=30', '"a\\\\b\\"c";r=1', "\\u0074oken-2", "C:\\u"];
+    for (const value of [...leaks, ...kept]) {
+      const { session } = await over({ reads: { "GET /a": everything } } as any, { "GET /a": {} }, {
+        connect: async () => ({ generation: "1", headers: { authorization: "Bearer token-1" }, secrets: ["token-1"] }),
+        fetch: async () => Response.json({}, { status, headers: { ratelimit: value, "retry-after": "5" } }),
+      });
+      const reply: any = await session.request({ route: "GET /a" }).catch((thrown: unknown) => thrown);
+      expect([value, reply.response.headers.ratelimit]).toEqual([value, kept.includes(value) ? value : undefined]);
+      expect(reply.response.headers["retry-after"]).toBe("5");
+    }
+  });
+
+  it("drops a passed header whose credential holds a backslash itself", async () => {
+    const { session } = await over({ reads: { "GET /a": everything } } as any, { "GET /a": {} }, {
+      connect: async () => ({ generation: "1", headers: {}, secrets: ["to\\ken-1"] }),
+      fetch: async () => Response.json({}, { headers: { ratelimit: "to\\ken-1", "retry-after": "to\\\\ken-1" } }),
+    });
+    const { headers } = (await session.request({ route: "GET /a" })).response!;
+    expect([headers.ratelimit, headers["retry-after"]]).toEqual([undefined, undefined]);
+  });
+
   it("hides a passed header by name, unless the read waives it", async () => {
     const headers = { "x-phone": "555", "x-api-key": "abc", "x-page-token": "3" };
     const { session } = await over({ redact: ["X-Phone"], reads: { "GET /a": { ...everything, headers: Object.keys(headers), waive: { "X-Page-Token": "a page" } } } },

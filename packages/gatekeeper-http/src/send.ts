@@ -1,7 +1,7 @@
 /** The one place a credential joins a request. */
 
 import { readBytesCapped, ResponseTooLargeError } from "@gadgets/gatekeeper-kit/response-body";
-import { scrub } from "./redact";
+import { holdsSecret, scrub } from "./redact";
 
 /** Nothing reached the provider, for a reason the caller is told. */
 export class NotSent extends Error {}
@@ -86,7 +86,7 @@ async function exchange(out: Outgoing, connection: Connection, fetch: Fetch): Pr
   if (response.status === 401) await connection.rejected?.().catch(() => {});
   const safeHeaders = new Headers(response.headers);
   for (const [name, value] of response.headers) {
-    if (scrub(value, connection.secrets) !== value) safeHeaders.delete(name);
+    if (holdsSecret(value, connection.secrets)) safeHeaders.delete(name);
   }
   try {
     const bytes = await readBytesCapped(response, MAX_RESPONSE_BYTES);

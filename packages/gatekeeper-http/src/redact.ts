@@ -47,6 +47,16 @@ export function scrub(text: string, secrets: readonly string[]): string {
   return text;
 }
 
+/**
+ * Whether a header carries a secret, also where escapes spell it. A value outside quotes is not
+ * JSON, so the escapes are undone here rather than parsed.
+ */
+export function holdsSecret(value: string, secrets: readonly string[]): boolean {
+  const plain = value.replace(/\\(?:u([0-9a-f]{4})|(.))/gi, (_, hex?: string, char?: string) =>
+    hex === undefined ? char! : String.fromCharCode(parseInt(hex, 16)));
+  return [value, plain].some(spelling => scrub(spelling, secrets) !== spelling);
+}
+
 function base64(text: string): string {
   return btoa(String.fromCharCode(...new TextEncoder().encode(text)));
 }
