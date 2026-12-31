@@ -12,7 +12,7 @@ export class Lapsed extends NotSent {
 }
 
 /** The user disconnected, or signed in again, after this began. */
-export class Replaced extends NotSent {
+class Replaced extends NotSent {
   constructor() {
     super("the Cloudflare account was disconnected or reconnected meanwhile. Run it again");
   }
@@ -27,17 +27,19 @@ export type FetchAs = (request: Request) => Promise<Response | "replaced" | "lap
 /** A sign-in whose every request the account checks, so none is sent after a disconnect. */
 export type Connection = SignIn & { fetch(request: Request): Promise<Response> };
 
+/** The answer, or an error that says why there is none. */
+export function sent(answer: Awaited<ReturnType<FetchAs>>): Response {
+  if (answer === "replaced") throw new Replaced();
+  if (answer === "lapsed") throw new Lapsed();
+  return answer;
+}
+
 export async function connect(account: DurableObjectStub<UserAccount>): Promise<Connection> {
   const signIn = await account.getConnection();
   if (!signIn) throw new Lapsed();
   return {
     ...signIn,
-    fetch: async (request) => {
-      const response = await account.fetchAs(signIn.generation, request);
-      if (response === "replaced") throw new Replaced();
-      if (response === "lapsed") throw new Lapsed();
-      return response;
-    },
+    fetch: async (request) => sent(await account.fetchAs(signIn.generation, request)),
   };
 }
 
@@ -54,7 +56,7 @@ const ask = ({ token, fetch }: Connection, method: string, url: string, body?: s
   );
 
 /** The Worker that a name or a permanent ID belongs to now, if any. */
-export async function findWorker(
+async function findWorker(
   connection: Connection,
   accountId: string,
   nameOrId: string,

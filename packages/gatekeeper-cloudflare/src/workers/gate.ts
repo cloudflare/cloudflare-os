@@ -21,7 +21,7 @@ import type { RpcStub } from "cloudflare:workers";
 import { errorsOf } from "./answers";
 import type { Json, ReadCloudflare } from "./change";
 import type { ChangePreview, Comparison } from "./compare";
-import { Lapsed, Replaced, type FetchAs, type SignIn } from "./connection";
+import { Lapsed, sent, type FetchAs, type SignIn } from "./connection";
 import { deployTitle } from "./deployments";
 import { readForm, type UploadedFile } from "./form";
 import { matchRoute, type Call } from "./paths";
@@ -37,6 +37,7 @@ import {
   TELEMETRY_KEYS,
   TELEMETRY_QUERY,
   TELEMETRY_VALUES,
+  UPLOAD,
   WORKER,
   workerPolicy,
 } from "./policy";
@@ -175,11 +176,7 @@ export function createWorkersGate(options: WorkersGateOptions) {
     }
     const generation = request.headers.get(SIGN_IN)!;
     request.headers.delete(SIGN_IN);
-    const response = await fetchAs(generation, request);
-    if (typeof response === "string") {
-      throw response === "lapsed" ? new Lapsed() : new Replaced();
-    }
-    return response;
+    return sent(await fetchAs(generation, request));
   }
 
   const http: HttpGate = createHttpGate({
@@ -242,21 +239,13 @@ export function createWorkersGate(options: WorkersGateOptions) {
       : `This connection covers only the Worker "${worker}". Use that name.`;
   }
 
+  /** Borrows `queue`, which has to outlive the session. */
   async function open(
     queue: RpcStub<ApprovalQueue>,
     { branch, canAsk }: { branch?: BranchView; canAsk: boolean },
   ): Promise<WorkersSession> {
-    let signIn: SignIn | null;
-    try {
-      signIn = await connect();
-    } catch (error) {
-      queue[Symbol.dispose]();
-      throw error;
-    }
-    if (!signIn) {
-      queue[Symbol.dispose]();
-      throw new Error(`${new Lapsed().message}.`);
-    }
+    const signIn = await connect();
+    if (!signIn) throw new Error(`${new Lapsed().message}.`);
     const { generation } = signIn;
     const budget = { left: MAX_REQUESTS };
     const ended = new AbortController();
@@ -268,10 +257,7 @@ export function createWorkersGate(options: WorkersGateOptions) {
         using session = await http.open(queue.dup(), branch, { deadline, signal, generation });
         return await budgets.run(budget, () => respondTo(session, canAsk, request));
       },
-      [Symbol.dispose]() {
-        ended.abort();
-        queue[Symbol.dispose]();
-      },
+      [Symbol.dispose]: () => ended.abort(),
     };
   }
 
@@ -286,11 +272,8 @@ export function createWorkersGate(options: WorkersGateOptions) {
     }
     // The gate offers no HEAD. Its answer is a GET's without the body.
     const method = request.method === "HEAD" ? "GET" : request.method;
-    const upload = method === "POST" && /\/workers\/scripts\/[^/]+\/versions$/.test(url.pathname);
-    const call = upload
-      ? uploadCall(url)
-      : matchRoute(method, url);
-    if (!call || (call.route === CREATE_VERSION && !upload)) {
+    const call = matchRoute(method, url);
+    if (!call) {
       return refused(
         url.pathname.endsWith("/tails")
           ? "The response holds a live log URL that works without a token, so logs read through it " +
@@ -301,7 +284,7 @@ export function createWorkersGate(options: WorkersGateOptions) {
     }
     const outside = outsideBinding(call);
     if (outside) return refused(outside);
-    const changes = upload || call.route === CREATE_DEPLOYMENT;
+    const changes = call.route === UPLOAD || call.route === CREATE_DEPLOYMENT;
     // A change takes no query at all: its flags skip Cloudflare's own safety checks.
     const known = changes ? {} : routes.routes.find(({ route }) => route === call.route)!.query;
     const odd = [...url.searchParams.keys()].find((name) => !Object.hasOwn(known, name));
@@ -317,15 +300,6 @@ export function createWorkersGate(options: WorkersGateOptions) {
     return read(session, url, call, request);
   }
 
-  /** A script uploads by name. It is checked, and sent, by permanent ID. */
-  function uploadCall(url: URL): Call | undefined {
-    const named = matchRoute("POST", new URL(url.href.replace(/\/versions(?=$|\?)/, "/deployments")));
-    return named && {
-      route: CREATE_VERSION,
-      path: { account_id: named.path.account_id!, worker_id: named.path.script_name! },
-    };
-  }
-
   async function read(
     session: GateSession,
     url: URL,
@@ -334,23 +308,6 @@ export function createWorkersGate(options: WorkersGateOptions) {
   ): Promise<Response> {
     const { route } = call;
     const query = url.searchParams;
-    let body: Json | undefined;
-    if (request.body) {
-      const given = await bodyOf(request);
-      if (given instanceof Response) return given;
-      const parsed = jsonObject(new TextDecoder().decode(given));
-      if (!parsed) return refused("The body must be a JSON object.");
-      try {
-        const prepared =
-          route === TELEMETRY_QUERY ? prepareQuery(parsed, worker)
-          : route === TELEMETRY_KEYS || route === TELEMETRY_VALUES ? prepareNames(parsed)
-          : { refuse: "A read of this route takes no body." };
-        if ("refuse" in prepared) return refused(prepared.refuse);
-        body = prepared.body;
-      } catch {
-        return refused(TOO_DEEP);
-      }
-    }
     const named = call.path.script_name ?? call.path.worker_id;
     // One connection covers one Worker by ID, however the script names it.
     if (workerId !== undefined && call.path.worker_id !== undefined) call.path.worker_id = workerId;
@@ -358,6 +315,19 @@ export function createWorkersGate(options: WorkersGateOptions) {
     // One waiting change is read out of its list, where the gate shows it only while it can still be sent.
     const own = waitingIn(call);
     try {
+      let body: Json | undefined;
+      if (request.body) {
+        const given = await bodyOf(request);
+        if (given instanceof Response) return given;
+        const parsed = jsonObject(new TextDecoder().decode(given));
+        if (!parsed) return refused("The body must be a JSON object.");
+        const prepared =
+          route === TELEMETRY_QUERY ? prepareQuery(parsed, worker)
+          : route === TELEMETRY_KEYS || route === TELEMETRY_VALUES ? prepareNames(parsed)
+          : { refuse: "A read of this route takes no body." };
+        if ("refuse" in prepared) return refused(prepared.refuse);
+        body = prepared.body;
+      }
       return await session.readTogether(async (gate) => {
         // A name can pass to a new Worker at any moment, but an ID never does. So a read belongs to
         // the Worker its record names only if the name led to that same ID before and after. The
@@ -488,21 +458,24 @@ export function createWorkersGate(options: WorkersGateOptions) {
     if (given instanceof Response) return given;
     let text = new TextDecoder().decode(given);
     let files: UploadedFile[] | undefined;
-    if (call.route === CREATE_VERSION) {
+    if (call.route === UPLOAD) {
       const form = await readForm(given, request.headers.get("content-type") ?? "", "metadata");
       if ("refuse" in form) return refused(form.refuse);
       ({ json: text, files } = form);
     }
     const body = jsonObject(text);
     if (!body) return refused("The body must be a JSON object.");
-    const name = (call.path.script_name ?? call.path.worker_id)!;
-    const path = { ...call.path, ...(files && workerId !== undefined && { worker_id: workerId }) };
+    const name = call.path.script_name!;
     try {
       const { data } = await session.request({
         ...call,
-        path,
         body,
-        ...(files && { files: files.map((file) => ({ field: file.name, ...file })) }),
+        // A script uploads by name. The upload is checked, and sent, by permanent ID.
+        ...(files && {
+          route: CREATE_VERSION,
+          path: { account_id: accountId, worker_id: workerId ?? name },
+          files: files.map((file) => ({ field: file.name, ...file })),
+        }),
       });
       const { actionId, repeated } = data as QueuedWrite;
       // `cf` fails on `success: false`, but `curl -f` only on the status. A 2xx

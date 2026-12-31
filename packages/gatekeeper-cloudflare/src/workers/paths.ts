@@ -1,6 +1,6 @@
-import { API_BASE_PATH, API_ORIGIN, policy } from "./policy";
+import { API_BASE_PATH, API_ORIGIN, CREATE_DEPLOYMENT, policy, UPLOAD } from "./policy";
 
-/** A request as the gate takes one: a route of the policy, and what fills it in. */
+/** A route a script may ask for, and what fills it in. */
 export type Call = { route: string; path: Record<string, string> };
 
 const paramName = (segment: string) => /^\{(.+)\}$/.exec(segment)?.[1];
@@ -8,7 +8,7 @@ const literals = ({ template }: { template: string[] }) =>
   template.filter((segment) => paramName(segment) === undefined).length;
 
 /** The most literal first: `/versions/latest` is also a `/versions/{version_id}`. */
-const ROUTES = [...Object.keys(policy.reads), ...Object.keys(policy.writes ?? {})]
+const ROUTES = [...Object.keys(policy.reads), CREATE_DEPLOYMENT, UPLOAD]
   .map((route) => {
     const [method, path] = route.split(" ") as [string, string];
     return { route, method, template: path.split("/").slice(1) };

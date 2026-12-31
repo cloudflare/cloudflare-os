@@ -81,29 +81,25 @@ export class CloudflareWorkersGatekeeper
     approvalQueue: RpcStub<ApprovalQueue>,
     branch?: BranchView,
   ): Promise<CloudflareWorkersSession> {
+    // Only an agent in a chat can ask for changes. A gadget opened in a chat can be on the
+    // chat's branch too, but only an agent's session has an execution ID.
+    const canAsk =
+      branch !== undefined && branch.branch !== null && (await approvalQueue.getExecutionId()) !== undefined;
     // The Workshop disposes its stub when this call returns, so the session keeps its own.
     const queue = approvalQueue.dup();
-    try {
-      // Only an agent in a chat can ask for changes. A gadget opened in a chat can be on the
-      // chat's branch too, but only an agent's session has an execution ID.
-      const canAsk =
-        branch !== undefined && branch.branch !== null && (await queue.getExecutionId()) !== undefined;
-      const run = async (script: string) => {
-        // Closed with the script, after which nothing it left running can read or queue.
-        using session = await this.#gate.open(queue.dup(), { branch, canAsk });
-        return await runScript({
-          script,
-          accountId: this.ctx.props.binding.accountId,
-          loader: this.env.LOADER,
-          isolateModules: (isolateModules ??= JSON.parse(ISOLATE_MODULES) as Record<string, string>),
-          gate: session.fetch,
-        });
-      };
-      return new WorkersSessionImpl(queue, run, (anchor) => this.#gate.preview(queue.dup(), anchor));
-    } catch (error) {
-      queue[Symbol.dispose]();
-      throw error;
-    }
+    const run = async (script: string) => {
+      using own = queue.dup();
+      // Closed with the script, after which nothing it left running can read or queue.
+      using session = await this.#gate.open(own, { branch, canAsk });
+      return await runScript({
+        script,
+        accountId: this.ctx.props.binding.accountId,
+        loader: this.env.LOADER,
+        isolateModules: (isolateModules ??= JSON.parse(ISOLATE_MODULES) as Record<string, string>),
+        gate: session.fetch,
+      });
+    };
+    return new WorkersSessionImpl(queue, run, (anchor) => this.#gate.preview(queue.dup(), anchor));
   }
 
   async applyActions(branch: BranchView, actions: number[]): Promise<ApplyActionsResult> {

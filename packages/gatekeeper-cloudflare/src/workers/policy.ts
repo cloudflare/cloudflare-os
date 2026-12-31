@@ -19,7 +19,9 @@ export const TELEMETRY_QUERY = `POST ${TELEMETRY}/query`;
 export const TELEMETRY_KEYS = `POST ${TELEMETRY}/keys`;
 export const TELEMETRY_VALUES = `POST ${TELEMETRY}/values`;
 export const CREATE_DEPLOYMENT = `POST ${WORKERS}/scripts/{script_name}/deployments`;
-/** By permanent ID. The endpoint a script uploads to keeps bindings of the latest upload only. */
+/** What a script uploads to. Cloudflare keeps bindings of the latest upload only there. */
+export const UPLOAD = `POST ${WORKERS}/scripts/{script_name}/versions`;
+/** What the gate sends an upload to, by permanent ID. */
 export const CREATE_VERSION = `POST ${WORKERS}/workers/{worker_id}/versions`;
 
 /** The only logs a connection covers. Left open, a search also reads those of other products. */
