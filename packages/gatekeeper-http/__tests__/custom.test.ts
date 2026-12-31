@@ -557,7 +557,7 @@ describe("an action from before the gate", () => {
   });
 
   it("whose file the gatekeeper stored itself is given none, and can be refused for good", async () => {
-    const { gate, session, writes } = await start({ append: { ...append,
+    const { gate, session, writes } = await start({ append: { ...append, autoApprovable: false,
       async apply(_: unknown, host: GateHost) {
         if ((await host.files()).length === 0) throw new SendFailed("refused", "Upload it again.");
       } } });
@@ -668,6 +668,60 @@ describe("the files of a custom action", () => {
     await gate.applyActions(MAIN, [id]);
     await expect(session.submit(upload(file("one")))).rejects.toThrow("may have happened");
     for (const other of [upload(file("two")), upload(file("one", "b.txt")), upload()]) expect(await session.submit(other)).toBeTypeOf("number");
+  });
+
+  it("make it the same change when an earlier release kept no list of them", async () => {
+    const action = { ...append, identity: ({ text }: { text: string }) => text, apply: async () => { throw new ActionOutcomeUnknownError("No answer."); } };
+    const { gate, session, storage } = await start({ append: action } as any);
+    const id = (await session.submit(upload(file("one"))))!;
+    await gate.applyActions(MAIN, [id]);
+    for (const [key, value] of storage.kv.list<any>({ prefix: "" })) {
+      if (value?.action?.kind === "append") storage.kv.put(key, { ...value, files: undefined });
+    }
+    await expect(session.submit(upload(file("one")))).rejects.toThrow("may have happened");
+    // One that says it had none is another change.
+    const other = await start({ append: action } as any);
+    await other.gate.applyActions(MAIN, [(await other.session.submit(async () => ({ kind: "append", payload: { id: "1", text: "b" } })))!]);
+    expect(await other.session.submit(upload(file("one")))).toBeTypeOf("number");
+  });
+
+  it("are compared beside the payload that is queued, whatever the caller changes meanwhile", async () => {
+    const action = { ...append, identity: ({ text }: { text: string }) => text, apply: async () => { throw new ActionOutcomeUnknownError("No answer."); } };
+    const { gate, session } = await start({ append: action } as any);
+    await gate.applyActions(MAIN, [(await session.submit(upload(file("one"))))!]);
+    const payload = { id: "1", text: "other" };
+    const asked = session.submit(async () => ({ kind: "append", payload, files: [file("one")] }));
+    // Late enough for the comparison to be done, and early enough for its files to be under way.
+    for (let i = 0; i < 200; i++) { await Promise.resolve(); if (i === 40) payload.text = "b"; }
+    const id = await asked;
+    expect(session.pending().find(one => one.id === id)!.action.payload).toEqual({ id: "1", text: "other" });
+  });
+
+  it.each(["a custom action", "a route"])("are let go of when the kit refuses %s for good after a reconnect", async what => {
+    const form = { type: "object", required: ["file"], properties: { file: { type: "string", format: "binary" } } };
+    const { gate, session, storage, world } = await start({ append } as any, undefined, {}, { ...rules, writes: { "POST /up": {
+      kind: { tag: "up", label: "Up" }, autoApprovable: false, retryPolicy: "never", subresources: [], card: () => ({ title: "Up" }),
+    } } }, { ...paths, "/up": { post: { requestBody: { required: true, content: { "multipart/form-data": { schema: form } } }, responses: { 200: { description: "", content: { "application/json": { schema: { type: "object" } } } } } } } });
+    const id = what === "a route"
+      ? ((await session.request({ route: "POST /up", files: [{ field: "file", ...file("one") }] })).data as any).actionId : (await session.submit(upload(file("one"))))!;
+    expect(kept(storage)).toBe(1);
+    world.generation = "two";
+    expect((await gate.applyActions(MAIN, [id])).failed).toMatchObject({ retryable: false });
+    expect(kept(storage)).toBe(0);
+  });
+
+  it("are shown while the change is being sent, and to no session that ended meanwhile", async () => {
+    const reached = Promise.withResolvers<void>(), go = Promise.withResolvers<void>();
+    const { gate, session } = await start({ append: { ...append, apply: async () => { reached.resolve(); await go.promise; } } } as any);
+    const id = (await session.submit(upload(file("one"))))!;
+    const sending = gate.applyActions(MAIN, [id]);
+    await reached.promise;
+    expect((await session.files(id)).map(one => new TextDecoder().decode(one.bytes))).toEqual(["one"]);
+    const late = session.files(id);
+    session[Symbol.dispose]();
+    await expect(late).rejects.toThrow("this session has ended");
+    go.resolve();
+    await sending;
   });
 
   it("cannot be read by a hook that may run after they are gone", async () => {

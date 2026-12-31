@@ -632,7 +632,10 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
       observe: description => authorize({ ...description, subresources: [...everyRead, ...description.subresources] }),
       async files(id) {
         live();
-        return waitingHere().some(one => one.id === id) ? writes.files(id) : [];
+        // One being sent is no longer undecided, and an overlay still shows it.
+      const files = [...waitingHere(), ...session.pending()].some(one => one.id === id) ? await writes.files(id) : [];
+      live();
+      return files;
       },
       async previewChange(anchor) {
         const found = await writes.find(anchor, waitingHere());

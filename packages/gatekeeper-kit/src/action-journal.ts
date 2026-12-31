@@ -311,7 +311,7 @@ export class ActionJournal<A> {
       action,
       ...(fence ? { fence: copyFence(fence) } : {}),
       ...(view ? { view: copyView(view) } : {}),
-      ...(files?.length ? { files } : {}),
+      ...(files ? { files } : {}),
     });
     return id;
   }

@@ -537,6 +537,12 @@ export function createWrites(
     // Only what can be undone: kept for every kind, each route's body would stay forever.
     retainApplied: kind => custom[kind]?.revert !== undefined,
     ...(deps.isResolvedReference && { isResolvedReference: (_, ref) => deps.isResolvedReference!(ref) }),
+    // The kit can refuse a change for good by itself, as after a reconnect, and no hook here hears of it.
+    afterResolve: () => {
+      for (const { record } of journal.listOutstanding()) {
+        if (record.state === "failed") drop(isRoute(record) ? record.action.payload : record);
+      }
+    },
   }).bind(journal, deps);
 
   const isSame = (fence: ActionFence, connection: Connection): boolean =>
@@ -665,7 +671,9 @@ export function createWrites(
     ): Promise<number | undefined> {
       const made = await prepare();
       if (!made) return undefined;
-      const { kind, payload } = made;
+      const { kind } = made;
+    // Its own copy, as of the files below: what is compared has to be what is queued.
+    const payload = structuredClone(made.payload);
       const given = made.files ?? [];
       if (!Object.hasOwn(custom, kind)) throw new NotSent(`"${kind}" is not one of the gate's actions`);
       if (given.length > limits.maxFiles) throw new NotSent(`a change can hold at most ${limits.maxFiles} files`);
@@ -689,18 +697,20 @@ export function createWrites(
         const asked = identify?.(payload);
         if (asked !== undefined) {
           const known = canonical([canonical(asked), digests]);
-          refuseInDoubt(session.view, ({ action, files: held = [] }) => {
+          refuseInDoubt(session.view, ({ action, files: held }) => {
             if (action.kind !== kind) return false;
             // One from an earlier release that it cannot read may be the same.
             try {
-              return canonical([canonical(identify!(action.payload)), held.map(({ name, type, file }) => [name, type, file.digest])]) === known;
+              // One without a list kept its files elsewhere, so only the payload can tell.
+            if (!held) return canonical(identify!(action.payload)) === canonical(asked);
+            return canonical([canonical(identify!(action.payload)), held.map(({ name, type, file }) => [name, type, file.digest])]) === known;
             } catch { return true; }
           });
         }
         return storing(files.map(({ name, type, bytes }) => ({ name, type, bytes })), async stored => {
           describing = { fence, files: stored };
           try {
-            return await session.submit(kind, payload as SavedWrite, { fence, ...(stored.length > 0 && { files: stored }) });
+            return await session.submit(kind, payload as SavedWrite, { fence, files: stored });
           } finally { describing = undefined; }
         });
       });
