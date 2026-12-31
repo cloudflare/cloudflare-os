@@ -57,8 +57,8 @@ the result with `getState()`.
 - `knowledge` (`""`, up to 8,000 characters): the Team notes, which go into the prompt of every
   reply apart from the instructions. Replies are posted to the linked conversation, so put in only
   what is safe to share with everyone who can read it, not just those who may prompt the bot.
-  Each conversation has its own; the first new one connected takes those written while none was. The
-  AI check does not read them.
+  Each conversation has its own. Those written while none was connected show in any new one, and
+  belong to the first for which a message or its notes are stored. The AI check does not read them.
 
 ## What is stored
 

@@ -368,17 +368,82 @@ describe("another conversation connected in place of the first", () => {
     expect(room().knowledge).toBe("The launch is on Friday.");
   });
 
-  it("takes up nothing of a conversation when giving it those notes cannot be stored, and can be tried again", async () => {
-    await wake({ LLM: { run } }).updateConfig({ knowledge: "The launch is on Friday." });
+  it("takes no notes written while none was connected by being tried in a draft that is discarded", async () => {
+    const knowledge = "The launch is on Friday.";
+    await wake({ LLM: { run } }).updateConfig({ knowledge });
+    const draft = wake();
+    await draft.subscribe(subscriber().delivered);
+    await draft.ensureHook();
+    await draft.testMessage({ text: "When is the launch?", mode: "mention", inThread: false });
+    expect(run.mock.lastCall![0].systemPrompt).toContain(knowledge);
+
+    expect((await wake({ LLM: { run } }).getState()).config.knowledge).toBe(knowledge);
+    chat.getMetadata.mockResolvedValue(other);
+    expect((await (await settled()).getState()).config.knowledge).toBe(knowledge);
+  });
+
+  it.each<[string, (gadget: Gadget) => Promise<unknown>]>([
+    ["its notes are saved, though unchanged", (gadget) => gadget.updateConfig({ knowledge: "The launch is on Friday." }, "spaces/A")],
+    ["a message is logged", (gadget) => receive(gadget, { prompt: "hi" })],
+  ])("does not get notes written while none was connected once %s in the first, unless storing that fails", async (_what, store) => {
+    const knowledge = "The launch is on Friday.";
+    await wake({ LLM: { run } }).updateConfig({ knowledge });
+    const gadget = await setUp();
+    const { put } = kv;
+    const failing = vi.spyOn(kv, "put").mockImplementation((key, value) => {
+      if (key.startsWith("room:")) throw new Error("Storage is down");
+      put(key, value);
+    });
+    await expect(store(gadget)).rejects.toThrow("Storage is down");
+    failing.mockRestore();
+    expect(data.get("config")).toMatchObject({ knowledge });
+    expect(data.has("room:spaces/A")).toBe(false);
+
+    await store(gadget);
+    expect(room().knowledge).toBe(knowledge);
+    expect((await gadget.getState()).config.knowledge).toBe(knowledge);
+    expect(data.get("config")).toMatchObject({ knowledge: "" });
+    chat.getMetadata.mockResolvedValue(other);
+    expect((await (await settled()).getState()).config.knowledge).toBe("");
+  });
+
+  it.each<[string, (gadget: Gadget) => Promise<unknown>]>([
+    ["clearing its empty log", (gadget) => gadget.clearActivity()],
+    ["notes that are no text", (gadget) => gadget.updateConfig({ knowledge: null as never })],
+  ])("gets notes written while none was connected, which the first does not take by %s", async (_what, change) => {
+    const knowledge = "The launch is on Friday.";
+    await wake({ LLM: { run } }).updateConfig({ knowledge });
+    const gadget = await settled();
     const stored = structuredClone(data);
-    const gadget = wake();
-    // The second of the two writes, which takes the first back with it.
-    vi.spyOn(kv, "put").mockImplementationOnce((key, value) => void data.set(key, value)).mockImplementationOnce(() => { throw new Error("Storage is down"); });
-    await expect(gadget.refreshSpaceMetadata()).rejects.toThrow("Storage is down");
+    await change(gadget);
     expect(data).toEqual(stored);
-    expect(await gadget.getState()).toMatchObject({ setup: { space: null }, activityRevision: 0 });
-    await gadget.refreshSpaceMetadata();
-    expect(await gadget.getState()).toMatchObject({ config: { knowledge: "The launch is on Friday." }, setup: { space: { id: "spaces/A" } } });
+    chat.getMetadata.mockResolvedValue(other);
+    expect((await (await settled()).getState()).config.knowledge).toBe(knowledge);
+  });
+
+  it("does not get notes the first was answered with, though nothing could be stored once that reply was queued", async () => {
+    const knowledge = "The launch is on Friday.";
+    await wake({ LLM: { run } }).updateConfig({ knowledge });
+    const gadget = await setUp();
+    const failing = vi.spyOn(kv, "put");
+    reply.mockImplementationOnce(async () => void failing.mockImplementation(() => { throw new Error("Storage is down"); }));
+    await expect(receive(gadget, { prompt: "hi" })).rejects.toThrow("Storage is down");
+    failing.mockRestore();
+    expect(room()).toMatchObject({ knowledge, seenIds: [] });
+    chat.getMetadata.mockResolvedValue(other);
+    expect((await (await settled()).getState()).config.knowledge).toBe("");
+  });
+
+  it("gets notes written while none was connected, though the first, which has its own, was connected again and used in between", async () => {
+    await (await setUp()).updateConfig({ knowledge: "The launch is on Friday." });
+    await wake({ LLM: { run } }).updateConfig({ knowledge: "Refunds take a week." });
+    const back = await settled();
+    await receive(back, { prompt: "hi" });
+    await back.updateConfig({ knowledge: "The launch is on Monday." });
+    expect(room()).toMatchObject({ knowledge: "The launch is on Monday.", seenIds: ["m1"] });
+
+    chat.getMetadata.mockResolvedValue(other);
+    expect((await (await settled()).getState()).config.knowledge).toBe("Refunds take a week.");
   });
 
   it("leaves notes written while none was connected for the first new one, through other changes made before it is known", async () => {
@@ -386,8 +451,6 @@ describe("another conversation connected in place of the first", () => {
     await wake().updateConfig({ heading: "Answer" });
     expect(chat.getMetadata).not.toHaveBeenCalled();
     expect((await (await settled()).getState()).config).toMatchObject({ knowledge: "The launch is on Friday.", heading: "Answer" });
-    chat.getMetadata.mockResolvedValue(other);
-    expect((await (await settled()).getState()).config.knowledge).toBe("");
   });
 
   it("refuses notes an open page wrote for the first, once it is found out, and nothing else", async () => {
@@ -681,6 +744,29 @@ describe("an @mention", () => {
     await receive(await setUp(), { prompt: "what now?", createdAt });
     expect(listMessages).toHaveBeenCalledExactlyOnceWith({ order: "newestFirst", before: createdAt });
     expect(sentThread()).toEqual([{ sender: "Bo", text: "Before" }]);
+  });
+
+  it("is answered knowing its thread, but not itself, when Google gave it no time", async () => {
+    const pages = [[{ info: { id: "m1", text: "what now?", cards: [] } }, { info: { id: "m0", text: "Before", cards: [], sender: { name: "Bo", type: "human" } } }], null];
+    const listMessages = vi.fn(async () => ({ next: async () => pages.shift() }));
+    getThread.mockResolvedValue({ thread: { listMessages } });
+    await receive(await setUp(), { prompt: "what now?", createdAt: new Date(0) });
+    expect(listMessages).toHaveBeenCalledExactlyOnceWith({ order: "newestFirst" });
+    expect(sentThread()).toEqual([{ sender: "Bo", text: "Before" }]);
+  });
+
+  it("is answered without the replies in its thread that wait for approval, which take no other message's place", async () => {
+    const sender = { name: "Bo", type: "human" };
+    const pages = [
+      ["p2", "p1"].map((id) => ({ info: { id, text: "", cards: [{ text: "Not approved" }], pending: true } })),
+      [{ info: { id: "m0", text: "Second", cards: [], sender } }, { info: { id: "l", text: "First", cards: [], sender } }],
+      null,
+    ];
+    getThread.mockResolvedValue({ thread: { listMessages: async () => ({ next: async () => pages.shift() }) } });
+    const gadget = await setUp();
+    await gadget.updateConfig({ maxThreadMessages: 2 });
+    await receive(gadget, { prompt: "what now?" });
+    expect(sentThread()).toEqual([{ sender: "Bo", text: "First" }, { sender: "Bo", text: "Second" }]);
   });
 
   it("is answered even if its thread cannot be read", async () => {

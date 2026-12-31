@@ -53,6 +53,8 @@ type ChatMessageInfo = {
   isReply: boolean;
   /** What an app's message, such as one of the bot's own replies, says: its `text` is empty. */
   cards: Array<{ text: string }>;
+  /** Set while a reply of the bot's waits for approval: nobody in the chat has seen it. */
+  pending?: boolean;
 };
 type ChatMessage = { reply(text: string, options?: CardOptions): Promise<unknown> };
 type Cursor<T> = { next(): Promise<T[] | null> };
@@ -122,7 +124,7 @@ const release = (result: unknown): void => (result as Partial<Disposable> | null
 /* ---- The gadget ---- */
 
 export class Gadget extends DurableObject<GadgetEnv> {
-  /** The settings as stored. Their `knowledge` is only what was written while nothing was connected: the first new conversation takes it. */
+  /** The settings as stored. Their `knowledge` is only what was written while nothing was connected: a new conversation shows it, and the first one stored takes it. */
   #config: BotConfig;
   /** The connected conversation, once read. Connecting another restarts the gadget, which forgets this. */
   #space: SpaceSummary | null = null;
@@ -169,7 +171,8 @@ export class Gadget extends DurableObject<GadgetEnv> {
    */
   async updateConfig(patch: BotConfigPatch, expectedSpaceId?: string, expectedInstructions?: string): Promise<BotConfig> {
     const bound = !!this.env.GOOGLE_CHAT_BOT;
-    if (patch.knowledge !== undefined) {
+    const hasNotes = typeof patch.knowledge === "string";
+    if (hasNotes) {
       if (bound) await this.#verifySpace();
       if (expectedSpaceId !== undefined && expectedSpaceId !== this.#space?.id) throw new Error("Connected conversation changed; review Team notes before saving.");
     }
@@ -181,7 +184,8 @@ export class Gadget extends DurableObject<GadgetEnv> {
     const dropping = pausing && this.#preQueue.size > 0;
     this.#save({
       config: bound ? { ...config, knowledge: this.#config.knowledge } : config,
-      ...((dropping || knowledge !== current.knowledge) && {
+      // Notes saved unchanged count too: they may be ones this conversation only shows so far.
+      ...(this.#space && (dropping || hasNotes) && {
         // Dropped for good, in the same write: a retry could come after the bot is resumed or restarted.
         room: { knowledge, ...(dropping && { seenIds: [...new Set([...this.#room.seenIds, ...this.#preQueue])].slice(-MAX_SEEN) }) },
       }),
@@ -233,7 +237,7 @@ export class Gadget extends DurableObject<GadgetEnv> {
     }
   }
 
-  /** Asks Google for the connected conversation, and takes up what is stored of it and of the connection. */
+  /** Asks Google for the connected conversation, and takes up what is stored of it and of the connection. Stores nothing, as a draft that is discarded may be asking. */
   async #readSpace(): Promise<void> {
     const { id, name, type, url, memberCount, bot } = await this.#chat().getMetadata();
     if (!bot) throw new Error("Connect a Google Chat Bot to this gadget");
@@ -241,26 +245,13 @@ export class Gadget extends DurableObject<GadgetEnv> {
     // No wait from here on, so that of two looks that overlap, the second finds the switch made and
     // leaves what has changed since alone.
     const { kv } = this.ctx.storage;
-    const hook = this.#space?.connectionId === bot.connectionId ? this.#hook : kv.get<Registration>(`hook:${bot.connectionId}`) ?? null;
+    if (this.#space?.connectionId !== bot.connectionId) this.#hook = kv.get<Registration>(`hook:${bot.connectionId}`) ?? null;
     if (this.#space?.id !== id) {
-      const stored = kv.get<Room>(`room:${id}`);
-      const room = stored ?? { ...emptyRoom(), knowledge: this.#config.knowledge };
-      if (!stored && room.knowledge) {
-        // Written while nothing was connected. A later conversation must not get them too.
-        const config = { ...this.#config, knowledge: "" };
-        // Before anything is taken up, so that if this fails the next look starts over.
-        this.ctx.storage.transactionSync(() => {
-          kv.put("config", config);
-          kv.put(`room:${id}`, room);
-        });
-        this.#config = config;
-      }
-      this.#room = room;
+      this.#room = kv.get<Room>(`room:${id}`) ?? { ...emptyRoom(), knowledge: this.#config.knowledge };
       this.#activityRevision++;
       this.#spaceGeneration++;
       this.#pendingReplies = 0;
     }
-    this.#hook = hook;
     this.#space = { id, name: name || unnamed, type, url, memberCount, ...bot };
     this.#broadcast();
   }
@@ -303,7 +294,7 @@ export class Gadget extends DurableObject<GadgetEnv> {
 
   async clearActivity(): Promise<void> {
     if (this.env.GOOGLE_CHAT_BOT) await this.#verifySpace();
-    this.#save({ room: { activity: [] } });
+    if (this.#room.activity.length > 0) this.#save({ room: { activity: [] } });
   }
 
   /** Calls `subscriber.stateChanged()` now and on every change, until the lease it returns is disposed. */
@@ -386,7 +377,9 @@ export class Gadget extends DurableObject<GadgetEnv> {
         }
         reason = decision.reason;
         if (decision.reply) {
-          const thread = config.includeThreadContext && info.threadId ? await this.#readThread(conversation, info.threadId, info.id, config.maxThreadMessages, info.createdAt) : [];
+          // A message Google gave no time comes with that of the epoch, before which there is nothing to read.
+          const before = info.createdAt && info.createdAt.valueOf() > 0 ? info.createdAt : undefined;
+          const thread = config.includeThreadContext && info.threadId ? await this.#readThread(conversation, info.threadId, info.id, config.maxThreadMessages, before) : [];
           answer = await this.#write(config, { sender, isReply: info.isReply }, text, thread);
         }
       } catch (error) {
@@ -396,6 +389,8 @@ export class Gadget extends DurableObject<GadgetEnv> {
       }
       if (!answer) return ignore(reason);
       if (wasPaused()) return ignore("Bot is paused");
+      // The conversation is about to be told of its notes, so they are its own even if nothing can be stored afterwards.
+      if (this.#config.knowledge && !moved()) this.#save({ room: {} });
       const { text: replyText, options } = answer;
       this.#preQueue.delete(info.id);
       try {
@@ -453,7 +448,7 @@ export class Gadget extends DurableObject<GadgetEnv> {
     }
   }
 
-  /** The last `max` messages of a thread `before` a time, if given, but `skipId`, oldest first; those read so far if reading fails. */
+  /** The last `max` messages posted in a thread `before` a time, if given, but `skipId`, oldest first; those read so far if reading fails. */
   async #readThread(conversation: ChatConversation, threadId: string, skipId: string, max: number, before?: Date): Promise<ThreadMessage[]> {
     const newestFirst: ThreadMessage[] = [];
     let found: unknown, cursor: Cursor<{ info: ChatMessageInfo }> | undefined;
@@ -465,8 +460,9 @@ export class Gadget extends DurableObject<GadgetEnv> {
         const entries = await cursor.next();
         if (!entries) break;
         for (const { info } of entries) {
+          if (info.pending || info.id === skipId) continue;
           const text = info.text || info.cards.map((card) => card.text).join("\n");
-          if (info.id !== skipId && text) newestFirst.push({ sender: info.sender?.name ?? (info.sender?.type === "human" ? "Someone" : "App"), text: excerpt(text, 2000) });
+          if (text) newestFirst.push({ sender: info.sender?.name ?? (info.sender?.type === "human" ? "Someone" : "App"), text: excerpt(text, 2000) });
         }
         release(entries);
       }
@@ -525,15 +521,17 @@ export class Gadget extends DurableObject<GadgetEnv> {
   }
 
   /** Stores changes, applies them once they are, and tells every open UI. */
-  #save({ config, room, hook }: Changes): void {
+  #save({ config = this.#config, room, hook }: Changes): void {
     const { kv } = this.ctx.storage;
     const nextRoom = { ...this.#room, ...room };
+    // Notes written while nothing was connected are a new conversation's once it is stored: a later one must not get them too.
+    const nextConfig = room && this.#space && config.knowledge && !kv.get(`room:${this.#space.id}`) ? { ...config, knowledge: "" } : config;
     this.ctx.storage.transactionSync(() => {
-      if (config) kv.put("config", config);
+      if (nextConfig !== this.#config) kv.put("config", nextConfig);
       if (room && this.#space) kv.put(`room:${this.#space.id}`, nextRoom);
       if (hook && this.#space) kv.put(`hook:${this.#space.connectionId}`, hook);
     });
-    this.#config = config ?? this.#config;
+    this.#config = nextConfig;
     this.#room = nextRoom;
     this.#hook = hook ?? this.#hook;
     if (room?.activity) this.#activityRevision++;
