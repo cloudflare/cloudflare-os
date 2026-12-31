@@ -123,8 +123,9 @@ export function createWrites(
   const valuesOf = (write: SavedWrite): Values => ({ input: write.input, binding });
   // A field that is only checked does not reach the provider, so it cannot say where the change goes.
   const sentValuesOf = (write: SavedWrite): Values => ({ input: { ...write.input, body: sentBody(write) }, binding });
+  /** Not by its title, which a card can write from live data: the log gets why an automatic change failed. */
   const nameOf = (write: SavedWrite, id: number): string =>
-    `Request ${id}, "${titleOf(write)}" (${write.queuedAt.slice(0, 16).replace("T", " ")} UTC),`;
+    `Request ${id}, ${write.route} (${write.queuedAt.slice(0, 16).replace("T", " ")} UTC),`;
   const titleOf = (write: SavedWrite): string => write.title ?? write.route;
 
   async function describe(write: SavedWrite): Promise<ActionPresentation> {
@@ -308,7 +309,10 @@ export function createWrites(
   }
 
   /** What the kit is told of a failure. `landed` is whether an earlier step of the same change may have happened. */
-  function settled(error: unknown, landed: boolean): unknown {
+  function settled(error: unknown, landed: boolean, unasked = false): unknown {
+    // The Workshop logs why a change that no one was asked about failed, and a hook's own words can
+    // quote the provider. The gate's do not.
+    if (unasked && !(error instanceof SendFailed)) error = withheld(error);
     // `Retry` says the whole of it can run again. `ActionApplyError` says nothing changed, which is
     // not so once an earlier step went through.
     if (error instanceof ActionOutcomeUnknownError || error instanceof Retry) return error;
@@ -436,7 +440,7 @@ export function createWrites(
         }
         return await whole(run, () => action.apply(payload, hostFor(ctx.fence, run), ctx));
       } catch (error) {
-        throw settled(error, run.landed > 0);
+        throw settled(error, run.landed > 0, action.autoApprovable);
       }
     },
     ...(recover && {
@@ -839,3 +843,10 @@ export function providerDetail(text: string | undefined, policy: AnyPolicy): str
 }
 
 export type { Comparison };
+
+/** `error` as the same kind of failure, told by its class alone. */
+function withheld(error: unknown): Error {
+  const said = `Its own code stopped it (${error instanceof Error && /^\w{1,60}$/.test(error.name) ? error.name : "no Error"}).`;
+  const Kind = [Retry, ActionOutcomeUnknownError, ActionApplyError].find(one => error instanceof one) ?? Error;
+  return new Kind(said);
+}

@@ -1641,7 +1641,7 @@ describe("a change that could not be sent", () => {
     await world.session.request({ route: "POST /a", files });
     return { ...world, storage, fetch };
   };
-  const NAME = /^Request 1, "Add" \(/;
+  const NAME = /^Request 1, POST \/a \(/;
 
   it("says which one after a reconnect, which stops the newer ones too", async () => {
     let generation = "1";
@@ -1649,12 +1649,12 @@ describe("a change that could not be sent", () => {
     const { gate } = await start({ connect: async () => { if (away) throw new Error("Offline."); return { ...connection, generation }; } });
     const failure = async () => (await gate.applyActions(MAIN, [1])).failed;
     away = true;
-    expect(await failure()).toMatchObject({ retryable: true, message: expect.stringMatching(/^Request 1, "Add" \([^)]*\): Not sent\. the Example sign-in could not be read\./) });
+    expect(await failure()).toMatchObject({ retryable: true, message: expect.stringMatching(/^Request 1, POST \/a \([^)]*\): Not sent\. the Example sign-in could not be read\./) });
     away = false;
     generation = "2";
     for (let again = 0; again < 2; again++) {
       expect(await failure()).toMatchObject({
-        retryable: false, message: expect.stringMatching(/^Request 1, "Add" \([^)]*\), was not sent: This action was approved under a connection that has since been replaced\./),
+        retryable: false, message: expect.stringMatching(/^Request 1, POST \/a \([^)]*\), was not sent: This action was approved under a connection that has since been replaced\./),
       });
     }
   });
@@ -1728,7 +1728,7 @@ describe("an outcome that is known", () => {
       { storage, fetch },
     );
     expect((await gate.applyActions(MAIN, [1])).failed)
-      .toMatchObject({ retryable: false, message: expect.stringMatching(/"Add".*changed since it was asked for/) });
+      .toMatchObject({ retryable: false, message: expect.stringMatching(/POST \/a.*changed since it was asked for/) });
     expect(fetch).not.toHaveBeenCalled();
   });
 
@@ -2164,5 +2164,30 @@ describe("a waiting change whose state has moved", () => {
     const { asked, notes } = await world(undefined, 2);
     expect(await notes()).toEqual(["0", "1"]);
     expect(asked).toEqual(["/a"]);
+  });
+});
+
+describe("why a change that needed no approval failed, which the Workshop logs", () => {
+  it("names its route and not its title, which can hold live data", async () => {
+    const { session, gate } = await over({ writes: { "POST /a": { ...change, autoApprovable: true, card: () => ({ title: "Close SECRET" }) } } } as any,
+      { "POST /a": {} }, { fetch: async () => Response.json({ message: "SECRET" }, { status: 422 }) });
+    await session.request({ route: "POST /a" });
+    const { failed } = await gate.applyActions(MAIN, [1]);
+    expect(failed!.message).toMatch(/^Request 1, POST \/a .*HTTP 422/);
+    expect(failed!.message).not.toContain("SECRET");
+  });
+
+  it.each([
+    [true, () => new TypeError("SECRET"), { retryable: true }], [true, () => new Retry("SECRET"), { retryable: true }],
+    [true, () => new ActionOutcomeUnknownError("SECRET"), { outcomeUnknown: true }], [true, () => new ActionApplyError("SECRET"), { retryable: false }],
+    [false, () => new TypeError("SECRET"), { retryable: true }],
+  ])("gives a hook's own error by its class alone (%s)", async (autoApprovable, error, expected) => {
+    const actions = { edit: { kind: { tag: "edit", label: "Edit" }, autoApprovable, delivery: "await-decision", describe: () => ({ title: "Edit", description: "" }), apply: async () => { throw error(); } } };
+    const { session, gate } = await over({}, {}, { actions } as any);
+    await session.submit((() => ({ kind: "edit", payload: {} })) as never);
+    const { failed } = await gate.applyActions(MAIN, [1]);
+    expect(failed).toMatchObject(expected);
+    expect(failed!.message.includes("SECRET")).toBe(!autoApprovable);
+    if (autoApprovable) expect(failed!.message).toContain(error().name);
   });
 });
