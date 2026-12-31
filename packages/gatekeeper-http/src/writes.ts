@@ -201,13 +201,13 @@ export function createWrites(
     bytesOf: (index: number) => Promise<Uint8Array>, unasked = false, sending: Fetch = fetch,
   ): Promise<{ status: number; data: unknown; response: ProviderResponse }> {
     const rule = ruleOf(write.route);
-    const stop = (why: string): never => { throw new SendFailed("refused", `${name} was not sent: ${why}.`); };
+    const stop = (why: string): never => { throw new GateFailed("refused", `${name} was not sent: ${why}.`); };
     if (connection.generation !== generation || baseOf(connection, policy.baseUrl) !== write.base) {
       return stop(`the ${policy.provider} account was disconnected or reconnected after it was asked for`);
     }
     if (write.queuedAt && (write.files ?? []).length !== write.input.files.length) return stop("its files are gone");
     const files = await Promise.all(write.input.files.map((_, index) => bytesOf(index))).catch(() => {
-      throw new SendFailed("not-sent", `${name} was not sent: a file of it could not be read. If this repeats, deny it and ask for it again.`);
+      throw new GateFailed("not-sent", `${name} was not sent: a file of it could not be read. If this repeats, deny it and ask for it again.`);
     });
     // Written out before any hook runs: one that changes what it is handed must not change what is sent.
     // One a custom action makes was built from the policy just now, and nobody approved it alone.
@@ -250,8 +250,8 @@ export function createWrites(
       if (error instanceof OutOfBounds) return stop("its item is gone, or is no longer in this connection");
       // The `fetch` the gate was given says why it asked nothing. Any other cause can quote what is
       // live, so it is not repeated here.
-      if (stopped) throw new SendFailed("not-sent", `${name} was not sent: ${stopped.message}.`);
-      throw new SendFailed("not-sent", `${name} was not sent: what is live could not be checked. Try again.`);
+      if (stopped) throw new GateFailed("not-sent", `${name} was not sent: ${stopped.message}.`);
+      throw new GateFailed("not-sent", `${name} was not sent: what is live could not be checked. Try again.`);
     }
     let answer: Answer | undefined;
     let lostBefore = false;
@@ -259,7 +259,7 @@ export function createWrites(
     for (let attempts = rule.retryPolicy === "idempotent" ? 2 : 1; attempts > 0; attempts--) {
       answer = await send(out, connection, sending).catch((error: unknown) => {
         // The `fetch` it was given says that it never left, unlike any other failure.
-        if (error instanceof NotSent && !lostBefore) throw new SendFailed("not-sent", `${name} was not sent: ${error.message}.`);
+        if (error instanceof NotSent && !lostBefore) throw new GateFailed("not-sent", `${name} was not sent: ${error.message}.`);
         late = error instanceof Unanswered;
         return undefined;
       });
@@ -274,7 +274,7 @@ export function createWrites(
     const { status, text } = answer ?? {};
     const failed = (outcome: SendFailed["outcome"], message: string): SendFailed => {
       const body = refusalBody(text, policy);
-      return new SendFailed(outcome, message, status, answer && { ...answered(answer), ...(body && { body }) });
+      return new GateFailed(outcome, message, status, answer && { ...answered(answer), ...(body && { body }) });
     };
     const unknown = (how: string): SendFailed => failed("unknown",
       `${name} may or may not have happened: ${policy.provider} ${how}. Check what is live, then deny this request.`);
@@ -312,7 +312,7 @@ export function createWrites(
   function settled(error: unknown, landed: boolean, unasked = false): unknown {
     // The Workshop logs why a change that no one was asked about failed, and a hook's own words can
     // quote the provider. The gate's do not.
-    if (unasked && !(error instanceof SendFailed)) error = withheld(error);
+    if (unasked && !(error instanceof GateFailed)) error = withheld(error);
     // `Retry` says the whole of it can run again. `ActionApplyError` says nothing changed, which is
     // not so once an earlier step went through.
     if (error instanceof ActionOutcomeUnknownError || error instanceof Retry) return error;
@@ -329,7 +329,7 @@ export function createWrites(
     try {
       // One read of the credentials decides both who this is and what is sent, so a reconnect that
       // lands while this runs cannot put the change in another account.
-      const connection = await connect().catch((error: Error) => { throw new SendFailed("not-sent", `${name} was not sent. ${error.message}`); });
+      const connection = await connect().catch((error: Error) => { throw new GateFailed("not-sent", `${name} was not sent. ${error.message}`); });
       await dispatch(name, write, connection, fence?.generation, async index => store.read(write.files![index]!.file), unasked);
     } catch (error) {
       const reason = settled(error, false);
@@ -343,9 +343,9 @@ export function createWrites(
   /** The gate as a custom action's handler sees it, for the account `fence` names. `run` is unset where nothing may be sent. */
   function hostFor(fence: ActionFence | undefined, run?: Run): GateHost {
     const current = async (): Promise<Connection> => {
-      const connection = await connect().catch((error: Error) => { throw new SendFailed("not-sent", `Not sent. ${error.message}`); });
+      const connection = await connect().catch((error: Error) => { throw new GateFailed("not-sent", `Not sent. ${error.message}`); });
       if (fence && !isSame(fence, connection)) {
-        throw new SendFailed("refused", `Not sent: the ${policy.provider} account was disconnected or reconnected after this was asked for.`);
+        throw new GateFailed("refused", `Not sent: the ${policy.provider} account was disconnected or reconnected after this was asked for.`);
       }
       return connection;
     };
@@ -354,8 +354,8 @@ export function createWrites(
       if (!run || !fence || run.ended) throw new Error("A change can be sent only while it is applied or undone.");
       const connection = await current();
       const parsed = await parseCall(call, connection);
-      if ("refuse" in parsed) throw new SendFailed("refused", `Not sent: ${parsed.refuse}.`);
-      if (parsed.compiled.route !== call.route) throw new SendFailed("refused", `Not sent: ${misnamed(call.route, parsed.compiled.route)}.`);
+      if ("refuse" in parsed) throw new GateFailed("refused", `Not sent: ${parsed.refuse}.`);
+      if (parsed.compiled.route !== call.route) throw new GateFailed("refused", `Not sent: ${misnamed(call.route, parsed.compiled.route)}.`);
       const { compiled: { route }, target, input, files } = parsed;
       const { unsent } = ruleOf(route);
       const write: SavedWrite = {
@@ -402,7 +402,7 @@ export function createWrites(
       if (results) return results.filter((_, i) => !open[i]!.caught);
       run.landed++;
       run.closed = true;
-      return [{ status: "rejected", reason: new SendFailed("unknown", `${policy.provider} did not answer. Check what is live, then deny this request.`) }];
+      return [{ status: "rejected", reason: new GateFailed("unknown", `${policy.provider} did not answer. Check what is live, then deny this request.`) }];
     };
     let result: T;
     try {
@@ -412,7 +412,7 @@ export function createWrites(
       await settle();
       // It said that all of it can run again without having heard about this one.
       if (error instanceof Retry && run.landed > known) {
-        throw new SendFailed("unknown", "A request that the change did not wait for may have happened. Check what is live, then deny this request.");
+        throw new GateFailed("unknown", "A request that the change did not wait for may have happened. Check what is live, then deny this request.");
       }
       throw error;
     }
@@ -431,12 +431,12 @@ export function createWrites(
       try {
         // The Workshop may be applying this without a person, on the verdict it was submitted with.
         if (!action.autoApprovable && ctx.fence?.autoApprovable !== false) {
-          throw new SendFailed("refused", "Not sent: this gatekeeper now wants a person to approve this.");
+          throw new GateFailed("refused", "Not sent: this gatekeeper now wants a person to approve this.");
         }
         // The kit compares the sign-in alone, and a hook may send with its own `fetch`.
-        const connection = await connect().catch((error: Error) => { throw new SendFailed("not-sent", `Not sent. ${error.message}`); });
+        const connection = await connect().catch((error: Error) => { throw new GateFailed("not-sent", `Not sent. ${error.message}`); });
         if (!ctx.fence || !isSame(ctx.fence, connection)) {
-          throw new SendFailed("refused", `Not sent: the ${policy.provider} account was disconnected or reconnected after this was asked for.`);
+          throw new GateFailed("refused", `Not sent: the ${policy.provider} account was disconnected or reconnected after this was asked for.`);
         }
         return await whole(run, () => action.apply(payload, hostFor(ctx.fence, run), ctx));
       } catch (error) {
@@ -853,9 +853,13 @@ export function providerDetail(text: string | undefined, policy: AnyPolicy): str
 
 export type { Comparison };
 
+/** One that the gate worded itself, and so quotes nobody. A hook can throw `SendFailed` with any text. */
+class GateFailed extends SendFailed {}
+
 /** `error` as the same kind of failure, told by its class alone. */
 function withheld(error: unknown): Error {
   const said = `Its own code stopped it (${error instanceof Error && /^\w{1,60}$/.test(error.name) ? error.name : "no Error"}).`;
+  if (error instanceof SendFailed) return new SendFailed(error.outcome, said, error.status);
   const Kind = [Retry, ActionOutcomeUnknownError, ActionApplyError].find(one => error instanceof one) ?? Error;
   return new Kind(said);
 }

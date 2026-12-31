@@ -3,7 +3,7 @@ import { ActionApplyError, ActionOutcomeUnknownError } from "@gadgets/gatekeeper
 import { ActionFileStore } from "@gadgets/gatekeeper-kit/action-files";
 import { reader as readerOf } from "../src/bounds";
 import { call } from "../src/caller";
-import { createHttpGate, NotSent, Retry, type HttpGateOptions } from "../src/gate";
+import { createHttpGate, NotSent, Retry, SendFailed, type HttpGateOptions } from "../src/gate";
 import type { AnyPolicy } from "../src/policy";
 import { fillPath, type CompiledRoute } from "../src/routes";
 import { bodyProblem, textProblem, type JsonSchema } from "../src/schema";
@@ -2265,6 +2265,46 @@ describe("a waiting change that approving would not send", () => {
     expect(queue.observations.at(-1)!.subresources).toContain("status/s");
   });
 
+  it.each([["left the binding", { project: "p2" }, {}], ["is as it was", {}, { title: "new" }]])("is held to where the binding's own read says its item is, asked once: %s", async (_, moved, shown) => {
+    const live = { project: "p1" };
+    const asked: string[] = [];
+    const { session } = await over({
+      bind: ["project"],
+      reads: { "GET /list": { ...everything, unbound: { project: "for a test" } }, "GET /items/{id}": { ...everything, unbound: undefined, bind: { project: "response:project" } } },
+      writes: { "POST /items/{id}/{n}": {
+        ...change, subresources: [], unbound: undefined, bind: { project: { read: "GET /items/{id}", from: "response:project" } },
+        overlay: { "GET /list": () => ({ title: "new" }) },
+      } },
+    } as any, {
+      "GET /list": {}, "GET /items/{id}": { path: { id: { schema: text } } }, "POST /items/{id}/{n}": { path: { id: { schema: text }, n: { schema: text } } },
+    }, { binding: { project: "p1" }, fetch: async request => {
+      asked.push(new URL(request.url).pathname);
+      return Response.json(request.url.endsWith("/list") ? {} : live);
+    } });
+    for (const n of ["1", "2", "3"]) await session.request({ route: "POST /items/{id}/{n}", path: { id: "7", n } });
+    Object.assign(live, moved);
+    asked.length = 0;
+    expect((await session.request({ route: "GET /list" })).data).toEqual(shown);
+    expect(asked).toEqual(["/list", "/items/7"]);
+  });
+
+  it("reports whose data a `check` left it out for", async () => {
+    let locked = false;
+    const { session, queue } = await over({
+      reads: { "GET /a": everything },
+      writes: { "POST /a": {
+        ...change, subresources: [], overlay: { "GET /a": () => ({ waiting: true }) },
+        check: () => locked ? { refuse: "locked", subresources: ["lock/9"] } : undefined,
+      } },
+    } as any, { "GET /a": {}, "POST /a": {} });
+    await session.request({ route: "POST /a" });
+    await session.request({ route: "GET /a" });
+    expect(queue.observations.at(-1)!.subresources).not.toContain("lock/9");
+    locked = true;
+    expect((await session.request({ route: "GET /a" })).data).toEqual({});
+    expect(queue.observations.at(-1)!.subresources).toContain("lock/9");
+  });
+
   it("is not handed to an overlay when today's rules would not take it", async () => {
     const storage = memoryStorage();
     const at = (overlay: object, required: string[]) => over({ reads: { "GET /a": everything }, writes: { "POST /a": { ...change, overlay } } } as any, {
@@ -2326,6 +2366,8 @@ describe("why a change that needed no approval failed, which the Workshop logs",
 
   it.each([
     [true, () => new TypeError("SECRET"), { retryable: true }], [true, () => new Retry("SECRET"), { retryable: true }],
+    [true, () => new SendFailed("refused", "SECRET"), { retryable: false }], [true, () => new SendFailed("not-sent", "SECRET"), { retryable: true }],
+    [true, () => new SendFailed("unknown", "SECRET"), { outcomeUnknown: true }], [false, () => new SendFailed("refused", "SECRET"), { retryable: false }],
     [true, () => new ActionOutcomeUnknownError("SECRET"), { outcomeUnknown: true }], [true, () => new ActionApplyError("SECRET"), { retryable: false }],
     [false, () => new TypeError("SECRET"), { retryable: true }],
   ])("gives a hook's own error by its class alone (%s)", async (autoApprovable, error, expected) => {

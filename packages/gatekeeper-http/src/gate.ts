@@ -295,18 +295,27 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
       (writes.ruleOf(write.route).subresources ?? []).flatMap(rule => subresourceIds(rule, writes.valuesOf(write)));
 
     /**
-     * Whether a waiting change could still be sent, as far as its `check` and `state` tell:
+     * Whether a waiting change could still be sent, as far as its binding, `check` and `state` tell:
      * approving one they stop sends nothing, so no read shows it as if it would happen. The changes of
      * one answer share their reads, which begin with that answer. One that cannot be checked does not stand.
      * `ids` gets whose those reads were: a change shown or left out tells what they found.
      */
     function standing(
-      connection: Connection, read: Read, target: string | undefined, answer: unknown, ids: string[],
+      connection: Connection, target: string | undefined, answer: unknown, ids: string[],
     ): (write: SavedWrite) => Promise<boolean> {
       const live = new Map<string, Promise<unknown>>(target === undefined ? [] : [[target, Promise.resolve(answer)]]);
       let left = MAX_STATE_READS;
       let denied = 0;
       const unnamed = new Set<string>();
+      // Shared by the changes of one answer, and counted, those that a binding asks included.
+      const read = reader(connection, policy, sending, routes, async (path, get) => {
+        let found = live.get(path);
+        if (!found) {
+          if (left-- <= 0 && ++denied) throw new Error("Too many reads to check what is waiting.");
+          live.set(path, found = get(path));
+        }
+        return structuredClone(await found);
+      });
       const reported = async (path: string): Promise<unknown> => {
         const base = baseOf(connection, policy.baseUrl);
         const parsed = (one: string) => parseRequest(new Request(base + one), base, routes, queryRule, { maxBodyBytes: 0, maxFiles: 0 });
@@ -324,22 +333,20 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
         ids.push(...reportedIds(rule.subresources, values, data));
         return data;
       };
-      const once = async (path: string): Promise<unknown> => {
-        let found = live.get(path);
-        if (!found) {
-          if (left-- <= 0 && ++denied) throw new Error("Too many reads to check what is waiting.");
-          live.set(path, found = reported(path));
-        }
-        return structuredClone(await found);
-      };
       return async write => {
         const rule = writes.ruleOf(write.route);
         const before = denied;
         const told = (async (path: string) => {
-          try { return await once(path); } finally { if (unnamed.has(path)) ids.push(...idsOf(write)); }
+          try { return await reported(path); } finally { if (unnamed.has(path)) ids.push(...idsOf(write)); }
         }) as Read;
         try {
-          if (refusalOf(await rule.check?.(lent(write.input), told, binding)) !== undefined) return false;
+          await checkBounds(rule, routes.routes.find(({ route }) => route === write.route)!, policy, writes.sentValuesOf(write), read);
+          const refused = refusalOf(await rule.check?.(lent(write.input), told, binding));
+          if (refused !== undefined) {
+            // Whose data left it out, as asking for the change again would report.
+            ids.push(...(refused.subresources ?? []));
+            return false;
+          }
           const state = await rule.state?.(lent(write.input), told, binding);
           // A hook can take the refused read for an item that is not there.
           return (rule.state && canonical(state)) === write.state && denied === before;
@@ -464,7 +471,7 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
         await checkBounds(rule, parsed.compiled, policy, { ...values, response: data ?? null }, read);
         // From the answer as it came: an overlay can move an item elsewhere, and hiding can hide an ID.
         ids = reportedIds(rule.subresources, values, data);
-        const stands = standing(connection, read,
+        const stands = standing(connection,
           parsed.compiled.route.startsWith("GET ") && !rule.redirectTo ? parsed.target : undefined, data, ids);
         for (const { id, action } of waiting) {
           const { payload } = action;

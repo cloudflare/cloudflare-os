@@ -30,7 +30,11 @@ export function refusalOf(checked: Refusal): { refuse: string; subresources?: re
  */
 export type Reader = Read & { used: boolean; /** As `read`, with what the gate hides hidden. */ shown: Read; ask(route: string, path: Readonly<Record<string, string>>): Promise<unknown> };
 
-export function reader(connection: Connection, policy: AnyPolicy, fetch: Fetch, routes: CompiledRoutes): Reader {
+/** `once` stands before every read, a binding's own included, to share or to limit them. */
+export function reader(
+  connection: Connection, policy: AnyPolicy, fetch: Fetch, routes: CompiledRoutes,
+  once: (path: string, get: Read) => Promise<unknown> = (path, get) => get(path),
+): Reader {
   const base = baseOf(connection, policy.baseUrl);
   const root = new URL(base);
   const routeOf = ({ pathname }: URL): string | undefined => {
@@ -51,7 +55,7 @@ export function reader(connection: Connection, policy: AnyPolicy, fetch: Fetch, 
       return readings.some(segments => parts.length === segments.length && parts.every((part, i) => part.startsWith("{") || part === segments[i]));
     });
   };
-  const read = (async (path: string): Promise<unknown> => {
+  const get = async (path: string): Promise<unknown> => {
     const url = new URL(base + path);
     // A hook builds the path from a request's values. One left unencoded would move it elsewhere.
     if (!path.startsWith("/") || url.origin !== root.origin ||
@@ -79,7 +83,8 @@ export function reader(connection: Connection, policy: AnyPolicy, fetch: Fetch, 
       // A parser's own message quotes the text, and this one reaches logs and approval cards.
       throw new Unproven("A check of what is live was not answered with JSON.");
     }
-  }) as Reader;
+  };
+  const read = ((path: string) => once(path, get)) as Reader;
   read.used = false;
   read.shown = async path => {
     const route = routeOf(new URL(base + path));
