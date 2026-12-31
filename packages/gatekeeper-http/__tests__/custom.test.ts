@@ -5,7 +5,7 @@ import { compile } from "../forge/gate/compile";
 import { lint } from "../forge/gate/lint";
 import { ActionFileStore } from "@gadgets/gatekeeper-kit/action-files";
 import { ActionOutcomeUnknownError } from "@gadgets/gatekeeper-kit/actions";
-import { createHttpGate, Retry, SendFailed, type GateAction, type HttpGateOptions } from "../src/gate";
+import { createHttpGate, Retry, SendFailed, type GateAction, type GateHost, type HttpGateOptions } from "../src/gate";
 import { call } from "../src/caller";
 import type { AnyPolicy } from "../src/policy";
 import { createGateSecurityTests, FakeQueue, memoryStorage } from "../src/testing";
@@ -541,6 +541,31 @@ describe("a custom action that waits while things change", () => {
     expect(again.failed?.message).not.toContain("Not sent");
     at.up = true;
     expect(await gate.applyActions(MAIN, [id])).toEqual({ applied: [id] });
+  });
+});
+
+describe("an action from before the gate", () => {
+  it("is never taken for a new one, once the counter is past its journal's", async () => {
+    const storage = memoryStorage();
+    storage.kv.put("http-gate:nextActionId", 8);
+    const { gate, session, writes } = await start({ append }, undefined, { storage });
+    expect(await session.submit(add("c"))).toBe(8);
+    // Neither applied nor failed: the Workshop then closes it as no longer held.
+    expect(await gate.applyActions(MAIN, [7])).toEqual({ applied: [] });
+    expect(writes()).toBe(0);
+    expect(await gate.applyActions(MAIN, [8])).toEqual({ applied: [8] });
+  });
+
+  it("whose file the gatekeeper stored itself is given none, and can be refused for good", async () => {
+    const { gate, session, writes } = await start({ append: { ...append,
+      async apply(_: unknown, host: GateHost) {
+        if ((await host.files()).length === 0) throw new SendFailed("refused", "Upload it again.");
+      } } });
+    const id = (await session.submit(() => ({ kind: "append",
+      payload: { id: "1", text: "b", file: { handle: "own", size: 1, digest: "d" } } })))!;
+    expect((await gate.applyActions(MAIN, [id])).failed)
+      .toMatchObject({ retryable: false, message: expect.stringContaining("Upload it again.") });
+    expect(writes()).toBe(0);
   });
 });
 

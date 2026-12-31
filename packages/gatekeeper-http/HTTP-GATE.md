@@ -246,6 +246,22 @@ actions: {
 - `revert` runs under the sign-in that made the change; after a reconnect it is refused. One cut short, or that throws an unknown outcome, is not run again. Throw `Retry` when nothing happened.
 - An action no read shows needs `delivery: "await-decision"`.
 
+## Waiting files and upgrades
+
+The gate keeps the files of a waiting change in its Durable Object, apart from the change's record.
+
+- A route change holds up to `limits.maxBodyBytes` (5 MiB unless set), a custom action's files up to `limits.maxActionBytes` (the same unless set), and either up to `limits.maxFiles` files (20 unless set).
+- All waiting changes together hold ten times `maxBodyBytes`, or twice `maxActionBytes` where that is more. A change over that is not queued. Its caller gets a general message, and has to wait until others are decided.
+- Files are deleted once the change is applied, refused for good, denied, or left unknown with no `recover` to ask. What a submission cut short leaves behind, or a kind the release removed, goes when a change is asked for more than an hour later.
+- A waiting change whose files are gone, or no longer match what was approved, is never sent.
+
+A release can meet changes that an earlier one queued. None is dropped without a word, and none is sent as something else:
+
+- A route change is sent only if the release would still send the same request. Otherwise it is refused, and says to ask for it again. So is one from before the gate kept a digest.
+- A kind the release removed is refused by name, and denying the action clears it.
+- The gate does not read files a gatekeeper stored itself. For an action queued with those, `gate.files()` gives `[]`: have `apply` send nothing and throw `new SendFailed("refused", "Its file is from an earlier version. Upload it again.")`. Any other error would let the approval be tried again. Delete the old store's keys in the release that stops reading them.
+- A gatekeeper that had a journal of its own must set the gate's counter past that journal's last ID before the first change is asked for: `if (kv.get("http-gate:nextActionId") === undefined) kv.put("http-gate:nextActionId", nextOldId)`. **Without this, approving an old card sends whichever new change took its ID.** With it, the Workshop closes an old card as no longer held when it is approved. Say so in the release notes, since those changes have to be asked for again.
+
 ## Markers in what an agent sends
 
 A read shows `[hidden]` for a withheld value, and `waiting-for-approval-N` for the ID of something not created yet. A change is refused when a path segment, query value or body value is exactly one of these, since it would overwrite or name the wrong thing. Text that contains one is fine, and reads are never refused for it.
