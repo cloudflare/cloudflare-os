@@ -4,7 +4,7 @@
  * in an OpenAPI Overlay, and what the gatekeeper decides stays in its policy.
  */
 
-import { partsOf, templateOf, type AnyPolicy } from "../../src/policy.ts";
+import { bindSources, partsOf, templateOf, type AnyPolicy } from "../../src/policy.ts";
 import type { CompiledRoute, CompiledRoutes } from "../../src/routes.ts";
 import { canonical, fieldsOf, filesOf, resolveSchema, type JsonSchema, type Param } from "../../src/schema.ts";
 
@@ -272,12 +272,12 @@ function varies(schema: unknown, doc: Node, seen = new Set<unknown>()): boolean 
  * a 2xx that is not described. It says nothing of one that is, so a success with
  * no JSON of its own has no schema here, however `default` describes an error.
  */
-export function responseSchema(operation: Operation, doc: Node): { schema: unknown; bodiless: boolean } {
+export function responseSchema(operation: Operation, doc: Node): { schema: unknown; bodiless: boolean; orNone?: boolean } {
   const described = Object.keys((operation.node.responses ?? {}) as Node).some(status => status.startsWith("2"));
   const own = successes(operation, doc, status => described ? status.startsWith("2") : status === "default");
   if (own.schemas.length === 0) return { schema: undefined, bodiless: own.empty && !own.other };
   const { schemas } = successes(operation, doc, status => status.startsWith("2") || status === "default");
-  return { schema: schemas.length > 1 ? { anyOf: schemas } : schemas[0], bodiless: false };
+  return { schema: schemas.length > 1 ? { anyOf: schemas } : schemas[0], bodiless: false, orNone: own.empty };
 }
 
 // The gate or the connection sends these for every request.
@@ -325,6 +325,8 @@ function compileRoute(
     const form = isNode(request.content) ? request.content["multipart/form-data"] as Node | undefined : undefined;
     if (!json && !form) problem("its body is neither JSON nor a form, which the gate cannot check");
     else {
+      // Unlike an empty one, a schema that is missing is a gap in the description and not its word.
+      if ((json ?? form)!.schema === undefined) problem("its body has no schema, so the gate would let any through. Describe it in an overlay");
       let schema = reader.read((json ?? form)!.schema);
       if (!json) while (schema.$ref !== undefined) schema = reader.definitions[schema.$ref]!;
       if (!json && (schema.allOf ?? schema.anyOf ?? schema.oneOf ?? schema.not)) {
@@ -476,10 +478,18 @@ export function compile(doc: Node, policy: AnyPolicy, source: string): Compiled 
       const { schemas } = successes(operation, doc, status => !status.startsWith("2"));
       if (schemas.length > 0) refusals[route] = { anyOf: schemas.map(schema => errors.read(schema)) };
     }
+    if (policy.writes?.[route]?.refusedBy) {
+      const { bodiless, orNone } = responseSchema(operation, doc);
+      if (bodiless || orNone) made.empty = true;
+    }
     if (!rule || rule.text) continue;
-    const { schema, bodiless } = responseSchema(operation, doc);
+    const { schema, bodiless, orNone } = responseSchema(operation, doc);
     if (schema !== undefined) answers[route] = responses.read(schema);
     if (bodiless) made.empty = true;
+    const reported = rule.subresources === "everyRead" ? [] : (rule.subresources ?? []).flatMap(one => typeof one === "function" ? [] : Object.values(one));
+    const needed = [...bindSources(rule.bind).map(([, source]) => source), ...reported]
+      .find(source => typeof source === "string" && /^response:.*[^?]$/.test(source));
+    if (orNone && needed) note(`can also succeed with no body, which has no "${needed}", so the gate withholds that answer`);
   }
   // Only whole segments can be reserved at runtime. One that mixes text and a parameter, such as
   // `search(q='{q}')`, is a problem where an offered route could hold it. Text that differs cannot.

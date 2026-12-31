@@ -74,6 +74,7 @@ export class TrackerSession extends RpcTarget {
     return new ProjectsMethods(this.#session);
   }
 
+  /** For the preview an approval card opens. An agent has no anchor, so its types leave this out. */
   previewChange(anchor: string): Promise<ChangePreview> {
     return this.#session.previewChange!(anchor);
   }

@@ -265,7 +265,7 @@ export function lint(policy: AnyPolicy, { routes, testing, refusals, operations,
     const sensitive = response ? sensitivePaths(response, testing.definitions) : [];
         for (const [header, schema] of refusals.headers[name] ?? []) {
           const named = (one: string): boolean => one.toLowerCase() === header.toLowerCase();
-          if (isMarked(schema, refusals.definitions) && !policy.redact?.some(named) && !Object.keys(read.waive ?? {}).some(named)) {
+          if ((isMarked(schema, refusals.definitions) || sensitivePaths(schema, refusals.definitions).length > 0) && !policy.redact?.some(named) && !Object.keys(read.waive ?? {}).some(named)) {
             say(`passes on the header "${header}", which could be a credential. List it in redact, or in waive with the reason it is safe`);
           }
         }
@@ -284,6 +284,9 @@ export function lint(policy: AnyPolicy, { routes, testing, refusals, operations,
       } else {
         const write = policy.writes![name]!;
         if (!write.kind?.tag || !write.kind.label) say("has no kind with a tag and a label");
+        // A person switches a tag to automatic approval by its label, so one tag has one.
+        const first = Object.entries(policy.writes ?? {}).find(([, other]) => other.kind?.tag === write.kind?.tag);
+        if (write.kind?.tag && first && first[1].kind.label !== write.kind.label) say(`calls "${write.kind.tag}" "${write.kind.label}", which ${first[0]} calls "${first[1].kind.label}". One tag has one label`);
         if (typeof write.autoApprovable !== "boolean" && typeof write.autoApprovable !== "function") say("has no autoApprovable");
         if (write.retryPolicy !== "never" && write.retryPolicy !== "idempotent") say('has no retryPolicy, "never" or "idempotent"');
         if (typeof write.card !== "function") say("has no card");

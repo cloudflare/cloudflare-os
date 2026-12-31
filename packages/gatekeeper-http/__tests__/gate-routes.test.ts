@@ -707,6 +707,72 @@ describe("what the compiler refuses that the gate could not hold", () => {
     expect(at(marked, { redact: ["X-Recovery"] })).toBe("");
   });
 
+  it("keeps what stands beside a $ref in the method it writes", () => {
+    const fields = { $ref: "#/components/schemas/A/properties/in", required: ["name"], properties: { name: text } };
+    const types = make({ "/a": { post: takes({ "application/json": { schema: fields } }) } },
+      { writes: { "POST /a": { ...change, name: "a.add" } } },
+      { schemas: { A: { properties: { in: { type: "object", properties: { note: text } } } } } }).types();
+    expect(types).toContain("name: string");
+    expect(types).toContain("note?: string");
+  });
+
+  it("refuses a JSON body it has no schema for", () => {
+    const at = (media: object) => make({ "/a": { post: takes({ "application/json": media }) } },
+      { writes: { "POST /a": { ...change, name: "a.add" } } }).problems;
+    expect(at({})).toContain("its body has no schema");
+    expect(at({ schema: {} })).toBe("");
+  });
+
+  it("says when a change with refusedBy can succeed without a body", () => {
+    const empty = (responses: object, rule: object): unknown => make({ "/a": { post: { responses } } },
+      { writes: { "POST /a": { ...change, name: "a.add", ...rule } } }).compiled.routes.routes[0]!.empty;
+    const none = { 204: { description: "" } };
+    const refusedBy = () => undefined;
+    expect([empty(none, { refusedBy }), empty({ ...answers({}), ...none }, { refusedBy })]).toEqual([true, true]);
+    expect([empty(answers({}), { refusedBy }), empty(none, {})]).toEqual([undefined, undefined]);
+  });
+
+  it("refuses two labels for one tag", () => {
+    const at = (label: string) => make(
+      { "/a": { post: { responses: answers() } }, "/b": { post: { responses: answers() } } },
+      { writes: {
+        "POST /a": { ...change, name: "a.add" },
+        "POST /b": { ...change, name: "b.add", kind: { tag: "add", label } },
+      } }).problems;
+    expect(at("Add")).toBe("");
+    const { kind: _, ...bare } = { ...change, name: "a.add" };
+    expect(make({ "/a": { post: { responses: answers() } } }, { writes: { "POST /a": bare } }).problems).toContain("has no kind");
+    expect(at("Append")).toContain('calls "add" "Append", which POST /a calls "Add"');
+  });
+
+  it("notes a success with no body where the rule needs a field of it", () => {
+    const at = (rule: object, more: object = nothing) => make(
+      { "/a": { get: { responses: { ...answers(), ...more } } } },
+      { reads: { "GET /a": { ...plain, name: "a.get", ...rule } } }).compiled.notes.join();
+    expect(at({ subresources: [{ item: "response:id" }] })).toContain('no "response:id"');
+    expect(at({ subresources: [{ item: "response:id?" }] })).not.toContain("no body");
+    expect(at({ subresources: [{ item: "response:id" }] }, {})).not.toContain("no body");
+  });
+
+  it("asks about a marked field inside a header that holds JSON", () => {
+    const content = { "application/json": {
+      schema: { type: "object", properties: { key: { ...text, "x-forge-sensitive": true } } },
+    } };
+    const at = (more: object) => make(
+      { "/a": { get: { responses: { 200: { ...(answers() as any)[200], headers: { "X-Info": { content } } } } } } },
+      { reads: { "GET /a": { ...plain, name: "a.get", headers: ["X-Info"], ...more } } }).problems;
+    expect(at({})).toContain('passes on the header "X-Info"');
+    expect(at({ waive: { "x-info": "A page" } })).toBe("");
+  });
+
+  it("offers the card's preview to the frame, and not to an agent", () => {
+    const compare = async () => ({ comparison: [], subresources: [] });
+    const spec = make({ "/a": { post: { responses: answers() } } },
+      { writes: { "POST /a": { ...change, name: "a.add", compare, subresources: [] } } });
+    expect(spec.types()).not.toContain("previewChange");
+    expect(readFileSync(join(fixture, "generated", "caller.ts"), "utf8")).toContain("previewChange(");
+  });
+
   it("follows a $ref to a schema that is only true or false, and no loop", () => {
     const at = (schemas: object) => make({ "/a": { get: { responses: answers({ type: "object", properties: { any: { $ref: "#/components/schemas/A" } } }) } } },
       { reads: { "GET /a": { ...plain, name: "a.get" } } }, { schemas });

@@ -61,6 +61,9 @@ export type Described = {
   problems: string[];
 };
 
+/** What says something of a value without limiting it. */
+const ANNOTATIONS = ["description", "title", "summary", "example", "examples", "default", "deprecated"];
+
 export function describe(doc: Node, policy: AnyPolicy, compiled: Compiled, session: string, original: Node = doc): Described {
   // By its text and not its place: an overlay that renames a path repeats all the API says under it.
   const said = new Set<unknown>(original === doc ? [] : textsOf(original));
@@ -87,7 +90,11 @@ export function describe(doc: Node, policy: AnyPolicy, compiled: Compiled, sessi
       const name = /^#\/components\/schemas\/([^/]+)$/.exec(value.$ref)?.[1];
       if (name === undefined) {
         // One that holds itself has no name to be written by.
-        return inside.includes(value.$ref) ? {} : copy(deref(value, doc), [...inside, value.$ref]);
+        if (inside.includes(value.$ref)) return {};
+        const { $ref, ...beside } = value;
+        const target = copy(pointee($ref as string, doc), [...inside, $ref as string]);
+        // As the gate reads it: what stands beside the `$ref` holds as well.
+        return Object.keys(beside).every(key => ANNOTATIONS.includes(key)) ? target : { allOf: [target, copy(beside, inside)] };
       }
       if (!Object.hasOwn(schemas, name)) {
         schemas[name] = {};

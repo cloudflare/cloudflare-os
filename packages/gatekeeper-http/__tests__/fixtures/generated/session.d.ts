@@ -8,8 +8,6 @@
 export interface TrackerSession {
   readonly issues: IssuesMethods;
   readonly projects: ProjectsMethods;
-  /** Compares a waiting change with what is live, by the anchor its approval card holds. */
-  previewChange(anchor: string): Promise<ChangePreview>;
 }
 
 export interface IssuesMethods {
@@ -71,11 +69,6 @@ export type Change<T> = { queued: true; actionId: number; repeated: boolean } | 
 
 /** A file to upload, by the field of the form it belongs to. */
 export type FormFile<Field extends string> = { field: Field; name: string; type: string; bytes: Uint8Array };
-
-export type ChangePreview =
-  | { state: "waiting"; title: string; stale: boolean; comparison: { label: string; before: string; after: string }[] }
-  | { state: "settled" }
-  | { state: "unavailable"; reason: string };
 
 export type Issue = {
   id?: string;
