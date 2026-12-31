@@ -270,7 +270,7 @@ it("tells no one what the sign-in failed with", async () => {
   });
   await ask("POST /x", { body: { n: "1" } });
   failing = true;
-  expect(await why("GET /x")).toMatch(/^Not sent: the V sign-in could not be read/);
+  expect(await why("GET /x")).toMatch(/^the V sign-in could not be read/);
   const { failed } = await gate.applyActions(MAIN, [1]);
   expect(failed).toMatchObject({ retryable: true });
   expect(failed!.message).not.toContain("SECRET");

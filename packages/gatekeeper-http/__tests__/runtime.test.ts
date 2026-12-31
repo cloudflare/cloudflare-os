@@ -63,6 +63,53 @@ it("uses one connection snapshot per request, including queueing", async () => {
   expect(connect).toHaveBeenCalledTimes(2);
 });
 
+it("hands `fetch` the sign-in each request is sent under, and a redirect one without headers", async () => {
+  const seen: [string, string, object][] = [];
+  let generation = "1";
+  const text = { read: "GET /log", policy: { title: "Log", text: true, redirectTo: ["logs.test"], subresources: "everyRead" } } as const;
+  const { gate, session } = await setup({
+    connect: async () => ({ ...connection, generation, headers: { "x-key": "k" } }),
+    policy: { ...policy, reads: { ...policy.reads, [text.read]: { ...text.policy, unbound: { project: "for a test" } } } } as unknown as AnyPolicy,
+    routes: { source: "fixture", definitions: {}, reserved: [], routes: ["GET /items", "POST /items", text.read].map(route => ({
+      route, path: {}, query: { p: { schema: { type: "string" } }, q: { schema: { type: "string" } } },
+    })) },
+    actions: { twice: {
+      kind: { tag: "twice", label: "Twice" }, autoApprovable: false, delivery: "await-decision",
+      describe: () => ({ title: "Twice", description: "", implementsRevert: false }),
+      apply: async (_: unknown, host: any) => { await host.request(write); },
+    } } as any,
+    fetch: async (request, sender) => {
+      seen.push([`${request.method} ${new URL(request.url).pathname}`, sender.generation, sender.headers]);
+      if (request.url.endsWith("/log")) return new Response(null, { status: 302, headers: { location: "https://logs.test/one" } });
+      return request.url.endsWith("/one") ? new Response("line") : Response.json({});
+    },
+  });
+  const headers = { "x-key": "k" };
+  await session.request(read);
+  await session.request({ route: text.read });
+  expect(seen.splice(0)).toEqual([["GET /items", "1", headers], ["GET /log", "1", headers], ["GET /one", "1", {}]]);
+  await session.request(write);
+  await session.submit(async () => ({ kind: "twice", payload: {} }) as never);
+  expect((await gate.applyActions({ branch: null }, [1, 2])).applied).toEqual([1, 2]);
+  expect(seen.splice(0)).toEqual([["POST /items", "1", headers], ["POST /items", "1", headers]]);
+  generation = "2";
+  await session.request(read);
+  expect(seen).toEqual([["GET /items", "2", headers]]);
+});
+
+it("throws `NotSent` when there is no sign-in, with the reason a gatekeeper gives", async () => {
+  for (const [connect, reason] of [
+    [async () => null, "disconnected"], [async () => { throw new NotSent("access has expired"); }, /^access has expired$/],
+    [async () => { throw new Error("private-marker"); }, /sign-in could not be read/],
+  ] as const) {
+    const { session } = await setup({ connect });
+    const error = await session.request(read).then(() => undefined, (cause: unknown) => cause);
+    expect(error).toBeInstanceOf(NotSent);
+    expect((error as Error).message).toMatch(reason);
+    expect((error as Error).message).not.toContain("private-marker");
+  }
+});
+
 it("does not pass provider exceptions to the diagnostic hook", async () => {
   const onError = vi.fn();
   const { session } = await setup({ onError, connect: async () => { throw new Error("private-marker"); } });

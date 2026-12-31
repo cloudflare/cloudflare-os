@@ -271,7 +271,7 @@ export function createWrites(
         write.input.files.map((file, index) => ({ ...file, bytes: files[index]! })));
     if (typeof out === "string") return stop(out);
     let stopped: NotSent | undefined;
-    const read = reader(connection, policy, request => fetch(request).catch((error: unknown) => {
+    const read = reader(connection, policy, (request, sender) => fetch(request, sender).catch((error: unknown) => {
       if (error instanceof NotSent) stopped = error;
       throw error;
     }), routes);
@@ -446,10 +446,10 @@ export function createWrites(
       };
       try {
         const reply = await dispatch(`"${route}"`, write, connection, fence.generation, async index => files[index]!.bytes,
-          false, async request => {
+          false, async (request, sender) => {
             // Nobody waits for this any more, and the change may be approved a second time.
             if (run.closed) throw new NotSent("its action is over");
-            return fetch(request);
+            return fetch(request, sender);
           }, fence.autoApprovable === false, parsed.encoded);
         run.landed++;
         return { ...reply, headers: {} };

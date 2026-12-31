@@ -4,7 +4,7 @@ import { readBytesCapped, ResponseTooLargeError } from "@gadgets/gatekeeper-kit/
 import { holdsSecret, scrub } from "./redact";
 import { canonical } from "./schema";
 
-/** Nothing reached the provider, for a reason the caller is told. */
+/** Nothing reached the provider, for a reason the caller is told. The message is the reason alone. */
 export class NotSent extends Error {}
 
 /**
@@ -24,8 +24,12 @@ export type Connection = {
   rejected?(): Promise<void>;
 };
 
-/** Sends a request. The kit has no other way out, so a test can stand in for the provider here. */
-export type Fetch = (request: Request) => Promise<Response>;
+/**
+ * Sends a request. The kit has no other way out, so a test can stand in for the provider here.
+ * `connection` is the sign-in it is sent under, whose headers it already has. The one for a redirect
+ * to another host has no headers.
+ */
+export type Fetch = (request: Request, connection: Connection) => Promise<Response>;
 
 export type Outgoing = { method: string; url: string; body?: BodyInit; contentType?: string; accept?: string };
 
@@ -116,7 +120,7 @@ async function exchange(
   // Following a redirect would send the credentials wherever it points.
   const response = await inTime(fetch(new Request(out.url, {
     method: out.method, headers, body: out.body, redirect: "manual",
-  })));
+  }), connection));
   if (response.status === 401 && connection.rejected) await inTime(connection.rejected()).catch(() => {});
   const safeHeaders = new Headers(response.headers);
   for (const [name, value] of response.headers) {

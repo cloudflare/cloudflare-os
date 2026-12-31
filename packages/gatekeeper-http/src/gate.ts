@@ -44,7 +44,7 @@ export type HttpGateOptions<M extends Record<string, unknown> = {}> = Omit<GateD
   binding: Binding;
   /**
    * The account's current sign-in, read afresh, or `null` when it is disconnected. What it throws is
-   * not shown to anyone.
+   * not shown to anyone, but for a `NotSent`, whose message says why there is none.
    */
   connect: () => Promise<Connection | null>;
   /** Reaches the provider. Defaults to the global `fetch`. */
@@ -273,7 +273,7 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
     let disposed = false;
     const ended = (): boolean => disposed || until.signal?.aborted === true || !(Date.now() < (until.deadline ?? Infinity));
     const live = (): void => { if (ended()) throw new NotSent("this session has ended"); };
-    const sending: Fetch = async request => { live(); return deps.fetch(request); };
+    const sending: Fetch = async (request, connection) => { live(); return deps.fetch(request, connection); };
     const connect = async (): Promise<Connection> => {
       const connection = await deps.connect();
       if (until.generation !== undefined && connection.generation !== until.generation) {
@@ -637,7 +637,7 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
     }
 
     const requestWith = async (call: GateCall, report: Report): Promise<GateReply> => {
-      const snapshot = await connect().catch((error: Error) => { throw new Error(`Not sent: ${error.message}.`); });
+      const snapshot = await connect().catch((error: Error) => { throw new NotSent(error.message); });
       const seen: Seen = {};
       const { request, files } = requestOf(call, snapshot);
       const response = await answer(request, report, snapshot, call.route, seen, files);
