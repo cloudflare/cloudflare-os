@@ -398,6 +398,10 @@ export function createWrites(
     apply: async (payload, _host, ctx) => {
       const run = newRun();
       try {
+        // The Workshop may be applying this without a person, on the verdict it was submitted with.
+        if (!action.autoApprovable && ctx.fence?.autoApprovable !== false) {
+          throw new SendFailed("refused", "Not sent: this gatekeeper now wants a person to approve this.");
+        }
         // The kit compares the sign-in alone, and a hook may send with its own `fetch`.
         const connection = await connect().catch((error: Error) => { throw new SendFailed("not-sent", `Not sent. ${error.message}`); });
         if (!ctx.fence || !isSame(ctx.fence, connection)) {
@@ -526,14 +530,23 @@ export function createWrites(
     },
     /** Applies approved changes under the current sign-in, which has to be the one they were asked under. */
     async applyActions(branch: BranchView, ids: number[], gitCache?: RpcStub<GitCache>): Promise<ApplyActionsResult> {
-      let generation: string;
-      try {
-        ({ generation } = await connect());
-      } catch (error) {
-        const message = `Not sent. ${(error as Error).message}`;
-        return { applied: [], ...(ids[0] !== undefined && { failed: { action: ids[0], message, retryable: true } }) };
+      const cache = gitCache && { gitCache };
+      const connection = await connect().catch((error: Error) => error);
+      if (!(connection instanceof Error)) return actions.applyList(branch, ids, { generation: connection.generation, ...cache });
+      // Only what still waits was not sent. The journal knows what became of the rest, and an apply
+      // the Workshop never heard of has to be acknowledged, connected or not.
+      const applied: number[] = [];
+      for (const id of ids) {
+        const record = journal.get(id);
+        if (record?.state === "staged" || record?.state === "pending") {
+          return { applied, failed: { action: id, message: `Not sent. ${connection.message}`, retryable: true } };
+        }
+        // Its own sign-in, so that an unfinished one is asked about again later rather than given up.
+        const one = await actions.applyList(branch, [id], { generation: record?.fence?.generation ?? "", ...cache });
+        applied.push(...one.applied);
+        if (one.failed) return { ...one, applied };
       }
-      return actions.applyList(branch, ids, { generation, ...(gitCache && { gitCache }) });
+      return { applied };
     },
     stageActions: (branch: BranchView, ids: number[]) => actions.stageList(branch, ids),
     rejectAction: (id: number) => actions.rejectAction(id),
@@ -544,7 +557,10 @@ export function createWrites(
       const made = await prepare();
       if (!made) return undefined;
       if (!Object.hasOwn(custom, made.kind)) throw new NotSent(`"${made.kind}" is not one of the gate's actions`);
-      const fence = { generation: connection.generation, origin: baseOf(connection, policy.baseUrl) };
+      const fence = {
+        generation: connection.generation, origin: baseOf(connection, policy.baseUrl),
+        autoApprovable: custom[made.kind]!.autoApprovable,
+      };
     if (!isSame(fence, await connect())) {
         throw new NotSent(`the ${policy.provider} account was reconnected while this was prepared. Ask for it again`);
       }

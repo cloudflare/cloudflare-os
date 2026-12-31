@@ -1592,3 +1592,72 @@ it("shows the verdict on automatic approval a copy, and compares a base as a URL
   await session.request({ route: "POST /a", body: { title: "asked" } });
   expect(JSON.stringify(queue.submitted)).toContain("asked");
 });
+
+describe("a credential in the address", () => {
+  it.each(["https://example.test/private-marker", "https://example.test/x/private-marker", "https://example.test/private%2Dmarker", "https://private-marker.example.test"])("is refused before a card could show it: %s", async baseUrl => {
+    const fetch = vi.fn(async () => Response.json({}));
+    const { session, queue } = await setup({ fetch, connect: async () => ({ ...connection, baseUrl }) });
+    const error = await session.request(write).catch(String);
+    expect(error).toContain("an address that cannot be used");
+    expect(error).not.toContain("private-marker");
+    expect(queue.submitted).toEqual([]);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+  it.each([
+    ["private-marker", "https://example.test/%70rivate-marker"],
+    ["ab/cd-secret", "https://example.test/ab%2fcd-secret"],
+    ["a{b/c=secret", "https://example.test/a{b/c=secret"],
+    ["Private-Marker", "https://Private-Marker.example.test"],
+  ])("is found however it is written: %s in %s", async (secret, baseUrl) => {
+    const { session, queue } = await setup({ connect: async () => ({ ...connection, secrets: [secret], baseUrl }) });
+    await expect(session.request(write)).rejects.toThrow("an address that cannot be used");
+    expect(queue.submitted).toEqual([]);
+  });
+});
+
+describe("an answer whose body breaks off", () => {
+  const broken = (status: number, headers = { "retry-after": "9" } as Record<string, string>) => async () => new Response(new ReadableStream({ pull: stream => stream.error(new Error("reset")) }), { status, headers });
+  it.each([[429, { retryable: true }], [404, { retryable: false }], [500, { outcomeUnknown: true }], [200, { outcomeUnknown: true }]])("still says what a %i says of a change", async (status, failed) => {
+    const { gate, session } = await setup({ fetch: broken(status), policy: { ...policy, writes: { "POST /items": { ...policy.writes!["POST /items"]!, retryPolicy: "never" } } } });
+    await session.request(write);
+    const result = await gate.applyActions({ branch: null }, [1]);
+    expect(result).toMatchObject({ applied: [], failed });
+    if (!("outcomeUnknown" in failed)) expect(result.failed).not.toHaveProperty("outcomeUnknown");
+  });
+  it("takes a 403 for a limit when the words that would say so are lost", async () => {
+    let live: () => Promise<Response> = async () => Response.json({});
+    const check = async (_: unknown, get: (path: string) => Promise<unknown>) => { await get("/items"); };
+    const fetch = async (request: Request) => request.method === "GET" ? live() : Response.json({});
+    const { gate, session } = await setup({ fetch, policy: { ...policy, writes: { "POST /items": { ...policy.writes!["POST /items"]!, check } } } });
+    await session.request(write);
+    live = broken(403, {});
+    expect(await gate.applyActions({ branch: null }, [1])).toMatchObject({ applied: [], failed: { retryable: true } });
+    live = async () => Response.json({});
+    expect(await gate.applyActions({ branch: null }, [1])).toMatchObject({ applied: [1] });
+  });
+  it("keeps the status and limits of a read", async () => {
+    const { session } = await setup({ fetch: broken(429) });
+    await expect(session.request(read)).rejects.toMatchObject({ status: 429, response: { headers: { "retry-after": "9" } } });
+  });
+});
+
+it("holds a query list to each alternative as a whole", () => {
+  const list = (type: string) => ({ type: "array", items: { type } });
+  const at = (schema: JsonSchema, array: "comma" | "repeat", ...values: string[]) => textProblem({ schema, array }, "ids", values, {});
+  for (const schema of [{ oneOf: [list("integer"), list("string")] }, { anyOf: [list("integer"), list("string")] }] as JsonSchema[]) {
+    expect(at(schema, "comma", "1,blue")).toBeUndefined();
+    expect(at(schema, "repeat", "1", "blue")).toBeUndefined();
+  }
+  expect(at({ anyOf: [list("integer"), list("boolean")] } as JsonSchema, "comma", "1,true")).toBeDefined();
+  // The second alternative takes its first entry as text and its second as true.
+  const mixed = { type: "array", items: { anyOf: [{ type: "string", enum: ["1"] }, { type: "boolean" }] } };
+  expect(at({ anyOf: [list("integer"), mixed] } as JsonSchema, "comma", "1,true")).toBeUndefined();
+});
+
+it("leaves an answer without a body as it is while a change to it waits", async () => {
+  const overlay = { "GET /a": () => ({ note: "new" }) };
+  const { session } = await over({ reads: { "GET /a": everything }, writes: { "POST /a": { ...change, subresources: [], overlay } } } as any,
+    { "GET /a": {}, "POST /a": {} }, { fetch: async () => new Response(null, { status: 204 }) });
+  await session.request({ route: "POST /a" });
+  expect(await session.request({ route: "GET /a" })).toMatchObject({ status: 204, data: undefined });
+});

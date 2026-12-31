@@ -57,6 +57,17 @@ export function holdsSecret(value: string, secrets: readonly string[]): boolean 
   return [value, plain].some(spelling => scrub(spelling, secrets) !== spelling);
 }
 
+/**
+ * Whether an address carries a secret. A URL may escape any character, always escapes some, and puts
+ * its host in lower case, so both are compared unescaped and without regard to case.
+ */
+export function spells(address: string, secrets: readonly string[]): boolean {
+  const plain = address.replace(/(?:%[0-9a-f]{2})+/gi, escaped => {
+    try { return decodeURIComponent(escaped); } catch { return escaped; }
+  }).toLowerCase();
+  return holdsSecret(address, secrets) || secrets.some(secret => secret !== "" && plain.includes(secret.toLowerCase()));
+}
+
 function base64(text: string): string {
   return btoa(String.fromCharCode(...new TextEncoder().encode(text)));
 }

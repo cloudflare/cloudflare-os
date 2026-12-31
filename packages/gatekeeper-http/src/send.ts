@@ -95,13 +95,16 @@ async function exchange(out: Outgoing, connection: Connection, fetch: Fetch): Pr
     // As they came unless a credential was taken out, since text cannot hold every file's bytes.
     return { status: response.status, headers: safeHeaders, text, bytes: text === plain ? bytes : new TextEncoder().encode(text) };
   } catch (error) {
-    if (!(error instanceof ResponseTooLargeError)) throw error;
+    // The status of a refusal is known, whatever became of its words: a 429 did nothing.
+    if (response.ok && !(error instanceof ResponseTooLargeError)) throw error;
     return { status: response.status, headers: safeHeaders, text: undefined, bytes: undefined };
   }
 }
 
 /** Whether the provider refused for now, having done nothing. Some say so with a 403, in a header or only in words. */
-export const isLimited = ({ status, headers, text = "" }: Omit<Answer, "bytes">): boolean => status === 429 || (status === 403 && (
+export const isLimited = ({ status, headers, text }: Omit<Answer, "bytes">): boolean => status === 429 || (status === 403 && (
+  // Its words were lost, so it may have said so in them. Either way it did nothing.
+  text === undefined ||
   headers.has("retry-after") || /rate limit/i.test(text)
   || ["x-ratelimit-remaining", "ratelimit-remaining"].some(name => headers.get(name) === "0")));
 

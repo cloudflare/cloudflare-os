@@ -14,7 +14,7 @@ import type {
 import type { AnyAction, GateActions, RevertOutcome } from "./custom";
 import { checkBounds, checkPins, OutOfBounds, reader, refusalOf, Unproven } from "./bounds";
 import { bindingNames, bindSources, type Binding, type Compared, type Comparison, type Input, type Read, type ReadRule, type Source, type Subresource } from "./policy";
-import { HIDDEN, redact } from "./redact";
+import { HIDDEN, redact, spells } from "./redact";
 import { encodeBody, fillPath, MissingValue, misnamed, parseRequest, subresourceIds, withoutUnsent, type Limits, type Parsed, type QueryRule, type Values } from "./routes";
 import { canonical } from "./schema";
 import { baseOf, follow, isJsonType, isLimited, NotSent, passedHeaders, saysMissing, send, type Connection, type Fetch, type ProviderResponse } from "./send";
@@ -185,10 +185,12 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
         throw new NotSent(`the ${options.policy.provider} sign-in could not be read. Try again`);
       }
       if (!connection) throw new NotSent(`the ${options.policy.provider} account is disconnected. Ask the user to reconnect it`);
-      const base = URL.parse(baseOf(connection, options.policy.baseUrl));
+      const address = baseOf(connection, options.policy.baseUrl);
+      const base = URL.parse(address);
       // A credential kept in the address would be sent, stored and shown as part of every request, and
       // one sent without TLS can be read on the way.
-      if (base?.protocol !== "https:" || base.username || base.password || /[?#]/.test(base.href)) {
+      if (base?.protocol !== "https:" || base.username || base.password || /[?#]/.test(base.href)
+        || spells(address, connection.secrets)) {
         throw new NotSent(`the ${options.policy.provider} account has an address that cannot be used. Ask the user to reconnect it`);
       }
       return connection;
@@ -400,7 +402,8 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
           if (!own(policy.writes ?? {}, payload.route)) continue;
           const { overlay = {}, subresources = [] } = writes.ruleOf(payload.route);
           const show = own(overlay, parsed.compiled.route) as ((...given: unknown[]) => unknown) | undefined;
-          if (!show || !agrees(payload.input.path, parsed.input.path)) continue;
+          // An answer without a body has nothing to change, and its status allows none.
+        if (!show || data === undefined || !agrees(payload.input.path, parsed.input.path)) continue;
           const copy = structuredClone(data);
           const next = show(copy, structuredClone(asPending(id, payload)), structuredClone(parsed.input)) ?? copy;
           // Reported anyway, an edit of a private item would keep people from every list it is not in.

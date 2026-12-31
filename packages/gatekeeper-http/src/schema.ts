@@ -281,9 +281,14 @@ export function textProblem(
   });
   if (wrong) return wrong;
   // The list as a body would hold it, so that what the schema says of a whole list holds here too.
-  const list = values.map(text => forms(text).find(value =>
-    items.some(item => mismatch(item, value, name, definitions) === undefined)) ?? text);
-  return mismatch(schema, list, name, definitions);
+  // Read once for each alternative, whose entries may be numbers where those of another are text.
+  const { anyOf = [], oneOf = [] } = resolveSchema(schema, definitions);
+  const lists = [schema, ...anyOf, ...oneOf].map(part => {
+    const own = itemsOf(part, definitions);
+    return values.map(text => forms(text).find(value => own.some(item => mismatch(item, value, name, definitions) === undefined)) ?? text);
+  });
+  const problems = lists.map(list => mismatch(schema, list, name, definitions));
+  return problems.includes(undefined) ? undefined : problems[0];
 }
 
 /** Why a query string does not fit its schema, or `undefined` when it does. */
