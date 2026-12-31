@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
+import { parse } from "@cloudflare/forge";
 import { compile } from "../forge/gate/compile";
 import { describe as describeForForge } from "../forge/gate/document";
+import { files } from "../forge/plugin/index";
 import { call, type CallShape, type FormRequest } from "../src/caller";
 import { createHttpGate } from "../src/gate";
 import type { AnyPolicy } from "../src/policy";
@@ -124,6 +126,35 @@ describe("a value the binding fixes", () => {
     expect(sent[0]!.url).toBe("https://v.test/p/7?team%5B%5D=T");
     expect(await call(POST, { to: "x" })).toMatchObject({ queued: true });
     expect(JSON.stringify(queue.submitted[0]!.description)).toContain("7");
+  });
+
+  it.each<[string, object, object | undefined]>([
+    ["a number by $ref", { $ref: "#/components/schemas/Id" }, { project_id: 7 }],
+    ["one of some numbers", { enum: [7, 8] }, { project_id: 7 }],
+    ["a number or null", { type: ["integer", "null"] }, { project_id: 7 }],
+    ["text or a number", { anyOf: [text, { type: "integer" }] }, { project_id: "7" }],
+    ["a list", { type: "array", items: text }, undefined],
+  ])("is filled in as %s, or asked for", async (_, schema, body) => {
+    const doc = { openapi: "3.1.0", components: { schemas: { Id: { type: "integer" } } }, paths: {
+      "/i": { post: { ...takes({ type: "object", required: ["project_id"], properties: { project_id: schema } }), ...answers() } },
+    } };
+    const policy = policyOf({ bind: ["project"], writes: { "POST /i": { ...write, name: "i.add", bind: { project: "body:project_id" } } } });
+    const compiled = compile(doc, policy, "");
+    const made = files(parse(JSON.stringify(describeForForge(doc, policy, compiled, "Session").doc)));
+    const [types, caller] = ["session.d.ts", "caller.ts"].map(name => made.find(({ path }) => path === name)!.content as string);
+    const shape = JSON.parse(/call\(this\.#session, (\{.*\}), request\)/.exec(caller!)![1]!) as CallShape;
+    expect(/project_id\?:/.test(types!)).toBe(body !== undefined);
+    const sent: unknown[] = [];
+    const gate = createHttpGate({
+      policy, routes: compiled.routes, binding: { account: "a", project: "7" }, storage: memoryStorage(), vendorId: "V",
+      connect: async () => ({ generation: "one", headers: {}, secrets: [] }),
+      fetch: async request => { sent.push(await request.json()); return Response.json({}); },
+    });
+    const asked = call(await gate.open(new FakeQueue().stub()), shape, {} as FormRequest);
+    if (!body) return expect(asked).rejects.toThrow("project_id");
+    await asked;
+    expect(await gate.applyActions({ branch: null }, [1])).toEqual({ applied: [1] });
+    expect(sent).toEqual([body]);
   });
 
   it("is refused where it is another", async () => {

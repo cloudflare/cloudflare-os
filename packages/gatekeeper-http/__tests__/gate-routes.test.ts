@@ -98,7 +98,7 @@ const query = (name: string, schema: object, required = false) => ({ name, in: "
 const id = { name: "id", in: "path", required: true, schema: text };
 const plain = { title: "It", subresources: "everyRead" };
 const change = { kind: { tag: "add", label: "Add" }, autoApprovable: false, retryPolicy: "never", card: () => ({ title: "Add" }) };
-const takes = (content: object) => ({ requestBody: { required: true, content }, responses: answers() });
+const takes = (content: object, required = true) => ({ requestBody: { required, content }, responses: answers() });
 /** What the compiler makes of `paths` under a policy, and what it says is wrong. */
 function make(paths: object, rules: object, components: object = {}) {
   const spec: Node = { openapi: "3.1.0", info: { title: "T", version: "1" }, paths, components };
@@ -714,6 +714,87 @@ describe("what the compiler refuses that the gate could not hold", () => {
       { schemas: { A: { properties: { in: { type: "object", properties: { note: text } } } } } }).types();
     expect(types).toContain("name: string");
     expect(types).toContain("note?: string");
+  });
+
+  it("prints `null` for a $ref that allows it, and each schema once however they lead to each other", () => {
+    const names = Array.from({ length: 6 }, (_, at) => `M${at}`);
+    const schemas = Object.fromEntries(names.map(name => [name, { type: "object", properties:
+      Object.fromEntries(names.map(other => [other.toLowerCase(), { $ref: `#/components/schemas/${other}`, nullable: true }])) }]));
+    const types = make({ "/a": { get: { responses: answers({ $ref: "#/components/schemas/M0" }) } } },
+      { reads: { "GET /a": { ...plain, name: "a.get" } } }, { schemas }).types();
+    expect(types).toMatch(/m1\?: M1 \| null;/);
+    expect(types.length).toBeLessThan(10_000);
+  });
+
+  it("keeps the fields of a body that points inside another schema when `unsent` adds one", () => {
+    const schemas = { A: { type: "object", properties: { in: { allOf: [{ type: "object", properties: { note: text } }], type: "object", required: ["label"], properties: { label: text } } } } };
+    const types = make({ "/a": { post: takes({ "application/json": { schema: { $ref: "#/components/schemas/A/properties/in" } } }) } },
+      { writes: { "POST /a": { ...change, name: "a.add", check: async () => undefined, unsent: { confirm: "Say yes" } } } }, { schemas }).types();
+    for (const field of ["label: string", "note?: string", "confirm?: string"]) expect(types).toContain(field);
+  });
+
+  it("keeps what stands beside a body's $ref when `unsent` adds a field", () => {
+    const schemas = { A: { type: "object", properties: { name: text, note: text } } };
+    const types = make({ "/a": { post: takes({ "application/json": { schema: { $ref: "#/components/schemas/A", required: ["name"] } } }) } },
+      { writes: { "POST /a": { ...change, name: "a.add", check: async () => undefined, unsent: { confirm: "Say yes" } } } }, { schemas }).types();
+    for (const field of ["name: string", "note?: string", "confirm?: string"]) expect(types).toContain(field);
+  });
+
+  it("refuses a parameter named body beside a body", () => {
+    const at = (rule: object) => make({ "/a": { post: {
+      ...takes({ "application/json": { schema: { type: "array", items: text } } }), parameters: [query("body", text)],
+    } } }, { writes: { "POST /a": { ...change, name: "a.add", ...rule } } }).problems;
+    expect(at({ query: ["body"] })).toContain('has a parameter named "body" beside its body');
+    for (const rule of [{}, { fixedQuery: { body: "x" } }]) expect(at(rule)).not.toContain("beside its body");
+  });
+
+  it("does not promise an answer a field that is only sent, wherever that is said", () => {
+    const schemas = {
+      Secret: { type: "string", writeOnly: true },
+      A: { type: "object", required: ["id", "key", "token", "pin"], properties: {
+        id: text, key: { ...text, writeOnly: true, description: "Signs what the webhook delivers." },
+        token: { $ref: "#/components/schemas/Secret" }, pin: { allOf: [{ $ref: "#/components/schemas/Secret" }] },
+      } },
+    };
+    const A = { $ref: "#/components/schemas/A" };
+    const body = takes({ "application/json": { schema: { type: "object", properties: { one: A } } } });
+    const made = make({ "/a": { get: { responses: answers(A) }, post: body } }, {
+      redact: ["key", "token", "pin"],
+      reads: { "GET /a": { ...plain, name: "a.get" } }, writes: { "POST /a": { ...change, name: "a.add" } },
+    }, { schemas });
+    for (const types of [made.types(), made.policyTypes()]) {
+      const [answer, request] = ["A", "AInput"].map(name => new RegExp(`export type ${name} = \\{[^}]*\\}`).exec(types)![0]);
+      expect(answer).toContain("id: string");
+      for (const field of ["key", "token", "pin"]) {
+        expect(answer).toContain(`${field}?: `);
+        expect(request).toContain(`${field}: `);
+      }
+      expect(types).toContain("Signs what the webhook delivers.");
+      expect(types).not.toContain(String.fromCharCode(0xe002));
+    }
+    expect(made.types().match(/\| "\[hidden\]"/g)).toHaveLength(3);
+  });
+
+  it("refuses to limit a change by a field that is only checked", () => {
+    const at = (bind: object) => make({
+      "/a": { post: takes({ "application/json": { schema: { type: "object", properties: { note: text } } } }) },
+      "/i/{id}": { get: { parameters: [id], responses: answers() } },
+    }, { bind: ["account"], reads: { "GET /i/{id}": { ...plain, name: "i.get", bind: { account: "response:id" } } }, writes: { "POST /a": {
+      ...change, name: "a.add", check: async () => undefined, unsent: { confirm: "Say yes" }, bind,
+    } } }).problems;
+    expect(at({ account: "body:confirm" })).toContain('"body:confirm" is checked and never sent');
+    expect(at({ account: { read: "GET /i/{id}", from: "response:id", with: { id: "body:confirm" } } })).toContain("never sent");
+    expect(at({ account: "body:note" })).not.toContain("never sent");
+  });
+
+  it("takes an optional form whole or not at all", () => {
+    const at = (required: string[], needed = false) => make({ "/a": { post: {
+      ...takes({ "multipart/form-data": { schema: { type: "object", required, properties: { label: text, file: { type: "string", format: "binary" } } } } }, needed),
+    } } }, { writes: { "POST /a": { ...change, name: "a.add" } } }).types().replace(/\s+/g, " ");
+    expect(at(["label", "file"])).toMatch(/request\?: \{ \} & \(\{ body: \{ label: string; \}; \/\*\* Has to hold "file"\. \*\/ files: FormFile<"file">\[\]; \} \| \{ body\?: undefined; files\?: undefined \}\)/);
+    expect(at(["label"])).toMatch(/body: \{ label: string; \}; files\?: FormFile/);
+    expect(at(["file"])).toContain('Has to hold "file", if any of the form is sent. */ files?: FormFile');
+    expect(at(["label", "file"], true)).toMatch(/request: \{ label: string; \/\*\* Has to hold "file"\. \*\/ files: FormFile/);
   });
 
   it("refuses a JSON body it has no schema for", () => {

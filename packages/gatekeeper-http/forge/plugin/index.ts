@@ -45,6 +45,21 @@ function fieldsOf(type: Type): Field[] | undefined {
   return [...byName.values()];
 }
 
+/** The JSON types a value of `type` can have, however it is described. */
+function kindsOf(type: Type): Set<string> {
+  switch (type.kind) {
+    case "scalar": return new Set([["unknown", "null", "boolean", "number"].includes(type.scalar) ? type.scalar : "string"]);
+    case "enum": return new Set(type.values.map(value => typeof value));
+    case "model": return kindsOf(type.model.type);
+    case "union": return new Set(type.members.flatMap(member => [...kindsOf(member)]));
+    case "intersection": {
+      const [first = new Set<string>(), ...rest] = type.members.map(kindsOf).filter(kinds => !kinds.has("unknown"));
+      return new Set([...first].filter(kind => rest.every(kinds => kinds.has(kind))));
+    }
+    default: return new Set([type.kind]);
+  }
+}
+
 function callOf(method: Method): Call {
   const facts = method.extension("x-gate") as unknown as GateFacts;
   const { request } = method;
@@ -68,7 +83,12 @@ function callOf(method: Method): Call {
       if (!limits) continue;
       fixed[wireName] = limits;
       // A path or query is text either way, and an ID past 2^53 would lose digits as a number.
-      if (where === "body" && type.kind === "scalar" && type.scalar === "number") numbers.push(wireName);
+      if (where !== "body") continue;
+      const taken = kindsOf(type);
+      if (taken.has("string") || taken.has("unknown")) continue;
+      // The binding holds text, which can stand for a number and for nothing else.
+      if (taken.has("number")) numbers.push(wireName);
+      else delete fixed[wireName];
     }
   }
   return {
@@ -121,21 +141,30 @@ function sessionTypes(groups: readonly Group[], calls: ReadonlyMap<Method, Call>
     const inner = "    ";
     let request = types.fields([...path, ...query, ...(fields ?? [])], "request", inner, fixed);
     let required = [...path, ...query, ...(fields ?? [])].some(field => field.required && !Object.hasOwn(fixed, field.wireName));
-    if (body && !fields) {
+    // One that can be left out has to be left out whole: its text without its files, or the other way
+    // round, is refused.
+    const whole = body && !fields && facts.files && !method.body!.required;
+    let form = "";
+    if (body && !fields && !whole) {
       required ||= method.body!.required;
       request += `${inner}body${method.body!.required ? "" : "?"}: ${types.print(body, "request", inner)};\n`;
     }
     if (facts.files) {
       const needs = facts.needs ?? [];
-      required ||= needs.length > 0;
-      if (needs.length > 0) request += `${inner}/** Has to hold ${needs.map(field => JSON.stringify(field)).join(" and ")}. */\n`;
-      request += `${inner}files${needs.length > 0 ? "" : "?"}: FormFile<${facts.files.map(field => JSON.stringify(field)).join(" | ") || "never"}>[];\n`;
+      const needed = needs.length > 0 && (whole || !facts.optional);
+      let files = needs.length === 0 ? "" : `${inner}/** Has to hold ${needs.map(field => JSON.stringify(field)).join(" and ")}${facts.optional && !whole ? ", if any of the form is sent" : ""}. */\n`;
+      files += `${inner}files${needed ? "" : "?"}: FormFile<${facts.files.map(field => JSON.stringify(field)).join(" | ") || "never"}>[];\n`;
+      if (whole) form = ` & ({\n${inner}body: ${types.print(body, "request", inner)};\n${files}  } | { body?: undefined; files?: undefined })`;
+      else {
+        required ||= needed;
+        request += files;
+      }
     }
     const data = answer(call, types, "  ") ?? "unknown";
     const headers = facts.headers?.map(header => `${key(header)}?: string`).join("; ");
     const result = facts.kind === "change" ? `Change<${data}>` : headers ? `Read<${data}> & { headers: { ${headers} } }` : `Read<${data}>`;
     return `${doc([method.summary.replace(new RegExp(`[^.!?](?=${WRITTEN[1]}?$)`), "$&."), method.description].filter(Boolean).join(" ") || facts.route, "  ", "", /^Note:/)}  ${key(name)}(`
-      + `${request === "" ? "" : `request${required ? "" : "?"}: {\n${request}  }`}): Promise<${result}>;\n`;
+      + `${request + form === "" ? "" : `request${required ? "" : "?"}: {\n${request}  }${form}`}): Promise<${result}>;\n`;
   };
 
   const interfaces = groups.map(group => {

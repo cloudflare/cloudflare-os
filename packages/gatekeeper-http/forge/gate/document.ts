@@ -6,9 +6,9 @@
 
 import { bindSources, partsOf, templateOf, type AnyPolicy } from "../../src/policy.ts";
 import type { GateFacts } from "../plugin/facts.ts";
-import { WRITTEN } from "../plugin/types.ts";
+import { ONLY_SENT, WRITTEN } from "../plugin/types.ts";
 import { filesOf } from "../../src/schema.ts";
-import { deref, isNode, jsonOf, pointee, successes, type Compiled, type Node, type Operation } from "./compile.ts";
+import { deref, follow, isNode, jsonOf, pointee, successes, type Compiled, type Node, type Operation } from "./compile.ts";
 import { sensitivePaths } from "./lint.ts";
 
 /** Names an RPC stub, a promise or JavaScript itself answers to, so no call would arrive. */
@@ -34,6 +34,14 @@ function ownName({ id, node }: Operation): string | undefined {
   const left = words(id).filter(word => !said.has(singular(word)) && !["a", "an", "the"].includes(word));
   const method = left.length > 0 ? left.join("-") : words(id).join("-");
   return [camel(tag), camel(method)].filter(Boolean).join(".");
+}
+
+/** Whether a property is `writeOnly`, itself or by the schema it stands for. */
+function onlyWritten(property: Node, doc: Node): boolean {
+  if (property.writeOnly === true) return true;
+  const found = follow(property, doc);
+  if (isNode(found) && found !== property) return found.writeOnly === true;
+  return Array.isArray(property.allOf) && property.allOf.some(part => isNode(part) && onlyWritten(part, doc));
 }
 
 /** Forge keys a field by the words of its name, so `+1` and `-1` are one to it: those get another. */
@@ -88,18 +96,21 @@ export function describe(doc: Node, policy: AnyPolicy, compiled: Compiled, sessi
     if (!isNode(value)) return value;
     if (typeof value.$ref === "string") {
       const name = /^#\/components\/schemas\/([^/]+)$/.exec(value.$ref)?.[1];
+      const { $ref, nullable, ...beside } = value;
+      const bare = nullable === undefined && Object.keys(beside).every(key => ANNOTATIONS.includes(key));
       if (name === undefined) {
         // One that holds itself has no name to be written by.
-        if (inside.includes(value.$ref)) return {};
-        const { $ref, ...beside } = value;
-        const target = copy(pointee($ref as string, doc), [...inside, $ref as string]);
-        // As the gate reads it: what stands beside the `$ref` holds as well.
-        return Object.keys(beside).every(key => ANNOTATIONS.includes(key)) ? target : { allOf: [target, copy(beside, inside)] };
+        if (inside.includes($ref as string)) return {};
+        const target = copy(pointee(value.$ref, doc), [...inside, value.$ref]);
+        return bare ? target : { allOf: [target, copy(beside, inside)], ...(nullable === true && { nullable }) };
       }
       if (!Object.hasOwn(schemas, name)) {
         schemas[name] = {};
         schemas[name] = copy(pointee(value.$ref, doc));
       }
+      // As the gate reads it: what stands beside the `$ref` holds as well. Forge drops that beside a name.
+      // The schema keeps its name, or schemas that lead to each other would be written out without end.
+      if (!bare) return { allOf: [{ $ref }, copy(beside, inside)], ...(nullable === true && { nullable }) };
     }
     const made = Object.fromEntries(Object.entries(value).map(([key, inner]) =>
       [key, ["example", "examples", "default", "enum", "const"].includes(key) ? inner
@@ -117,6 +128,12 @@ export function describe(doc: Node, policy: AnyPolicy, compiled: Compiled, sessi
         delete property["x-forge-sensitive"];
         // Beside a `$ref`, 3.0 has every other key ignored.
         if (hidden.has(name)) (made.properties as Node)[name] = { allOf: [property], "x-forge-sensitive": true };
+        // An answer leaves out what is only sent, "required" or not, and no field of Forge's says so.
+        if (onlyWritten(property, doc)) {
+          const now = (made.properties as Node)[name] as Node;
+          (made.properties as Node)[name] = { allOf: [property], ...("x-forge-sensitive" in now && { "x-forge-sensitive": true }),
+            description: ONLY_SENT + String(property.description ?? "") };
+        }
       }
       nameApart(made.properties);
     }
@@ -190,19 +207,27 @@ export function describe(doc: Node, policy: AnyPolicy, compiled: Compiled, sessi
       if (Object.hasOwn(properties, "files") || (made.parameters as Node[]).some(({ name }) => name === "files")) {
         say('has a parameter named "files" beside its uploads, which the generated call cannot tell apart');
       }
-      if (route.body.required) facts.needs = files.filter(field => route.body!.schema.required?.includes(field));
+      facts.needs = files.filter(field => route.body!.schema.required?.includes(field));
+      if (!route.body.required) facts.optional = true;
         if (Array.isArray(body.required)) body.required = body.required.filter(field => !files.includes(field as string));
         facts.files = files;
       }
       if (unsent) {
-        const own = route.body.form ? body : copy(route.body.unsentOnly ? { type: "object" } : deref(schema, doc)) as Node;
-        const added = Object.entries(unsent).map(([field, description]) => [field, { type: "string", description: `Checked, not sent. ${description}` }]);
-        body = { ...own, properties: { ...own.properties as Node, ...Object.fromEntries(added) } };
+        const added = { type: "object", properties: Object.fromEntries(Object.entries(unsent).map(
+          ([field, description]) => [field, { type: "string", description: `Checked, not sent. ${description}` }])) };
+        if (route.body.unsentOnly) body = added;
+        // Written beside a `$ref` rather than in its place, which would lose what else stands there.
+        else if (isNode(schema) && "$ref" in schema) body = { allOf: [body, added] };
+        else body = { ...body, properties: { ...body.properties as Node, ...added.properties } };
       }
       // A form of nothing but files has no other argument to describe, if it cannot be sent without one.
       const needsFile = !route.body.required || (facts.needs?.length ?? 0) > 0;
       if (!route.body.form || !needsFile || Object.keys((body.properties ?? {}) as Node).length > 0) made.requestBody = { required: route.body.required ?? false, content: { "application/json": { schema: body } } };
     }
+      if (made.requestBody && (made.parameters as Node[]).some(({ name }) => name === "body")) {
+        say('has a parameter named "body" beside its body, which the generated call cannot tell apart. '
+          + "Fix it in fixedQuery, or leave it out of query");
+      }
     // Every one the gate may answer with. `default` is what most call an error, unless nothing else is described.
     const described = Object.keys((node.responses ?? {}) as Node).some(status => status.startsWith("2"));
     const { schemas: answers, empty, other } = successes(operation, doc, status => described ? status.startsWith("2") : status === "default");

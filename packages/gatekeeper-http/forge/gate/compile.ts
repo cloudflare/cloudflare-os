@@ -35,7 +35,7 @@ export function pointee(ref: string, doc: Node): unknown {
 }
 
 /** `node`, or what its `$ref` points to in `doc`, which for a schema can be `true` or `false`. */
-function follow(node: unknown, doc: Node): unknown {
+export function follow(node: unknown, doc: Node): unknown {
   for (let hops = 0; isNode(node) && typeof node.$ref === "string"; hops++) {
     if (hops > 20) throw new Error(`"${node.$ref}" cannot be followed.`);
     node = pointee(node.$ref, doc);

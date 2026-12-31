@@ -194,6 +194,12 @@ export function lint(policy: AnyPolicy, { routes, testing, refusals, operations,
         check(source);
       };
       for (const [bound, source] of bindSources(rule.bind)) {
+        for (const given of typeof source === "string" ? [source] : Object.values(source.with ?? {})) {
+          const field = /^body:([^.[\]?]+)/.exec(given)?.[1];
+          if (kind === "write" && field && Object.hasOwn(policy.writes![name]!.unsent ?? {}, field)) {
+            say(`bind.${bound}: "${given}" is checked and never sent, so it cannot say what the change is of`);
+          }
+        }
         const from = typeof source === "string" ? source : source.from;
         if (from.startsWith("response:") && from.endsWith("?")) say(`bind.${bound} cannot end in ?, since an item without it would pass`);
         if (!known.has(bound)) say(`bind.${bound} is not in the policy's bind`);

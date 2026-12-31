@@ -14,6 +14,10 @@ const LIMITS = /\b(defaults?|max(imum)?|min(imum)?|at (most|least)|up to|limit(s
 const words = (text: string): string[] =>
   text.replaceAll(/([a-z])([A-Z])/g, "$1 $2").toLowerCase().split(/[^a-z0-9]+/).filter(Boolean).map(word => word.replace(/s$/, ""));
 
+/** Before the description of a field that only a request has: Forge's own fields cannot say so. For private use too. */
+export const ONLY_SENT = "\uE002";
+const onlySent = (field: Field): boolean => field.description.startsWith(ONLY_SENT);
+
 /** Around what the author of a gatekeeper wrote in an overlay. For private use, so no API's text holds one. */
 export const WRITTEN = ["\uE000", "\uE001"] as const;
 const written = new RegExp(`${WRITTEN[0]}([^${WRITTEN[1]}]*)${WRITTEN[1]}`, "g");
@@ -23,6 +27,7 @@ const written = new RegExp(`${WRITTEN[0]}([^${WRITTEN[1]}]*)${WRITTEN[1]}`, "g")
  * for every word it is given, so one that tells less than two words more than `name` does is left out.
  */
 export function doc(text: string, indent = "", name = "", keep = LIMITS): string {
+  text = text.replaceAll(ONLY_SENT, "");
   const pieces = text.split(written);
   if (pieces.length > 1) {
     // Every second one is the author's.
@@ -93,7 +98,7 @@ export class Types {
     return fields.filter(field => side === "response" || !field.readOnly).map(field => {
       const type = this.print(field.type, side, indent);
       const hidden = this.#hidden && side === "response" && field.sensitive ? ' | "[hidden]"' : "";
-      return `${doc(field.description, indent, field.wireName)}${indent}${key(field.wireName)}${field.required && !Object.hasOwn(given, field.wireName) ? "" : "?"}: ${type}${hidden};\n`;
+      return `${doc(field.description, indent, field.wireName)}${indent}${key(field.wireName)}${field.required && !Object.hasOwn(given, field.wireName) && !(side === "response" && onlySent(field)) ? "" : "?"}: ${type}${hidden};\n`;
     }).join("");
   }
 
@@ -128,7 +133,7 @@ export class Types {
       case "array": return this.#differs(type.elem, seen);
       case "union": case "intersection": return type.members.some(member => this.#differs(member, seen));
       case "object": return type.fields.some(field =>
-        field.readOnly || (this.#hidden && field.sensitive) || this.#differs(field.type, seen))
+        field.readOnly || (field.required && onlySent(field)) || (this.#hidden && field.sensitive) || this.#differs(field.type, seen))
         || (type.extra !== undefined && (this.#hidden || this.#differs(type.extra, seen)));
       case "model": {
         if (seen.has(type.model)) return false;
