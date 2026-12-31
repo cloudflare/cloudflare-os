@@ -377,7 +377,7 @@ export function createWorkersGate(options: WorkersGateOptions) {
           if (!entry) {
             failure = refused("that change is no longer waiting, or can no longer be sent");
           } else {
-            if (query.has("include")) entry.modules = modulesOf(await http.files(own.action));
+            if (query.has("include")) entry.modules = modulesOf(await session.files(own.action));
             data = { success: true, errors: [], messages: [], result: entry };
           }
         }

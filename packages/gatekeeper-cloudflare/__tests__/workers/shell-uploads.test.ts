@@ -64,7 +64,9 @@ test("an upload keeps the live version's bindings, and is sent once exactly as a
     },
     { label: "Bindings kept from the live version", kind: "list", items: ["CARTS", "KEY"] },
     { label: "Exact request, sent once", kind: "inline", value: `POST ${API}/workers/workers/w1/versions` },
-    { label: "Request body, before its files are written into it", kind: "json", value: JSON.stringify(metadata, null, 2) },
+    { label: "Request body", kind: "json", value: JSON.stringify({ ...metadata, modules: ["main.js", "lib/name.js"].map((name) => ({
+      name, content_type: type, content_base64: `[contents of file "${name}": ${name}]`,
+    })) }, null, 2) },
     { label: `File "main.js": main.js (${type})`, kind: "text", value: CODE },
     { label: `File "lib/name.js": lib/name.js (${type})`, kind: "text", value: 'export const name = "caf\u00e9";\n' },
   ]);

@@ -392,6 +392,48 @@ test.each([
   expect(await w.start().ask(upload("index.js"))).toContain("Queued for approval");
 });
 
+test.each([
+  ["deployment", () => deploy(), 6],
+  ["upload", () => upload("index.js"), 5],
+])("one Worker's connection sends no %s once another Worker has its name", async (_, change, reads) => {
+  // From request number `after` on, the connected Worker is renamed and "api" is another one.
+  const moved = (after: number) => {
+    const w = world(undefined, API_WORKER);
+    const at = { after };
+    w.respond = () => {
+      const { path } = w.asked.at(-1)!;
+      if (w.asked.length <= at.after || !/^\/workers\/(api|w1)$/.test(path)) return undefined;
+      const result = path.endsWith("w1") ? { id: "w1", name: "old-api" } : { id: "w2", name: "api" };
+      return Response.json({ success: true, errors: [], messages: [], result });
+    };
+    return { w, at, ...w.start() };
+  };
+  for (let after = 0; after < reads; after++) {
+    const { w, ask } = moved(after);
+    await ask(change());
+    expect([after, w.queue.submitted.length]).toEqual([after, 0]);
+  }
+  const { w, at, ask, approve } = moved(Infinity);
+  expect(await ask(change())).toContain("Queued for approval");
+  expect(w.asked).toHaveLength(reads);
+  at.after = reads;
+  expect((await approve(1)).applied).toEqual([]);
+  expect(w.changes()).toBe(0);
+});
+
+test("an upload denied while it is read is never shown as one without files", async () => {
+  const w = world();
+  const { gate, ask, session } = w.start();
+  await ask(upload("index.js"));
+  w.respond = () => {
+    if (w.asked.at(-1)!.path.includes("/versions")) void gate.rejectAction(1);
+    return undefined;
+  };
+  using open = await session();
+  const url = `${WORKERS}/workers/api/versions/waiting-for-approval-1?include=modules`;
+  expect(await (await open.fetch(new Request(url))).text()).toContain("no longer waiting");
+});
+
 test("the same change asked for by two scripts at once is queued once", async () => {
   const w = world();
   const { ask, approve } = w.start();

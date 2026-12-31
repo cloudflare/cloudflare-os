@@ -170,7 +170,10 @@ export const deployment: WriteRule<any, any> = {
   // The path has only the name. What `prepare` reads reports the Worker by ID.
   subresources: [],
   state: ({ path }, read) => liveState(read, path),
-  async prepare({ path, body }, read) {
+  async prepare({ path: asked, body }, read, binding) {
+    // A connection to one Worker reads it only by ID. Its pin holds the name to that ID.
+    const path: WorkerPath = binding.worker_id
+      ? { account_id: (asked as WorkerPath).account_id!, worker_id: binding.worker_id } : asked;
     const versions = (body as { versions: LiveVersion[] }).versions;
     // The card names a version by its ID alone, so an ID must not hold words of its own.
     const odd = versions.find((v) => !/^[\w-]+$/.test(v.version_id));
