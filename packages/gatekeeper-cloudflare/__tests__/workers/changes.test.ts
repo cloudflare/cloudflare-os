@@ -421,17 +421,25 @@ test.each([
   expect(w.changes()).toBe(0);
 });
 
-test("an upload denied while it is read is never shown as one without files", async () => {
-  const w = world();
-  const { gate, ask, session } = w.start();
-  await ask(upload("index.js"));
-  w.respond = () => {
-    if (w.asked.at(-1)!.path.includes("/versions")) void gate.rejectAction(1);
-    return undefined;
-  };
-  using open = await session();
-  const url = `${WORKERS}/workers/api/versions/waiting-for-approval-1?include=modules`;
-  expect(await (await open.fetch(new Request(url))).text()).toContain("no longer waiting");
+test.each([
+  ["the account", undefined, 4],
+  ["one Worker", API_WORKER, 5],
+])("an upload denied while %s's connection reads it is never shown without files", async (_, binding, last) => {
+  // Up to the last request after which it can no longer be shown.
+  for (let nth = 1; nth <= last; nth++) {
+    const w = world(undefined, binding);
+    const { gate, ask, session } = w.start();
+    await ask(upload("index.js"));
+    const before = w.asked.length;
+    w.respond = () => {
+      if (w.asked.length === before + nth) void gate.rejectAction(1);
+      return undefined;
+    };
+    using open = await session();
+    const url = `${WORKERS}/workers/api/versions/waiting-for-approval-1?include=modules`;
+    expect(await (await open.fetch(new Request(url))).text()).toContain("no longer waiting");
+    expect(w.asked.length).toBeGreaterThanOrEqual(before + nth);
+  }
 });
 
 test("the same change asked for by two scripts at once is queued once", async () => {

@@ -374,10 +374,12 @@ export function createWorkersGate(options: WorkersGateOptions) {
         if (own && !failure) {
           const { result } = data as { result: Json[] | { deployments: Json[] } };
           const entry = (Array.isArray(result) ? result : result.deployments).find(({ id }) => id === own.id);
-          if (!entry) {
+          // Every upload has files, so none means it was decided after the list was read.
+          const files = entry && query.has("include") ? await session.files(own.action) : undefined;
+          if (!entry || files?.length === 0) {
             failure = refused("that change is no longer waiting, or can no longer be sent");
           } else {
-            if (query.has("include")) entry.modules = modulesOf(await session.files(own.action));
+            if (files) entry.modules = modulesOf(files);
             data = { success: true, errors: [], messages: [], result: entry };
           }
         }
