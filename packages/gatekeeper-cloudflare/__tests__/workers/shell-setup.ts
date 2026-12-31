@@ -76,7 +76,8 @@ export const cloudflare = {
   /** The account's Workers: `id` is a name here, and `tag` the permanent ID. */
   scripts: [] as object[],
   /** What declaring exports did, which can name other Workers. */
-  reconciled: undefined as object | undefined,
+  /** Added to what the reads about a Worker answer. */
+  others: undefined as object | undefined,
   /** What Cloudflare answers an upload with. */
   uploadStatus: 200,
   /** How long each read takes to answer. */
@@ -112,7 +113,23 @@ export const ok = (result: unknown) =>
   Response.json({ success: true, errors: [], messages: [], result });
 
 /** What uses the Worker "api". */
-const PREVIEWS = { env: { KEY: { type: "plain_text", text: "value-8" } } };
+const PREVIEWS = {
+  env: { KEY: { type: "plain_text", text: "value-8" }, OTHER: { type: "service", service: "unlisted-worker" } },
+  tail_consumers: [{ name: "unlisted-worker" }],
+};
+/** What names other Workers without their IDs. */
+export const NAMES_OTHERS = {
+  exports_reconciliation: { info: [{ class: "Cart", referencing_scripts: ["unlisted-worker"] }] },
+  tail_consumers: [{ service: "unlisted-worker", environment: "production" }],
+  exports: { Cart: { type: "durable_object", state: "transferred", transferred_to: "unlisted-worker" } },
+  migrations: { transferred_classes: [{ from: "Old", from_script: "unlisted-worker", to: "Cart" }] },
+  bindings: [
+    { type: "service", name: "AUTH", service: "unlisted-worker", entrypoint: "Login" },
+    { type: "durable_object_namespace", name: "CARTS", class_name: "Cart", script_name: "unlisted-worker" },
+    { type: "workflow", name: "ORDERS", workflow_name: "orders", script_name: "unlisted-worker" },
+    { type: "dispatch_namespace", name: "SITES", namespace: "sites", outbound: { worker: { service: "unlisted-worker" } } },
+  ],
+};
 const REFERENCES = {
   workers: [{ id: "w9", name: "other-worker" }],
   durable_objects: [{ worker_id: "w8", worker_name: "other-worker" }],
@@ -160,7 +177,7 @@ export async function fakeCloudflare(request: Request): Promise<Response> {
     case `/client/v4/accounts/${ACCOUNT}/workers/workers/huge`:
       return ok({ id: "w3", name: url.pathname.split("/").at(-1) });
     case `/client/v4/accounts/${ACCOUNT}/workers/workers`:
-      return ok([{ id: "w1", name: "api" }]);
+      return ok([{ id: "w1", name: "api", previews_base_config: PREVIEWS, references: REFERENCES }, { id: "w9", name: "web" }]);
     case SCRIPTS:
       return ok(cloudflare.scripts);
     case `/client/v4/accounts/${ACCOUNT}/workers/scripts-search`:
@@ -186,13 +203,17 @@ export async function fakeCloudflare(request: Request): Promise<Response> {
     case `${SCRIPTS}/broken/settings`:
       return new Response("<p>KEY=value-5</p>", { status: 500 });
     case `${SCRIPTS}/api/settings`:
-      if (cloudflare.reconciled) return ok({ exports_reconciliation: cloudflare.reconciled, usage_model: "standard" });
+      if (cloudflare.others) return ok({ usage_model: "standard", ...cloudflare.others });
       return new Response("KEY=value-5");
+    case `${SCRIPTS}/api/script-settings`:
+      return ok({ logpush: false, ...cloudflare.others });
+    case `${SCRIPTS}/api/versions/v2`:
+      return ok({ id: "v2", resources: cloudflare.others });
     case `/client/v4/accounts/${ACCOUNT}/workers/workers/w1/versions/latest`:
     case `/client/v4/accounts/${ACCOUNT}/workers/workers/api/versions/latest`:
     case `/client/v4/accounts/${ACCOUNT}/workers/workers/api/versions/v2`:
     case `/client/v4/accounts/${ACCOUNT}/workers/workers/w1/versions/v2`:
-      if (cloudflare.reconciled) return ok({ ...cloudflare.liveVersion, exports_reconciliation: cloudflare.reconciled });
+      if (cloudflare.others) return ok({ ...cloudflare.liveVersion, ...cloudflare.others });
       return ok(
         {
           modules: { ...cloudflare.liveVersion, modules: cloudflare.modules },
@@ -222,7 +243,7 @@ export async function fakeCloudflare(request: Request): Promise<Response> {
           ],
           env: { MODE: { type: "plain_text", text: "value-5" } },
           assets: { jwt: "value-4", config: null },
-          exports_reconciliation: cloudflare.reconciled,
+          ...cloudflare.others,
         },
         ...cloudflare.olderVersions.map((id) => ({ id })),
       ]));
@@ -291,7 +312,7 @@ beforeEach(() => {
   cloudflare.modules = MODULES;
   cloudflare.scripts = [{ id: "api", tag: "w1" }, { id: "web", tag: "w2" }];
   cloudflare.olderVersions = [];
-  cloudflare.reconciled = undefined;
+  cloudflare.others = undefined;
   cloudflare.uploadStatus = 200;
   cloudflare.answerMs = 0;
   connection += 1;

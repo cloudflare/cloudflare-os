@@ -276,6 +276,23 @@ test("source code is recorded apart from settings, so only people who can read i
 const curl = (path: string) =>
   `curl -s https://api.cloudflare.com/client/v4/accounts/${ACCOUNT}/workers${path}`;
 
+test("a collaborator is checked for the Workers that a listed one is used by", async () => {
+  await connect();
+  const owner = name;
+  const { observations } = await workshop().run(ACCOUNT_URL, curl("/workers?page=2\\&per_page=1"));
+  const [own, web, api] = observations.at(-1)!.subresources ?? [];
+  expect([own, web, api]).toEqual([
+    `account/${ACCOUNT}`, `account/${ACCOUNT}/worker/web-permanent-id`, `account/${ACCOUNT}/worker/api-permanent-id`,
+  ]);
+
+  const host = WORKSHOP.getByName(owner);
+  name = `${owner}-partial`;
+  await connect(CODES.partial);
+  // The page lists only `web`, which this role may see, but it also names `api`.
+  expect(await host.mayObserve(ACCOUNT_URL, web!, name)).toBe(true);
+  expect(await host.mayObserve(ACCOUNT_URL, api!, name)).toBe(false);
+});
+
 test("a collaborator whose role covers one Worker is checked for each Worker a read showed", async () => {
   await connect();
   const owner = name;

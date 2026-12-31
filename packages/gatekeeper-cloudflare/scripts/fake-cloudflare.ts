@@ -186,7 +186,15 @@ export function createFakeCloudflare(now = Date.now()) {
     if (group === "observability") return telemetry(resource!, body);
     if (name && workers[name] && !visible.includes(name)) return fail(403, 10000, "Authentication error");
     if (group === "workers" && !name) {
-      return reply(visible.map((worker) => ({ id: permanentId(worker), name: worker })));
+      const size = Number(searchParams.get("per_page") ?? 10);
+      const start = (Number(searchParams.get("page") ?? 1) - 1) * size;
+      // `api` calls `web`, so `web` says that `api` uses it, on whichever page it is.
+      const usedBy = { web: { workers: [{ id: permanentId("api"), name: "api" }] } };
+      return reply(
+        visible.slice(start, start + size).map((worker) => ({
+          id: permanentId(worker), name: worker, references: usedBy[worker as "web"] ?? {},
+        })),
+      );
     }
     // `cf workers versions` uses this newer path, which lists versions without a wrapper.
     if (group === "workers" && workers[name!] && resource === "versions" && request.method === "GET") {

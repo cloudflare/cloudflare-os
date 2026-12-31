@@ -5,7 +5,7 @@
 
 import { buildDescription, sanitizeTitle } from "@gadgets/gatekeeper-kit/action-description";
 import {
-  createHttpGate,
+  createHttpGate, HIDDEN,
   NotSent,
   Refused,
   type Connection as GateConnection,
@@ -93,17 +93,35 @@ type References = Partial<Record<"workers" | "durable_objects" | "dispatch_names
 const usedBy = ({ workers = [], durable_objects = [], dispatch_namespace_outbounds = [] }: References) =>
   [...workers.map(({ id }) => id), ...[...durable_objects, ...dispatch_namespace_outbounds].map(({ worker_id }) => worker_id)];
 
+/** Lists of other Workers by name. Access is checked by permanent ID, so these cannot be shown. */
+const NAME_LISTS = ["exports_reconciliation", "tail_consumers"];
+/** The Worker that gave or was given a Durable Object class. */
+const MOVES = ["from_script", "transfer_from", "transferred_to"];
+/** The Worker a binding leads to. Elsewhere these name the Worker that was asked about. */
+const TARGETS = ["service", "script_name"];
+
 /**
- * Takes out what names other Workers and cannot be shown, and lists the ones that are left. A
- * one-Worker connection covers no others. `exports_reconciliation` gives those that use, gave or
- * were given Durable Objects by name only, and a collaborator's access is checked by permanent ID.
+ * Hides other Workers that Cloudflare gives by name only. A binding keeps its own name and type, and
+ * shows that its target is hidden -- one without `script_name` would seem to lead to this Worker.
  */
+function hideNames(value: unknown, inBinding = false): void {
+  if (typeof value !== "object" || value === null) return;
+  const item = value as Json;
+  for (const [name, inner] of Object.entries(item)) {
+    const other = MOVES.includes(name) || (inBinding && TARGETS.includes(name));
+    if (NAME_LISTS.includes(name)) delete item[name];
+    else if (other && typeof inner === "string") item[name] = HIDDEN;
+    else hideNames(inner, inBinding || name === "bindings" || name === "env");
+  }
+}
+
+/** The other Workers left in an answer, by ID. A one-Worker connection covers none, so shows none. */
 function otherWorkers(data: unknown, oneWorker: boolean): string[] {
+  hideNames(data);
   const { result } = (data ?? {}) as { result?: Json | Json[] };
   const named: unknown[] = [];
   for (const item of [result].flat()) {
     if (!item) continue;
-    delete item.exports_reconciliation;
     if (oneWorker) delete item.references;
     else named.push(...usedBy((item.references ?? {}) as References));
   }
@@ -402,7 +420,8 @@ export function createWorkersGate(options: WorkersGateOptions) {
           }
         }
         let others: string[] = [];
-        if (!failure && !policy.reads[route]!.text) {
+        // A log entry is whatever a Worker logged, so a field's name says nothing about what it holds.
+        if (!failure && !policy.reads[route]!.text && !route.includes("/observability/")) {
           try {
             others = otherWorkers(data, worker !== undefined);
           } catch {
@@ -451,7 +470,7 @@ export function createWorkersGate(options: WorkersGateOptions) {
             // An error can describe the Worker it is about, or the logs, but holds no code. A mistyped
             // name leads to no Worker, so it cannot shut collaborators out of the chat.
             subresources: disclosed(binding, {
-              workers: before === undefined ? [] : [before, ...others],
+              workers: [before ?? [], others].flat(),
               source: status < 300 && showsCode(call, query),
             }),
           },

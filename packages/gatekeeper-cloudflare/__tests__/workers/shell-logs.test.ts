@@ -306,3 +306,10 @@ test("field names from an earlier Worker with the same name are never confirmed"
   expect(exitCode).not.toBe(0);
   expect(stdout + stderr).toContain("none of its logs checked");
 });
+
+test("log fields that share a name with a Worker's settings are left as they were logged", async () => {
+  const source = { bindings: [{ service: "checkout" }], tail_consumers: ["mine"], from_script: "import" };
+  cloudflare.logs = { count: 1, events: [{ ...logOf("mine", "v2"), source }] };
+  const { stdout } = await run(logSearch());
+  expect(JSON.parse(stdout).events.events[0].source).toEqual(source);
+});

@@ -82,10 +82,13 @@ sets the read boundary (a whole account or one Worker).
   - `timeout N` and a canceled command are not: the shell gives only an abort signal, which cannot
     cross RPC. The isolate sends a message instead, and a change submitted before that message
     arrives also stays.
-- **`exports_reconciliation` is always taken out** of what Cloudflare says about a Worker. It names
-  other Workers but gives no IDs, and access is checked by ID, so neither a one-Worker connection nor
-  an observer's access could be held to it. `references` has IDs: an account connection shows it and
-  records each Worker in it.
+- **Another Worker is shown only when Cloudflare gives its ID**, because access is checked by ID.
+  `references` has IDs: an account connection shows it, in lists too, and records each Worker in it.
+  A one-Worker connection covers no other Worker, so it shows none.
+  - `exports_reconciliation` and `tail_consumers` give only names, and are always taken out.
+  - A binding gives only its target's name. It keeps its own name and type, and the target reads
+    `[hidden]`. So does the other Worker in a Durable Object transfer.
+  - Logs are left as they were logged.
 
 ## Updating `cf`
 

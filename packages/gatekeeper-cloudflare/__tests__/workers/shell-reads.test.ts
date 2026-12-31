@@ -170,7 +170,7 @@ test("a read is recorded as every Worker it showed, by permanent ID", async () =
   expect(observations.map((o) => o.subresources)).toEqual([
     [own, api, ...usesApi],
     [own, api],
-    [own, api],
+    [own, api, ...usesApi],
     [own, api, web],
     [own, web],
     // The gate has no HEAD, so this counts as the list it is about.

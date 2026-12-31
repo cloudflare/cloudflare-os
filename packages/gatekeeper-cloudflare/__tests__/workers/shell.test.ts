@@ -2,6 +2,7 @@ import { expect, test } from "vitest";
 import {
   ACCOUNT,
   API,
+  NAMES_OTHERS,
   OTHER_ACCOUNT,
   SCRIPTS,
   TOKEN,
@@ -52,20 +53,54 @@ test("other Workers that use the connected one are not named to it", async () =>
   expect(head.stdout).toBe("200");
 });
 
+test("a list of Workers records the ones that use each of them", async () => {
+  const { stdout, observations } = await run(`curl -s ${API}/workers/workers`);
+  expect(JSON.parse(stdout).result[0].references.workers).toEqual([{ id: "w9", name: "other-worker" }]);
+  expect(stdout).not.toMatch(/tail_consumers|unlisted-worker/);
+  // `w9` is both in the list and used, and is recorded once.
+  expect(observations.at(-1)!.subresources).toEqual(
+    [`account/${ACCOUNT}`, ...["w1", "w9", "w8", "w7"].map((id) => `account/${ACCOUNT}/worker/${id}`)],
+  );
+});
+
 test.each([
   "scripts/api/settings",
+  "scripts/api/script-settings",
+  "scripts/api/versions/v2",
+  "workers/api",
   "workers/api/versions",
   "workers/api/versions/latest",
   "workers/api/versions/v2",
-])("Workers that use the connected one's Durable Objects are not named in %s", async (path) => {
-  cloudflare.reconciled = { info: [{ class: "Cart", referencing_scripts: ["other-worker"] }] };
-  const read = `curl -s ${API}/workers/${path}`;
-  // Only their names are given, which a collaborator's access cannot be checked by.
+])("Workers that Cloudflare gives by name only are not named in %s", async (path) => {
+  cloudflare.others = NAMES_OTHERS;
+  // A collaborator's access cannot be checked by a name.
   for (const options of [{}, { worker: "api" }]) {
-    const { stdout } = await run(read, options);
+    const { stdout } = await run(`curl -s ${API}/workers/${path}`, options);
     expect(JSON.parse(stdout)).toMatchObject({ success: true, result: expect.anything() });
-    expect(stdout).not.toMatch(/exports_reconciliation|other-worker/);
+    expect(stdout).not.toMatch(/exports_reconciliation|tail_consumers|unlisted-worker/);
   }
+});
+
+test("a binding to another Worker keeps its name and type, and says its target is hidden", async () => {
+  cloudflare.others = NAMES_OTHERS;
+  for (const options of [{}, { worker: "api" }]) {
+    const { stdout } = await run("cf workers versions get v2 --worker api", options);
+    expect(JSON.parse(stdout)).toMatchObject({
+      bindings: [
+        { type: "service", name: "AUTH", service: "[hidden]", entrypoint: "Login" },
+        { type: "durable_object_namespace", name: "CARTS", class_name: "Cart", script_name: "[hidden]" },
+        { type: "workflow", name: "ORDERS", workflow_name: "orders", script_name: "[hidden]" },
+        { type: "dispatch_namespace", name: "SITES", outbound: { worker: { service: "[hidden]" } } },
+      ],
+      exports: { Cart: { transferred_to: "[hidden]" } },
+      migrations: { transferred_classes: [{ from: "Old", from_script: "[hidden]", to: "Cart" }] },
+    });
+  }
+});
+
+test("the name of a Worker that was found is shown", async () => {
+  const { stdout } = await run(`curl -s ${API}/workers/scripts-search`);
+  expect(JSON.parse(stdout).result).toEqual([{ id: "w2", script_name: "web" }]);
 });
 
 test("curl meets the same checks as cf", async () => {
