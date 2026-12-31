@@ -263,6 +263,12 @@ export function lint(policy: AnyPolicy, { routes, testing, refusals, operations,
         }
         if (response && isMarked(response, testing.definitions)) say(UNNAMED);
     const sensitive = response ? sensitivePaths(response, testing.definitions) : [];
+        for (const [header, schema] of refusals.headers[name] ?? []) {
+          const named = (one: string): boolean => one.toLowerCase() === header.toLowerCase();
+          if (isMarked(schema, refusals.definitions) && !policy.redact?.some(named) && !Object.keys(read.waive ?? {}).some(named)) {
+            say(`passes on the header "${header}", which could be a credential. List it in redact, or in waive with the reason it is safe`);
+          }
+        }
         const covers = (key: string, { path, name: field }: { path: string; name: string }): boolean =>
         key === path || key === `*.${field}`;
         const open = sensitive.filter(one => !(policy.redact ?? []).includes(one.name)
@@ -290,6 +296,7 @@ export function lint(policy: AnyPolicy, { routes, testing, refusals, operations,
         for (const shown of Object.keys(write.overlay ?? {})) {
           if (!policy.reads[shown]) say(`overlay names "${shown}", which is not one of the policy's reads`);
         else if (policy.reads[shown].text) say(`overlay names "${shown}", which answers with text, and only JSON can be changed`);
+        else if (compiled.get(shown)?.empty) say(`overlay names "${shown}", which answers without a body, so there is nothing to change`);
           // Runs only where these agree, and an ID of a page and one of a space never do: it would be silent.
           const before = (path: string, param: string): string => path.slice(path.indexOf("/"), path.indexOf(`{${param}}`));
           const apart = Object.keys(route.path).filter(param => shown.includes(`{${param}}`) && before(shown, param) !== before(name, param));
@@ -307,7 +314,9 @@ export function lint(policy: AnyPolicy, { routes, testing, refusals, operations,
       const boundByAnswer = Object.values(rule.bind ?? {}).flat().some(source => typeof source === "string" && source.startsWith("response:"));
       if (rule.providerErrors === "everyRead") {
         // Only a name that every binding has holds a path to one item.
-        const held = new Set([...required].flatMap(name => {
+        // One that only `everyRead` names is reported, and limits no path.
+        const limiting = new Set([...policy.bind ?? [], ...Object.keys(rule.bind ?? {})]);
+        const held = new Set([...required].filter(name => limiting.has(name)).flatMap(name => {
           const given = Object.hasOwn(rule.bind ?? {}, name) ? [rule.bind![name]].flat() : [`path:${name}`];
           return given.filter(source => typeof source === "string");
         }));

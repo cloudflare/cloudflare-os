@@ -34,14 +34,20 @@ export function pointee(ref: string, doc: Node): unknown {
     .reduce<unknown>((at, key) => (isNode(at) || Array.isArray(at) ? (at as Node)[key] : undefined), doc);
 }
 
-/** `node`, or what its `$ref` points to in `doc`. */
-export function deref(node: unknown, doc: Node): Node {
+/** `node`, or what its `$ref` points to in `doc`, which for a schema can be `true` or `false`. */
+function follow(node: unknown, doc: Node): unknown {
   for (let hops = 0; isNode(node) && typeof node.$ref === "string"; hops++) {
     if (hops > 20) throw new Error(`"${node.$ref}" cannot be followed.`);
     node = pointee(node.$ref, doc);
   }
-  if (!isNode(node)) throw new Error("A $ref points to nothing.");
   return node;
+}
+
+/** As `follow`, for what has to be an object. */
+export function deref(node: unknown, doc: Node): Node {
+  const found = follow(node, doc);
+  if (!isNode(found)) throw new Error("A $ref points to nothing.");
+  return found;
 }
 
 /** A path item with what its `$ref` names. What stands beside the `$ref` is kept, and wins. */
@@ -194,7 +200,7 @@ export class SchemaReader {
     // Entered before it is read, since it can name itself.
     this.definitions[name] = {};
     // One step at a time, so what stands beside a `$ref` on the way is kept. `deref` refuses a loop.
-    deref({ $ref: ref }, this.#doc);
+    if (typeof follow({ $ref: ref }, this.#doc) !== "boolean") deref({ $ref: ref }, this.#doc);
     this.definitions[name] = this.read(pointee(ref, this.#doc));
     return name;
   }
@@ -237,6 +243,19 @@ export function successes(
     for (const schema of found) schemas.set(JSON.stringify(schema), schema);
   }
   return { schemas: [...schemas.values()], empty, other };
+}
+
+/** What the API says of the headers a read passes on, in any answer. A mark can sit on the header or on its schema. */
+function passedOn({ node }: Operation, names: readonly string[], doc: Node, reader: SchemaReader): [string, JsonSchema][] {
+  const passed = new Set(names.map(name => name.toLowerCase()));
+  return Object.values((node.responses ?? {}) as Node).flatMap(response =>
+    Object.entries((deref(response, doc).headers ?? {}) as Node).flatMap(([name, described]): [string, JsonSchema][] => {
+      if (!passed.has(name.toLowerCase())) return [];
+      const { schema, content, "x-forge-sensitive": sensitive } = deref(described, doc);
+      const schemas = [schema, ...Object.values((content ?? {}) as Node).map(media => (media as Node).schema)].filter(one => one !== undefined);
+      // A mark beside a `$ref` is dropped when that is resolved, so the header's own stands outside it.
+      return [[name, { allOf: schemas.map(one => reader.read(one)), ...(sensitive === true && { sensitive }) }]];
+    }));
 }
 
 /** Whether which fields a value may have depends on which alternative it matched, here or in what this includes. */
@@ -308,7 +327,7 @@ function compileRoute(
     else {
       let schema = reader.read((json ?? form)!.schema);
       if (!json) while (schema.$ref !== undefined) schema = reader.definitions[schema.$ref]!;
-      if (!json && (schema.allOf ?? schema.anyOf ?? schema.oneOf)) {
+      if (!json && (schema.allOf ?? schema.anyOf ?? schema.oneOf ?? schema.not)) {
         problem("its form combines schemas, so the gate cannot tell its fields apart");
       }
       if (!json) schema = withoutEncoded(schema, isNode(form!.encoding) ? form!.encoding : {}, reader.definitions, problem, note);
@@ -407,7 +426,10 @@ export type Compiled = {
   routes: CompiledRoutes;
   testing: TestingRoutes;
   /** What the reads that pass on a refusal can be refused with. Only `lint` needs it. */
-  refusals: Pick<TestingRoutes, "definitions" | "responses">;
+  refusals: Pick<TestingRoutes, "definitions" | "responses"> & {
+    /** Each header a read passes on, by route and name, wherever the API describes it. */
+    headers: Record<string, [name: string, schema: JsonSchema][]>;
+  };
   operations: Map<string, Operation>;
   problems: string[];
   notes: string[];
@@ -425,6 +447,7 @@ export function compile(doc: Node, policy: AnyPolicy, source: string): Compiled 
   const responses = new SchemaReader(doc, false, problem);
   const errors = new SchemaReader(doc, false, problem);
   const refusals: Record<string, JsonSchema> = {};
+  const headers: Compiled["refusals"]["headers"] = {};
   const compiled: CompiledRoute[] = [];
   const answers: Record<string, JsonSchema> = {};
   const named = [...Object.keys(policy.reads), ...Object.keys(policy.writes ?? {})];
@@ -444,9 +467,11 @@ export function compile(doc: Node, policy: AnyPolicy, source: string): Compiled 
       problem("its path has an empty, relative or escaped segment, which the gate always refuses");
     }
     const unsent = policy.writes?.[route]?.unsent;
-    if (unsent) made.body = withUnsent(made.body, unsent, requests.definitions, problem);
+    if (unsent && /^(GET|HEAD) /.test(route)) problem("has unsent fields, which a GET or HEAD has no body to carry");
+    else if (unsent) made.body = withUnsent(made.body, unsent, requests.definitions, problem);
     compiled.push(made);
     const rule = policy.reads[route];
+    if (rule?.headers) headers[route] = passedOn(operation, rule.headers, doc, errors);
     if (rule?.providerErrors) {
       const { schemas } = successes(operation, doc, status => !status.startsWith("2"));
       if (schemas.length > 0) refusals[route] = { anyOf: schemas.map(schema => errors.read(schema)) };
@@ -489,7 +514,7 @@ export function compile(doc: Node, policy: AnyPolicy, source: string): Compiled 
       reserved,
     },
     testing: { definitions: responses.definitions, responses: answers, denied },
-    refusals: { definitions: errors.definitions, responses: refusals },
+    refusals: { definitions: errors.definitions, responses: refusals, headers },
     operations, problems, notes,
   };
 }

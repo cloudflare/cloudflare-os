@@ -658,3 +658,75 @@ describe("what the compiler makes of a description", () => {
     expect(types()).toContain("width?: string");
   });
 });
+
+describe("what the compiler refuses that the gate could not hold", () => {
+  const nothing = { 204: { description: "" } };
+  it("takes no path for limited that only everyRead names", () => {
+    const at = (more: object) => make({ "/a/{account}": { get: { parameters: [{ ...id, name: "account" }], responses: answers() } } },
+      { reads: { "GET /a/{account}": { ...plain, name: "a.get", providerErrors: "everyRead", ...more } } }).problems;
+    expect(at({})).toContain("takes account from the request");
+    expect(at({ subresources: [{ account: "path:account" }] })).toContain("names its item in the request");
+    expect(at({ bind: { account: "path:account" } })).toBe("");
+  });
+
+  it("refuses unsent fields on a change without a body to hold them", () => {
+    const at = (method: string) => make({ "/a": { [method]: { responses: answers() } } },
+      { writes: { [`${method.toUpperCase()} /a`]: { ...change, name: "a.go", unsent: { confirm: "Say yes" }, check: async () => undefined, subresources: [] } } }).problems;
+    expect(at("get")).toContain("no body to carry");
+    expect(at("delete")).toBe("");
+  });
+
+  it("refuses a form whose schema rules out what its files and text make together", () => {
+    const file = { type: "string", format: "binary" };
+    const at = (more: object) => make({ "/a": { post: takes({ "multipart/form-data": { schema: { type: "object", properties: { file, note: text }, ...more } } }) } },
+      { writes: { "POST /a": { ...change, name: "a.add" } } }).problems;
+    expect(at({ not: { required: ["file", "note"] } })).toContain("combines schemas");
+    expect(at({})).toBe("");
+  });
+
+  it("refuses to change an answer without a body", () => {
+    const at = (responses: object) => make({ "/a": { get: { responses }, post: { responses: nothing } } },
+      { reads: { "GET /a": { ...plain, name: "a.get" } }, writes: { "POST /a": { ...change, name: "a.add", subresources: [], overlay: { "GET /a": (live: unknown) => live } } } }).problems;
+    expect(at(nothing)).toContain("answers without a body");
+    expect(at({ ...answers(), ...nothing })).toBe("");
+  });
+
+  it("asks about a marked header that a read passes on, wherever the mark is", () => {
+    const at = (header: object, more: object = {}, components: object = {}) => make({ "/a": { get: { responses: { ...answers(), 429: { description: "", headers: { "X-Recovery": header } } } } } },
+      { reads: { "GET /a": { ...plain, name: "a.get", headers: ["x-recovery"], ...more } }, ...("redact" in more && { redact: more.redact }) }, components).problems;
+    const marked = { schema: { ...text, "x-forge-sensitive": true } };
+    expect(at({ schema: text })).toBe("");
+    const contained = { content: { "text/plain": marked } };
+    const beside = { schema: { $ref: "#/components/schemas/Plain" }, "x-forge-sensitive": true };
+    for (const header of [marked, { schema: text, "x-forge-sensitive": true }, contained, beside]) {
+      expect(at(header, {}, { schemas: { Plain: text } })).toContain('passes on the header "X-Recovery"');
+    }
+    expect(at({ $ref: "#/components/headers/R" }, {}, { headers: { R: { schema: { $ref: "#/components/schemas/S" } } }, schemas: { S: marked.schema } })).toContain("X-Recovery");
+    expect(at(marked, { headers: ["link"] })).toBe("");
+    expect(at(marked, { waive: { "x-recovery": "A page" } })).toBe("");
+    expect(at(marked, { redact: ["X-Recovery"] })).toBe("");
+  });
+
+  it("follows a $ref to a schema that is only true or false, and no loop", () => {
+    const at = (schemas: object) => make({ "/a": { get: { responses: answers({ type: "object", properties: { any: { $ref: "#/components/schemas/A" } } }) } } },
+      { reads: { "GET /a": { ...plain, name: "a.get" } } }, { schemas });
+    expect(at({ A: true }).problems).toBe("");
+    expect(at({ A: { $ref: "#/components/schemas/B" }, B: false }).problems).toBe("");
+    expect(at({ A: true }).types()).toContain("any?:");
+    expect(() => at({ A: { $ref: "#/components/schemas/B" }, B: { $ref: "#/components/schemas/A" } })).toThrow("cannot be followed");
+    expect(() => at({})).toThrow("points to nothing");
+  });
+
+  it("describes no body beside the files of a form that has nothing else", () => {
+    const file = { type: "string", format: "binary" };
+    const at = (properties: object) => make({ "/a": { post: takes({ "multipart/form-data": { schema: { type: "object", required: ["file"], properties } } }) } },
+      { writes: { "POST /a": { ...change, name: "a.add" } } }).types();
+    expect(at({ file })).toMatch(/add\(request: \{[^}]*files: FormFile/);
+    expect(at({ file })).not.toContain("body");
+    expect(at({ file, note: text })).toContain("note?:");
+    // One whose files are all optional can be sent without any, which only a body says.
+    const optional = make({ "/a": { post: takes({ "multipart/form-data": { schema: { type: "object", properties: { file } } } }) } },
+      { writes: { "POST /a": { ...change, name: "a.add" } } }).types();
+    expect(optional).toContain("body:");
+  });
+});

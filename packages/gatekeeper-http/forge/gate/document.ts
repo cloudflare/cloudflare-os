@@ -192,7 +192,9 @@ export function describe(doc: Node, policy: AnyPolicy, compiled: Compiled, sessi
         const added = Object.entries(unsent).map(([field, description]) => [field, { type: "string", description: `Checked, not sent. ${description}` }]);
         body = { ...own, properties: { ...own.properties as Node, ...Object.fromEntries(added) } };
       }
-      made.requestBody = { required: route.body.required ?? false, content: { "application/json": { schema: body } } };
+      // A form of nothing but files has no other argument to describe, if it cannot be sent without one.
+      const needsFile = !route.body.required || (facts.needs?.length ?? 0) > 0;
+      if (!route.body.form || !needsFile || Object.keys((body.properties ?? {}) as Node).length > 0) made.requestBody = { required: route.body.required ?? false, content: { "application/json": { schema: body } } };
     }
     // Every one the gate may answer with. `default` is what most call an error, unless nothing else is described.
     const described = Object.keys((node.responses ?? {}) as Node).some(status => status.startsWith("2"));
