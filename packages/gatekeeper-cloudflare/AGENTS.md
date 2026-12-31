@@ -90,6 +90,16 @@ sets the read boundary (a whole account or one Worker).
     `[hidden]`. So does the other Worker in a Durable Object transfer.
   - Logs are left as they were logged.
 
+## Changes saved by drafts of the `cf` shell
+
+Before release, uploads and deployments were saved as actions of their own. Nothing migrates those,
+since only connections used with a draft have them:
+
+- One still waiting is never sent. Approving it says to reject it and ask again.
+- One whose outcome is unknown does not stop the same request from being queued again. Check what is
+  live before approving the new one. A change saved since does stop it.
+- Files of an upload stay in the connection's storage, under `change-file:`. Nothing deletes them.
+
 ## Updating `cf`
 
 First run `pnpm generate:routes`, which compiles `src/workers/policy.ts` against the OpenAPI schema
