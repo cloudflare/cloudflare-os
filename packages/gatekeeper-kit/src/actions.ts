@@ -33,6 +33,7 @@ export {
   type JournalKeys,
   type JournalRecord,
   type RetainedActionPage,
+  visibleIn,
 } from "./action-journal";
 
 /** The queue surface staging needs; a session's own approval-queue stub satisfies it. */
@@ -1004,6 +1005,8 @@ export function defineActions<Host, M extends Record<string, unknown>>(
               journal.markFailed(id, error.message);
               strandDependents(id, record);
             } else if (error instanceof ActionOutcomeUnknownError) {
+              // No longer this apply's to show as waiting: the provider's own answer can have it.
+              claimedHere.delete(id);
               // As stored: `apply` was handed `record`'s payload and may have changed it. Read only for a
               // hook, since a read that fails here would leave a change that may have landed pending.
               const found: ActionRecovery<unknown> = definition.recover
@@ -1240,15 +1243,18 @@ export function defineActions<Host, M extends Record<string, unknown>>(
             });
             return "retry";
           }
-          // They all landed, so one record that cannot be cleared must not leave the rest unmarked:
-          // the next apply would send those again.
+          // They all landed, so one claimed record that cannot be cleared must not leave the rest
+          // unmarked. Unclaimed ones are sent again, and that one alone would then land after the
+          // changes that followed it, so the rest are left to be sent again behind it.
           let unmarked: { error: unknown } | undefined;
           for (const [i, { id }] of run.entries()) {
             try {
               if (kept[i]) journal.retain(id);
               else journal.retire(id);
             } catch (error) {
-              if (!journal.wasApplied(id) && journal.get(id)?.state !== "applied") unmarked ??= { error };
+              if (journal.wasApplied(id) || journal.get(id)?.state === "applied") continue;
+              unmarked ??= { error };
+              if (!claims) break;
             }
           }
           if (unmarked) throw unmarked.error;

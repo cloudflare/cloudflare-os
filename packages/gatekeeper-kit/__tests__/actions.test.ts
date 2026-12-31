@@ -1598,6 +1598,40 @@ describe("defineActions", () => {
       expect(ids.map(id => journal.wasApplied(id))).toEqual([true, true]);
     });
 
+    it("sends the rest of an unclaimed batch again behind one that could not be recorded", async () => {
+      const kv = makeKv();
+      const journal = new ActionJournal<TaggedAction<{ execute: Sql }>>(kv, { namespace: "pending" });
+      const sent: string[] = [];
+      const actions = defineActions<Host, { execute: Sql }>({ execute: {
+        kind: { tag: "sql", label: "Run SQL" }, autoApprovable: true, delivery: "await-decision",
+        describe: () => presentation, apply: async payload => { sent.push(payload.sql); },
+      } }, { fence: "none", batch: { kinds: ["execute"], apply: async run => {
+        sent.push(...run.map(({ action }) => action.payload.sql));
+        if (sent.length === 2) vi.spyOn(kv, "put").mockImplementationOnce(() => { throw new Error("storage unavailable"); });
+      } } }).bind(journal, { ran: [] });
+      const ids = ["first", "last"].map(sql => journal.allocate({ kind: "execute", payload: { sql } }));
+      for (const id of ids) journal.markSubmitted(id);
+      await expect(actions.applyList({ branch: null }, ids)).rejects.toThrow("storage unavailable");
+      await actions.applyList({ branch: null }, ids);
+      expect(sent).toEqual(["first", "last", "first", "last"]);
+    });
+
+    it("does not show a change while asking whether it landed", async () => {
+      const journal = new ActionJournal<TaggedAction<{ execute: Sql }>>(makeKv(), { namespace: "pending" });
+      const shown: number[][] = [];
+      const actions = defineActions<Host, { execute: Sql }>({ execute: {
+        kind: { tag: "sql", label: "Run SQL" }, autoApprovable: true, delivery: "await-decision",
+        claimBeforeApply: true, describe: () => presentation,
+        apply: async () => { shown.push(seen()); throw new ActionOutcomeUnknownError("lost"); },
+        recover: async () => { shown.push(seen()); return { outcome: "applied" }; },
+      } }, { fence: "none" }).bind(journal, { ran: [] });
+      const session = await actions.session({ submitAction: submitSpy(), holdsAction: async () => true } as never);
+      const seen = () => session.pending().map(({ id }) => id);
+      const id = await session.submit("execute", { sql: "one" });
+      await actions.apply(id);
+      expect(shown).toEqual([[id], []]);
+    });
+
     it("marks the rest of a batch that landed, when one of it cannot be marked", async () => {
       const kv = makeKv();
       const journal = new ActionJournal<TaggedAction<{ execute: Sql }>>(kv, { namespace: "pending" });
