@@ -53,6 +53,8 @@ export type GateSecurityOptions = {
    * `{ ok: true }` with `refusedBy`, otherwise `{}`.
    */
   writeResponses?: Readonly<Record<string, unknown>>;
+  /** For each change with `prepare`, every ID that what it looks up reports beside `everyRead`. */
+  lookups?: Readonly<Record<string, readonly string[]>>;
   /** For each change with `refusedBy`, a JSON body that comes with a success and means it was refused. */
   refusals?: Readonly<Record<string, unknown>>;
   /**
@@ -1084,6 +1086,9 @@ export function createGateSecurityTests(options: GateSecurityOptions): GateCase[
       const body = options.writeResponses![route];
       return body === undefined ? new Response(null, { status: 204 }) : Response.json(body);
     };
+    /** The files as `encode` gets them. */
+    const sized = (call: GateCall) => (call.files ?? []).map(file => ({ ...structuredClone(file), size: file.bytes.byteLength }));
+    const lookedUp = options.lookups?.[route] ?? [];
     /** What was last sent for approval: the route's own request, or what `prepare` made of it. */
     const asSent = (): GateCall => {
       const input = made.get(route);
@@ -1115,13 +1120,13 @@ export function createGateSecurityTests(options: GateSecurityOptions): GateCase[
       check(shownUrl.startsWith(`${route.split(" ")[0]} `) && sameUrl(templateOf(shownUrl), call), `The card shows ${request.value}, which is not the request that was made`);
       const sent = sentOf(route, call);
       // What `encode` makes of it is what is sent. A file's contents may be named, as they are shown apart.
-      const whole = rule.encode ? rule.encode(structuredClone(sent) as never, structuredClone(call.files ?? []) as never) as unknown : sent;
+      const whole = rule.encode ? rule.encode(structuredClone(sent) as never, sized(call)) as unknown : sent;
       if (whole !== undefined) {
         const shown = description.fields?.findLast(({ label }) => label.startsWith("Request body"));
         check(shown?.kind === "json" && (shown.truncated || sameBut(JSON.parse(shown.value), JSON.parse(JSON.stringify(whole)), call.files ?? [])), "The card does not show the exact body");
       }
-      // A form writes a file without a type as this one.
-      const files = (call.files ?? []).map(file => ({ ...file, type: new Blob([], { type: file.type }).type || "application/octet-stream" }));
+      // A form writes a file without a type as this one. `encode` gets it as it was given.
+      const files = (call.files ?? []).map(file => rule.encode ? file : { ...file, type: new Blob([], { type: file.type }).type || "application/octet-stream" });
       // One entry for each, as the gate writes it: the policy's own fields can look like a file's.
       const entries = [...description.fields ?? []];
       for (const { field, name, type } of files) {
@@ -1141,11 +1146,24 @@ export function createGateSecurityTests(options: GateSecurityOptions): GateCase[
         files.map((file: any) => [file.field, file.name, file.type, size(file)]);
       check(!about || canonical([about.path, about.body, texts(about.query), asGiven(about.files, file => file.size)]) === canonical([
         Object.fromEntries(Object.entries(call.path ?? {}).map(([name, value]) => [name, String(value)])),
-        isObject(call.body) ? asRead(route, call.body as Record<string, unknown>) : call.body,
+        rule.encode ? whole : isObject(call.body) ? asRead(route, call.body as Record<string, unknown>) : call.body,
         texts({ ...call.query, ...rule.fixedQuery }), asGiven(files, file => file.bytes.length),
       ]), "autoApprovable was asked about another request");
       check(description.autoApprovable === verdict, `autoApprovable was sent as ${description.autoApprovable}, which is not what the policy says`);
     });
+
+    if (rule.prepare) {
+      add(`${route}: reports what it was prepared from`, async () => {
+        const w = await world(sending(done));
+        await queued(w);
+        const reported = new Set(w.queue.observations.findLast(one => one.title.startsWith("What is live, to prepare"))?.subresources);
+        const own = (rule.subresources ?? []).flatMap(one => expectedIds(one, asSent(), undefined, w.limits));
+        for (const id of [...everyRead, ...lookedUp]) check(reported.has(id), `prepare did not report "${id}"`);
+        for (const id of reported) {
+          check([...everyRead, ...lookedUp, ...own].includes(id), `prepare reported "${id}", which nothing here expects. If it looks that up, add it in lookups`);
+        }
+      });
+    }
 
     add(`${route}: queues a change asked for twice at once only once`, async () => {
       const w = await world(sending(done));
@@ -1190,8 +1208,7 @@ export function createGateSecurityTests(options: GateSecurityOptions): GateCase[
         };
         check(await entries(await calls[0]!.formData()) === await entries(payload({ ...call, body: sent }) as FormData), "Another form was sent than was approved");
       } else if (rule.encode) {
-        const files = (call.files ?? []).map(file => ({ ...file, size: file.bytes.byteLength }));
-        check(await calls[0]!.text() === JSON.stringify(rule.encode(structuredClone(sent), files)), "Another body was sent than was approved");
+        check(await calls[0]!.text() === JSON.stringify(rule.encode(structuredClone(sent), sized(call))), "Another body was sent than was approved");
       } else if (sent !== undefined) check(JSON.stringify(await calls[0]!.json()) === JSON.stringify(sent), "Another body was sent than was approved");
       else check(await calls[0]!.text() === "", "A body was sent, and none was approved");
     });
@@ -1340,7 +1357,7 @@ export function createGateSecurityTests(options: GateSecurityOptions): GateCase[
       const preview = await w.session.previewChange(anchor);
       check(preview.state === "waiting", `The change cannot be compared: ${"reason" in preview ? preview.reason : preview.state} If compare reads something, respond has to answer it`);
       const reported = new Set(w.queue.observations.at(-1)?.subresources);
-      const expected = new Set([...everyRead, ...(rule.subresources ?? []).flatMap(one => expectedIds(one, call, undefined, w.limits)), ...found]);
+      const expected = new Set([...everyRead, ...(rule.subresources ?? []).flatMap(one => expectedIds(one, call, undefined, w.limits)), ...lookedUp, ...found]);
       for (const id of expected) check(reported.has(id), `The comparison did not report "${id}"`);
       for (const id of reported) check(expected.has(id), `The comparison reported "${id}", which nothing declares`);
       w.queue.refuseObservations = true;
@@ -1377,7 +1394,7 @@ export function createGateSecurityTests(options: GateSecurityOptions): GateCase[
         check(JSON.stringify(data) !== JSON.stringify(before.data), "The read shows nothing of the change");
         const reported = new Set(w.queue.observations.at(-1)?.subresources);
         const writeIds = (rule.subresources ?? []).flatMap(one => expectedIds(one, call, undefined, w.limits));
-        for (const id of [...everyRead, ...readIds, ...writeIds]) {
+        for (const id of [...everyRead, ...readIds, ...writeIds, ...lookedUp]) {
           check(reported.has(id), `The simulated read did not report "${id}"`);
         }
         w.queue.refuseObservations = true;

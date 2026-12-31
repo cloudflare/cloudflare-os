@@ -1,7 +1,7 @@
 /** Keeps a request inside what the binding is to. */
 
 import { redact } from "./redact";
-import { bindSources, templateOf, type AnyPolicy, type Bind, type Read, type Refusal } from "./policy";
+import { bindSources, templateOf, type AnyPolicy, type Bind, type Read, type ReadRule, type Refusal, type WriteRule } from "./policy";
 import { decodePath, fillPath, findRoute, isId, MissingValue, parseRequest, readSource, type CompiledRoute, type CompiledRoutes, type Values } from "./routes";
 import { baseOf, isLimited, NotSent, saysMissing, send, type Connection, type Fetch } from "./send";
 import { isObject } from "./schema";
@@ -28,7 +28,12 @@ export function refusalOf(checked: Refusal): { refuse: string; subresources?: re
  * Reads for the gate's own checks. `used` says whether one ran, since a refusal may then show its
  * result. `ask` asks one route by name, for what its answer proves about the binding.
  */
-export type Reader = Read & { used: boolean; /** As `read`, with what the gate hides hidden. */ shown: Read; ask(route: string, path: Readonly<Record<string, string>>): Promise<unknown> };
+export type Reader = Read & { used: boolean; /** As `read`, with what the gate hides hidden. */ shown: Read; ask(route: string, path: Readonly<Record<string, string>>): Promise<unknown>;
+  /** A read as a caller makes it: limited, checked and hidden as the rule of its route says. `get` sends it. */
+  held(path: string, binding: Values["binding"], get?: Read): Promise<{
+    rule: ReadRule<unknown, unknown>; values: Values; data: unknown; shown: unknown;
+  }>;
+};
 
 /** `once` stands before every read, a binding's own included, to share or to limit them. */
 export function reader(
@@ -101,6 +106,20 @@ export function reader(
     if ("refuse" in parsed || parsed.compiled.route !== route) throw new OutOfBounds();
     // Written as a URL writes it: the description can spell a path in plain text.
     return await read(new URL(base + parsed.target).href.slice(base.length));
+  };
+  read.held = async (path, binding, get = read) => {
+    const made = await parseRequest(new Request(base + path), base, routes, name => policy.reads[name] ?? {}, { maxBodyBytes: 0, maxFiles: 0 });
+    const rule = "refuse" in made || !Object.hasOwn(policy.reads, made.compiled.route) ? undefined : policy.reads[made.compiled.route];
+    if ("refuse" in made || !rule) throw new Error("A change can be prepared only from the policy's own reads.");
+    // The request is the one that the rule makes of the path, or the reported IDs could be of another.
+    const values: Values = { input: made.input, binding };
+    await checkBounds(rule, made.compiled, policy, values, read);
+    if (refusalOf(await rule.check?.(structuredClone(made.input) as never, read, binding))) throw new OutOfBounds();
+    const data = await get(new URL(base + made.target).href.slice(base.length));
+    await checkBounds(rule, made.compiled, policy, { ...values, response: data ?? null }, read);
+    // The answer does not say whose it is where the binding is looked up, and it can have moved since.
+    if (bindSources(rule.bind).some(([, source]) => typeof source !== "string")) await checkBounds(rule, made.compiled, policy, values, read);
+    return { rule, values, data, shown: redact(data, policy.redact ?? [], Object.keys(rule.waive ?? {})) };
   };
   return read;
 }
@@ -210,3 +229,8 @@ function attempt<T>(run: () => T): T | undefined {
     throw error;
   }
 }
+
+/** What `state` reads with. Where `prepare` took the state first, both have to be told the same. */
+export const stateReader = (
+  rule: WriteRule<unknown, unknown>, read: Reader, binding: Values["binding"], get: Read = read,
+): Read => rule.prepare ? async path => (await read.held(path, binding, get)).shown : get;

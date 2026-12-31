@@ -12,7 +12,7 @@ import {
 import { SerialTaskQueue } from "@gadgets/gatekeeper-kit/serial-queue";
 import { Retry, SendFailed, type GateAction, type GateHost, type RevertOutcome, type StoredFile, type Submission } from "./custom";
 import type { GateCall, GateReply } from "./gate";
-import { checkBounds, checkPins, OutOfBounds, reader, refusalOf, unheldName } from "./bounds";
+import { checkBounds, checkPins, OutOfBounds, reader, refusalOf, unheldName, stateReader } from "./bounds";
 import type { AnyPolicy, Card, Comparison, Input, PendingWrite, Read, UploadedFile, WriteRule } from "./policy";
 import { redact, spells } from "./redact";
 import { canonical, isObject } from "./schema";
@@ -155,7 +155,12 @@ export function createWrites(
   const sentBody = ({ sent, input }: SavedWrite): unknown => sent ? sent.body : input.body;
   const valuesOf = (write: SavedWrite): Values => ({ input: write.input, binding });
   // A field that is only checked does not reach the provider, so it cannot say where the change goes.
-  const sentValuesOf = (write: SavedWrite): Values => ({ input: { ...write.input, body: sentBody(write) }, binding });
+  /** What goes out, which `encode` writes from the files, so no record holds it. */
+  const sentValuesOf = (write: SavedWrite, out: Outgoing): Values =>
+    ({ input: { ...write.input, body: ruleOf(write.route).encode ? parse(String(out.body)) : sentBody(write) }, binding });
+  /** Whether nobody need approve it, as the hook says of what the provider will get. */
+  const goesAlone = (rule: WriteRule<unknown, unknown>, write: SavedWrite, out: Outgoing, state: unknown): boolean =>
+    needsNoOne(rule, rule.encode ? sentValuesOf(write, out).input : write.input, state);
   /** Not by its title, which a card can write from live data: the log gets why an automatic change failed. */
   const nameOf = (write: SavedWrite, id: number): string =>
     `Request ${id}, ${write.route} (${write.queuedAt.slice(0, 16).replace("T", " ")} UTC),`;
@@ -272,7 +277,7 @@ export function createWrites(
     }), routes);
     const inScope = async (): Promise<void> => {
       await checkPins(policy, binding, read);
-      await checkBounds(rule, compiledFor.get(write.route)!, policy, sentValuesOf(write), read);
+      await checkBounds(rule, compiledFor.get(write.route)!, policy, sentValuesOf(write, out), read);
     };
     const inBounds = async (): Promise<void> => {
       await inScope();
@@ -286,14 +291,14 @@ export function createWrites(
     if (write.state !== undefined && !rule.state) return stop("this gatekeeper's rules for it have changed since it was asked for");
     try {
       await inBounds();
-      const state = write.queuedAt && rule.state ? await rule.state(lent(write.input), read, binding) : undefined;
+      const state = write.queuedAt && rule.state ? await rule.state(lent(write.input), stateReader(rule, read, binding), binding) : undefined;
       if (write.queuedAt && rule.state && canonical(state) !== write.state) {
         return stop("what it was prepared against has changed since");
       }
       // It can have left the binding while `state` was read.
       if (rule.state) await inBounds();
       // The Workshop may be applying this without a person, on a verdict an earlier release gave.
-      if (unasked && !needsNoOne(rule, write.input, state)) return stop("this gatekeeper now wants a person to approve it");
+      if (unasked && !goesAlone(rule, write, out, state)) return stop("this gatekeeper now wants a person to approve it");
     } catch (error) {
       if (error instanceof SendFailed) throw error;
       deps.onError?.(new Error("Approved request check failed."));
@@ -573,6 +578,19 @@ export function createWrites(
     },
   }).bind(journal, deps);
 
+  /** Whether approving a waiting change would still send what was approved. Reads its files. */
+  async function stillSends({ kind, payload: write }: RouteAction, connection: Connection): Promise<Values | undefined> {
+    try {
+      const files = await Promise.all((write.files ?? []).map(({ file }) => store.read(file)));
+      const out = files.length === write.input.files.length ? await approved(write, connection, files) : "";
+      if (typeof out === "string") return undefined;
+      const state = write.state === undefined ? undefined : parse(write.state);
+      // Queued as needing no approval, it is refused once its rule wants one.
+      if (kind === definitionName(write.route, true) && !goesAlone(ruleOf(write.route), write, out, state)) return undefined;
+      return sentValuesOf(write, out);
+    } catch { return undefined; }
+  }
+
   const isSame = (fence: ActionFence, connection: Connection): boolean =>
     fence.generation === connection.generation && fence.origin === baseOf(connection, policy.baseUrl);
   const offered = new Set([
@@ -636,7 +654,8 @@ export function createWrites(
         queuedAt: new Date().toISOString(), ...prepared, ...(rule.unsent && { sent: { body: withoutUnsent(input.body, rule.unsent, compiled) } }), ...(rule.state && { state: canonical(state) }),
       };
       write.title = sanitizeTitle(cardOf(write).title);
-      write.sends = await digestOf(outgoing({ compiled, encoded }, write.base + target, sentBody(write), files), connection);
+      const out = outgoing({ compiled, encoded }, write.base + target, sentBody(write), files);
+      write.sends = await digestOf(out, connection);
       const digests = await Promise.all(files.map(file => sha256(file.bytes)));
       // Comparing and submitting are one step: two scripts that ask at once would both see nothing
       // waiting, and approving both would do it twice.
@@ -660,10 +679,15 @@ export function createWrites(
             throw new NotSent(`the same change is waiting as action ${match.id}, but the ${policy.provider} account was `
               + "reconnected since, so it can no longer be approved. Ask the user to deny it, then run this again");
           }
+          // Such as one from before the rule had `prepare`: approving it would send nothing.
+          if (!await stillSends(match.action, connection)) {
+            throw new NotSent(`the same change is waiting as action ${match.id}, but this gatekeeper's rules for it have changed since, `
+              + "so it can no longer be approved. Ask the user to deny it, then run this again");
+          }
           return { queued: true, actionId: match.id, repeated: true };
         }
         return storing(files.map(({ field, name, type, bytes }) => ({ field, name, type, bytes })), async stored => {
-          const auto = needsNoOne(rule, input, state);
+          const auto = goesAlone(rule, write, out, state);
           encoding = encoded === undefined ? undefined : { text: encoded, files };
           try {
             const actionId = await session.submit(definitionName(compiled.route, auto),
@@ -821,21 +845,12 @@ export function createWrites(
       }),
     // A kind that this binding refuses in every case would be a setting that does nothing.
     autoApprovableKinds: () => actions.autoApprovableKinds().filter(({ tag }) => offered.has(tag)),
-    ruleOf, valuesOf, sentValuesOf, titleOf,
+    ruleOf, valuesOf, titleOf,
     /** Whether a waiting change could still be sent under this sign-in. */
     isCurrent: (id: number, write: SavedWrite, connection: Connection): boolean =>
       write.sends !== undefined && journal.get(id)?.fence?.generation === connection.generation
         && write.base === baseOf(connection, policy.baseUrl),
-    /** Whether approving a waiting change would still send what was approved. Reads its files. */
-    async stillSends({ kind, payload: write }: RouteAction, connection: Connection): Promise<boolean> {
-      try {
-        const state = write.state === undefined ? undefined : parse(write.state);
-        // Queued as needing no approval, it is refused once its rule wants one.
-        if (kind === definitionName(write.route, true) && !needsNoOne(ruleOf(write.route), write.input, state)) return false;
-        const files = await Promise.all((write.files ?? []).map(({ file }) => store.read(file)));
-        return files.length === write.input.files.length && typeof await approved(write, connection, files) !== "string";
-      } catch { return false; }
-    },
+    stillSends,
     /** Where a change that was waiting has got to. One that was sent, or is being sent, has `left`. */
     progress(id: number): "waiting" | "left" | "gone" {
       const state = journal.get(id)?.state;

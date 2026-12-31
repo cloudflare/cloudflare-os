@@ -192,7 +192,12 @@ export function toJson(value: unknown): string {
  * copies, so that it cannot change what the card shows and the gate stores.
  */
 function encoded(encode: NonNullable<QueryRule["encode"]>, body: unknown, files: readonly UploadedFile[]): string | undefined {
-  try { return toJson(encode(structuredClone(body), structuredClone(files))); } catch { return undefined; }
+  try {
+    const made: unknown = encode(structuredClone(body), structuredClone(files));
+    // Refused below. One that fails later would stop the Worker, as nobody else waits for it.
+    JSON.stringify(made, (_, inner: unknown) => { if (inner instanceof Promise) inner.catch(() => {}); return inner; });
+    return toJson(made);
+  } catch { return undefined; }
 }
 
 /** The media type a JSON body goes out as. */
@@ -295,6 +300,8 @@ export async function parseRequest(
     if (files.length > limits.maxFiles) return { refuse: `a change can hold at most ${limits.maxFiles} files` };
     const odd = files.find(({ name }) => !FILE_NAME.test(name));
     if (odd) return { refuse: `"${odd.field}" needs a plain file name` };
+    // Before `encode`, which can write each file out several times over.
+    if (files.reduce((sum, { size }) => sum + size, 0) > limits.maxBodyBytes) return { refuse: `a request can hold at most ${limits.maxBodyBytes} bytes`, status: 413 };
     sent = encoded(encode, body, files);
     if (sent === undefined) return { refuse: "its body could not be written for the API" };
     if (Math.max(new TextEncoder().encode(sent).length, files.reduce((sum, { size }) => sum + size, 0)) > limits.maxBodyBytes) {

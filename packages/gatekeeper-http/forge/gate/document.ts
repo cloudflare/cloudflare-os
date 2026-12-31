@@ -169,7 +169,8 @@ export function describe(doc: Node, policy: AnyPolicy, compiled: Compiled, sessi
     const fixed: Record<string, string[]> = {};
     const own = (policy.bind ?? []).filter(held => Object.hasOwn(route.path, held) && !Object.hasOwn(rule.bind ?? {}, held));
     for (const [held, source] of [...own.map(held => [held, `path:${held}`] as const), ...bindSources(rule.bind)]) {
-      if (typeof source === "string" && /^(path|query|body):.*[^?]$/.test(source)) (fixed[source] ??= []).push(held);
+      // The body is what `encode` writes, and not the caller's to leave out.
+      if (typeof source === "string" && (policy.writes?.[route.route]?.encode ? /^(path|query):.*[^?]$/ : /^(path|query|body):.*[^?]$/).test(source)) (fixed[source] ??= []).push(held);
     }
     const facts: GateFacts = {
       session, provider: policy.provider, route: route.route, kind: read ? "read" : "change",

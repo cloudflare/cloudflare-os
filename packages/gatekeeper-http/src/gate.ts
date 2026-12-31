@@ -13,7 +13,7 @@ import type {
 } from "@gadgets/gatekeeper-kit/actions";
 import type { ActionFile } from "@gadgets/gatekeeper-kit/action-files";
 import type { AnyAction, GateActions, RevertOutcome, StoredFile, Submission } from "./custom";
-import { checkBounds, checkPins, OutOfBounds, reader, refusalOf, Unproven } from "./bounds";
+import { checkBounds, checkPins, OutOfBounds, reader, refusalOf, Unproven, stateReader } from "./bounds";
 import { bindingNames, bindSources, type Binding, type Compared, type Comparison, type Input, type Read, type ReadRule, type Source, type Subresource, type UploadedFile, type WriteRule } from "./policy";
 import { HIDDEN, redact, spells } from "./redact";
 import { encodeBody, fillPath, MissingValue, misnamed, parseRequest, subresourceIds, toJson, withoutUnsent, type Limits, type Parsed, type QueryRule, type Values } from "./routes";
@@ -255,6 +255,10 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
       ...(apart && { files: (call.files ?? []).map(file => ({ ...file, size: file.bytes.byteLength })) }),
     };
   };
+  /** What the provider gets of a request: not what is only checked, and what `encode` made of its body. */
+  const sentInput = ({ unsent }: WriteRule<unknown, unknown>, { input, compiled, encoded }: Parsed): Input => ({
+    ...input, ...(encoded !== undefined ? { body: parse(encoded) } : unsent && { body: withoutUnsent(input.body, unsent, compiled) }),
+  });
   const everyRead = policy.everyRead.flatMap(rule =>
     subresourceIds(rule, { input: { path: {}, query: {}, body: undefined, files: [] }, binding }));
   const queryRule = (route: string): QueryRule => {
@@ -321,7 +325,7 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
      */
     function standing(
       connection: Connection, target: string | undefined, answer: unknown, ids: string[],
-    ): (write: SavedWrite) => Promise<boolean> {
+    ): (write: SavedWrite, sent: Values) => Promise<boolean> {
       const live = new Map<string, Promise<unknown>>(target === undefined ? [] : [[target, Promise.resolve(answer)]]);
       let left = MAX_STATE_READS;
       let denied = 0;
@@ -352,21 +356,21 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
         ids.push(...reportedIds(rule.subresources, values, data));
         return data;
       };
-      return async write => {
+      return async (write, sent) => {
         const rule = writes.ruleOf(write.route);
         const before = denied;
         const told = (async (path: string) => {
           try { return await reported(path); } finally { if (unnamed.has(path)) ids.push(...idsOf(write)); }
         }) as Read;
         try {
-          await checkBounds(rule, routes.routes.find(({ route }) => route === write.route)!, policy, writes.sentValuesOf(write), read);
+          await checkBounds(rule, routes.routes.find(({ route }) => route === write.route)!, policy, sent, read);
           const refused = refusalOf(await rule.check?.(lent(write.asked ?? write.input), told, binding));
           if (refused !== undefined) {
             // Whose data left it out, as asking for the change again would report.
             ids.push(...(refused.subresources ?? []));
             return false;
           }
-          const state = await rule.state?.(lent(write.input), told, binding);
+          const state = await rule.state?.(lent(write.input), stateReader(rule, read, binding, told), binding);
           // A hook can take the refused read for an item that is not there.
           return (rule.state && canonical(state)) === write.state && denied === before;
         } catch { return false; }
@@ -498,13 +502,14 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
           if (data === undefined) break;
           // Before the overlay, which knows only what today's rules let a caller ask for.
           // One that was sent meanwhile has let go of its files, so it is told from one that cannot be.
-          if (!await writes.stillSends(action, connection) && writes.progress(id) !== "left") continue;
+          const sent = await writes.stillSends(action, connection);
+        if (!sent && writes.progress(id) !== "left") continue;
           const copy = structuredClone(data);
           const next = overlayOf(payload)!(copy, structuredClone(asPending(id, payload)), structuredClone(parsed.input)) ?? copy;
           // Reported anyway, an edit of a private item would keep people from every list it is not in.
           if (canonical(next) === canonical(data)) continue;
           // Asked last, as it can cost a request: only of a change this answer would show.
-          const stood = await stands(payload);
+          const stood = sent !== undefined && await stands(payload, sent);
           // One sent since then moved its own state, and this answer is from before it. One that was
           // refused or withdrawn since then changes nothing.
           const progress = writes.progress(id);
@@ -535,7 +540,7 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
     const asked = reader(connection, policy, sending, routes);
       const values = { input: parsed.input, binding };
       // A field that is only checked does not reach the provider, so it cannot say where the change goes.
-      const sent = { input: { ...parsed.input, ...(rule.unsent && { body: withoutUnsent(parsed.input.body, rule.unsent, parsed.compiled) }) }, binding };
+      const sent = { input: sentInput(rule, parsed), binding };
       const ids = (rule.subresources ?? []).flatMap(one => subresourceIds(one, values));
       await checkBounds(rule, parsed.compiled, policy, sent, read);
       await checkPins(policy, binding, read);
@@ -566,25 +571,15 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
       const { route, body: takes } = asked.compiled;
       const rule = writes.ruleOf(route);
       const read = reader(connection, policy, sending, routes);
-      const base = baseOf(connection, policy.baseUrl);
       const ids = new Set<string>();
       const open = openReads();
       // Kept, as the hook may catch what its read throws.
       let failed: unknown;
       const noted = (path: string): Promise<unknown> => open.track(async () => {
         try {
-          const made = await parseRequest(new Request(base + path), base, routes, queryRule, { maxBodyBytes: 0, maxFiles: 0 });
-          const from = "refuse" in made ? undefined : own(policy.reads, made.compiled.route);
-          if ("refuse" in made || !from) throw new Error("A change can be prepared only from the policy's own reads.");
-          // Held to its own rule, as when a caller makes it. The request is the one that rule makes of the
-          // path, or the reported IDs could be of another.
-          const values = { input: made.input, binding };
-          await checkBounds(from, made.compiled, policy, values, read);
-          if (refusalOf(await from.check?.(lent(made.input), read, binding))) throw new OutOfBounds();
-          const data = await read(new URL(base + made.target).href.slice(base.length));
-          await checkBounds(from, made.compiled, policy, { ...values, response: data ?? null }, read);
+          const { rule: from, values, data, shown } = await read.held(path, binding);
           reportedIds(from.subresources, values, data).forEach(id => ids.add(id));
-          return data;
+          return shown;
         } catch (error) {
           // An item that is not there is an answer. After any other failure nobody knows whose data it was.
           if (!(error instanceof OutOfBounds)) failed ??= error;
@@ -593,6 +588,8 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
       });
       const prepared = await (async () => prepare(lent(asked.input), noted as Read, binding))().catch((error: unknown) => { failed ??= error; });
       await open.settle();
+      // What the hook answers can quote an item that left the binding while it read.
+      if (!failed) await checkPins(policy, binding, read);
       if (prepared && "refuse" in prepared) prepared.subresources?.forEach(id => ids.add(id));
       await authorize({
         title: `What is live, to prepare ${route}`, description: "This only reads. Nothing was changed.",
@@ -608,11 +605,12 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
         // What a form is written with can differ from how it came, so only its parts are counted, below.
         takes?.form ? { ...deps.limits, maxBodyBytes: Infinity } : undefined);
       if ("refuse" in made) throw new Error("`prepare` made a request that the policy refuses.");
-    if (takes?.form && partBytes(made) > deps.limits.maxBodyBytes) return refusal(`a request can hold at most ${deps.limits.maxBodyBytes} bytes`, 413);
+      if (takes?.form && partBytes(made) > deps.limits.maxBodyBytes) return refusal(`a request can hold at most ${deps.limits.maxBodyBytes} bytes`, 413);
       if (made.compiled.route !== route) throw new Error("`prepare` made a request for another route.");
-      const values = { input: { ...made.input, ...(rule.unsent && { body: withoutUnsent(made.input.body, rule.unsent, made.compiled) }) }, binding };
+      // Hidden before and after, it would look unchanged whatever became of it.
+      if (JSON.stringify(prepared.state)?.includes(HIDDEN)) throw new Error("`prepare` gave a `state` with a hidden field.");
+      const values = { input: sentInput(rule, made), binding };
       await checkBounds(rule, made.compiled, policy, values, read);
-      await checkPins(policy, binding, read);
       const queued = await writes.queue(session, made, prepared.state, connection, { asked: asked.input, from: [...ids] });
       return Response.json(queued, { status: 202 });
     }
@@ -701,7 +699,8 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
         const write = action.payload;
       const unavailable = (reason: string): ChangePreview => ({ state: "unavailable", reason });
       if (!own(policy.writes ?? {}, write.route)) return unavailable("This change is no longer offered, so approving it will not send it.");
-        const { compare, state, subresources = [], bind, unbound } = writes.ruleOf(write.route);
+        const rule = writes.ruleOf(write.route);
+        const { compare, state, subresources = [], bind, unbound } = rule;
           if (!compare) return unavailable("This change has nothing to compare.");
         const title = writes.titleOf(write);
         let preview: ChangePreview;
@@ -711,7 +710,8 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
           if (generation !== connection.generation || baseOf(connection, policy.baseUrl) !== write.base) {
             return unavailable(`The ${policy.provider} account was reconnected after this was asked for, so approving it will not send it.`);
           }
-          if (!await writes.stillSends(action, connection)) {
+          const sent = await writes.stillSends(action, connection);
+          if (!sent) {
             return unavailable("It can no longer be sent as it was asked for, so approving it will not send it.");
           }
           const absent = absentHeader(write.route, connection);
@@ -719,17 +719,17 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
           const read = reader(connection, policy, sending, routes);
           await checkPins(policy, binding, read);
           await checkBounds({ bind, unbound }, routes.routes.find(({ route }) => route === write.route)!, policy,
-            writes.sentValuesOf(write), read);
+            sent, read);
           // What a hook holds can move out while the change waits, and its values must not show then.
           if (refusalOf(await writes.ruleOf(write.route).check?.(lent(write.asked ?? write.input), read, binding)) !== undefined) {
             return unavailable("What is live now rules this change out.");
           }
-          const stale = state !== undefined && canonical(await state(lent(write.input), read, binding)) !== write.state;
+          const stale = state !== undefined && canonical(await state(lent(write.input), stateReader(rule, read, binding), binding)) !== write.state;
           compared = await compare(lent(write.input), read.shown, binding, await writes.filesOf(write));
           // The hooks read a while after the first check, and what they read may have moved since.
           await checkPins(policy, binding, read);
           await checkBounds({ bind, unbound }, routes.routes.find(({ route }) => route === write.route)!, policy,
-            writes.sentValuesOf(write), read);
+            sent, read);
           preview = {
             state: "waiting", title, stale,
             comparison: compared.comparison.map(({ label, before, after }) => ({ label, before: String(before), after: String(after) })),

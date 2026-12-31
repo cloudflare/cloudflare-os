@@ -254,7 +254,7 @@ export type WriteRule<S, O> = RouteRule & {
    * Writes the JSON body from the one that was asked for and its files, for an API that takes files
    * inside JSON. Has to give the same every time: it runs to check the change and again to send it.
    */
-  encode?: (body: any, files: readonly UploadedFile[]) => unknown;
+  encode?: (body: any, files: readonly UploadedFile[]) => string | number | boolean | null | (object & { then?: never });
   /**
    * Stops the agent's turn until this is decided, though an `overlay` shows it. For a change with
    * effects that no read shows while it waits, such as a deployment's logs.

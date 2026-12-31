@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { compile } from "../forge/gate/compile";
+import { describe as describeApi } from "../forge/gate/document";
 import { lint } from "../forge/gate/lint";
 import { createHttpGate, type HttpGateOptions } from "../src/gate";
 import type { AnyPolicy } from "../src/policy";
@@ -36,18 +37,19 @@ const upload = {
 const file = (content: string, name = "a.js") => ({ field: "files", name, type: "text/javascript", bytes: new TextEncoder().encode(content) });
 const route = "POST /workers/{id}/versions";
 
-function build(rule: object = {}, more: object = {}) {
+const PINNED = { "/workers/{worker}": { get: { parameters: [{ ...id, name: "worker" }], ...answers({ id: text, name: text, live: text }) } }, "/workers/{id}/versions": paths["/workers/{id}/versions"] };
+function build(rule: object = {}, more: object = {}, described: object = paths) {
   const policy = {
     provider: "V", baseUrl: "https://v.test", everyRead: [{ account: "binding:account" }],
     reads: { "GET /workers/{id}": { title: "Worker", subresources: [{ worker: "response:id" }] } },
     writes: { [route]: { ...upload, ...rule } }, ...more,
   } as unknown as AnyPolicy;
-  const compiled = compile({ openapi: "3.0.0", paths }, policy, "");
+  const compiled = compile({ openapi: "3.0.0", paths: described }, policy, "");
   return { policy, compiled, problems: lint(policy, compiled) };
 }
 
-async function start(rule: object = {}, options: Partial<HttpGateOptions> = {}) {
-  const { policy, compiled } = build(rule);
+async function start(rule: object = {}, options: Partial<HttpGateOptions> = {}, more: object = {}) {
+  const { policy, compiled } = build(rule, more);
   const queue = new FakeQueue();
   const sent: { url: string; body: unknown }[] = [];
   const world = { id: "w-1", name: "site", live: "v1", generation: "1" };
@@ -259,15 +261,36 @@ describe("what `prepare` looks up", () => {
       return { input: { path: { id: "W-1" } }, state: "v1" };
     };
     let asked = 0, done = 0;
-    const { ask } = await start({ prepare, state: async () => "v1" }, { fetch: async () => {
+    const { ask, queue } = await start({ prepare, state: async () => "v1" }, { fetch: async () => {
       asked++;
       await new Promise<void>(resolve => { setTimeout(resolve, 1); });
       done++;
       return Response.json({ id: "W-1", name: "site", live: "v1" });
     } });
+    const left: number[] = [];
+    const record = queue.observations.push.bind(queue.observations);
+    queue.observations.push = (...given) => { left.push(asked - done); return record(...given); };
     await ask();
-    expect(done).toBe(asked);
+    // One still under way when they are reported is reported by nobody.
+    expect(left).toEqual([0]);
   });
+});
+
+it("is not queued once a pinned name leads elsewhere by the time `prepare` is done", async () => {
+  for (const moves of [false, true]) {
+    let owner = "7";
+    const { policy, compiled, problems } = build({
+      prepare: async () => { if (moves) owner = "8"; return { input: { path: { id: "W-1" } }, state: "v1" }; }, state: async () => "v1", unbound: { worker: "The pin holds the name to its ID" },
+    }, { bind: ["worker"], pin: { workerId: { read: "GET /workers/{worker}", from: "response:id" } },
+      reads: { "GET /workers/{worker}": { title: "Worker", subresources: [{ worker: "response:id" }] } } }, PINNED);
+    expect(problems).toEqual([]);
+    const queue = new FakeQueue();
+    const gate = createHttpGate({ policy, routes: compiled.routes, binding: { account: "a", worker: "site", workerId: "7" }, storage: memoryStorage(), vendorId: "v",
+      connect: async () => ({ generation: "1", headers: {}, secrets: [] }), fetch: async () => Response.json({ id: owner, name: "site", live: "v1" }) });
+    const asked = (await gate.open(queue.stub())).request({ route, path: { id: "W-1" }, body: { main: "a.js" }, files: [file("one")] });
+    expect(await asked.then(() => "queued", (error: Error) => error.message)).toMatch(moves ? /no such/ : /^queued$/);
+    expect(queue.submitted).toHaveLength(moves ? 0 : 1);
+  }
 });
 
 it("is asked for again once its rule prepares it, though what it relies on is the same", async () => {
@@ -279,9 +302,173 @@ it("is asked for again once its rule prepares it, though what it relies on is th
   expect(now.sent).toEqual([]);
 });
 
-describe("an encoded body", () => {
-  const plain = { prepare: undefined, state: undefined };
+const plain = { prepare: undefined, state: undefined };
 
+describe("what `prepare` and `encode` made", () => {
+  const bodyOf = (request: any) => JSON.parse(request.description.fields.find((field: any) => field.label === "Request body").value);
+  const bytes = (count: number) => [{ field: "files", name: "a.js", type: "text/javascript", bytes: new Uint8Array(count) }];
+
+  it("cannot rest on what a read hides, which would look the same whatever became of it", async () => {
+    const seen: unknown[] = [];
+    const onError = vi.fn();
+    for (const [redact, path] of [["name", "input"], ["live", "input"], ["name", "state"]] as const) {
+      const { why, queue, ask } = await start({
+        prepare: async (_: any, read: any) => {
+          const live = await read("/workers/w-1");
+          seen.push(live.name);
+          return { input: { path: { id: "w-1" }, ...(path === "input" && { body: { main: live.name } }) }, state: { found: [path === "state" ? live.name : "v1"] } };
+        },
+        state: async () => ({ found: ["v1"] }),
+      }, { onError }, { redact: [redact] });
+      if (redact === "live") { await ask(); expect(queue.submitted.length).toBe(1); continue; }
+      expect(await why()).toContain("could not be checked");
+      expect(queue.submitted).toEqual([]);
+    }
+    expect(seen).toEqual(["[hidden]", "site", "[hidden]"]);
+  });
+
+  it("shares and counts what the reads of waiting changes ask of the binding", async () => {
+    const asked: string[] = [];
+    const linked = structuredClone(paths) as any;
+    linked["/owners/{id}"] = { get: { parameters: [id], ...answers({ id: text }) } };
+    linked["/names"] = { get: answers({ text }) };
+    const { policy, compiled } = build({ state: async (_: any, read: any) => (await read("/workers/w-1")).live, overlay: { "GET /names": (live: any) => ({ ...live, text: "waiting" }) } }, { bind: ["owner"], reads: {
+      "GET /workers/{id}": { title: "Worker", subresources: [{ worker: "response:id" }], bind: { owner: { read: "GET /owners/{id}", from: "response:id" } } },
+      "GET /owners/{id}": { title: "Owner", subresources: "everyRead", bind: { owner: "response:id" } },
+      "GET /names": { title: "Names", subresources: "everyRead", unbound: { owner: "for a test" } },
+    } }, linked);
+    (policy.writes as any)[route].unbound = { owner: "for a test" };
+    const gate = createHttpGate({
+      policy, routes: compiled.routes, binding: { account: "a", owner: "7" }, storage: memoryStorage(), vendorId: "v",
+      connect: async () => ({ generation: "1", headers: {}, secrets: [] }),
+      fetch: async request => {
+        asked.push(new URL(request.url).pathname);
+        return Response.json(request.url.includes("/owners/") ? { id: "7" } : request.url.endsWith("/names") ? { text: "live" } : { id: "w-1", name: "site", live: "v1" });
+      },
+    });
+    const session = await gate.open(new FakeQueue().stub());
+    for (const main of ["1", "2", "3", "4"]) await session.request({ route, path: { id: "w-1" }, body: { main }, files: [file("one")] });
+    asked.length = 0;
+    expect((await session.request({ route: "GET /names" })).data).toEqual({ text: "waiting" });
+    expect(asked.toSorted()).toEqual(["/names", "/owners/w-1", "/workers/w-1"]);
+  });
+
+  it("is checked again by reads with the query that its rule sends", async () => {
+    const urls: string[] = [];
+    const queried = structuredClone(paths) as any;
+    queried["/workers/{id}"].get.parameters.push({ name: "view", in: "query", schema: { type: "string" } });
+    queried["/names"] = { get: answers({ id: text, live: text }) };
+    const { policy, compiled } = build({
+      overlay: { "GET /names": (names: any) => ({ ...names, live: "waiting" }) }, compare: async () => ({ comparison: [], subresources: [] }),
+    }, { reads: {
+      "GET /workers/{id}": { title: "Worker", subresources: [{ worker: "response:id" }], fixedQuery: { view: "live" } },
+      "GET /names": { title: "Names", subresources: "everyRead" },
+    } }, queried);
+    const queue = new FakeQueue();
+    const gate = createHttpGate({
+      policy, routes: compiled.routes, binding: { account: "a" }, storage: memoryStorage(), vendorId: "v",
+      connect: async () => ({ generation: "1", headers: {}, secrets: [] }),
+      fetch: async request => {
+        const url = new URL(request.url);
+        if (url.pathname === "/names") return Response.json({ id: "n", live: "v1" });
+        if (request.method === "GET") urls.push(url.search);
+        return Response.json({ id: "w-1", name: "site", live: url.search ? "v1" : "another view" });
+      },
+    });
+    const session = await gate.open(queue.stub());
+    await session.request({ route, path: { id: "w-1" }, body: { main: "a.js" }, files: [file("one")] } as any);
+    expect((await session.request({ route: "GET /names" } as any)).data).toMatchObject({ live: "waiting" });
+    expect(await session.previewChange(queue.submitted[0]!.description.location!.anchor!)).toMatchObject({ state: "waiting", stale: false });
+    expect(await gate.applyActions(MAIN, [1])).toEqual({ applied: [1] });
+    expect(new Set(urls)).toEqual(new Set(["?view=live"]));
+  });
+
+  it("quotes nothing of an item that left the binding while it was read", async () => {
+    let owner = "7", moves = true;
+    const linked = structuredClone(paths) as any;
+    linked["/owners/{id}"] = { get: { parameters: [id], ...answers({ id: text }) } };
+    const { policy, compiled } = build({
+      prepare: async (_: any, read: any) => ({ refuse: `${(await read("/workers/w-1")).name} is locked` }), unbound: { owner: "for a test" },
+    }, { bind: ["owner"], reads: {
+      "GET /workers/{id}": { title: "Worker", subresources: [{ worker: "response:id" }], bind: { owner: { read: "GET /owners/{id}", from: "response:id" } } },
+      "GET /owners/{id}": { title: "Owner", subresources: "everyRead", unbound: { owner: "for a test" } },
+    } }, linked);
+    const gate = createHttpGate({
+      policy, routes: compiled.routes, binding: { account: "a", owner: "7" }, storage: memoryStorage(), vendorId: "v",
+      connect: async () => ({ generation: "1", headers: {}, secrets: [] }),
+      fetch: async request => {
+        if (request.url.includes("/owners/")) return Response.json({ id: owner });
+        if (moves) owner = "8";
+        return Response.json({ id: "w-1", name: "site", live: "v1" });
+      },
+    });
+    const session = await gate.open(new FakeQueue().stub());
+    const why = () => session.request({ route, path: { id: "w-1" }, body: { main: "a.js" }, files: [file("one")] } as any).then(() => "", (error: Error) => error.message);
+    expect(await why()).not.toContain("site");
+    [owner, moves] = ["7", false];
+    expect(await why()).toContain("site is locked");
+  });
+
+  it("is what the binding and the verdict are held to, when asked, shown and sent", async () => {
+    let main = "mine", alone = true;
+    const seen: unknown[] = [];
+    const rule = {
+      ...plain, bind: { main: "body:main" }, encode: (_: any, files: any[]) => ({ main, modules: files.map(one => ({ name: one.name, content: new TextDecoder().decode(one.bytes) })) }),
+      autoApprovable: ({ body }: any) => { seen.push(body.modules[0].content); return alone; },
+    };
+    const storage = memoryStorage();
+    const { ask, why, gate, queue, sent } = await start(rule, { storage, binding: { account: "a", main: "mine" } }, { bind: ["main"], reads: {
+      "GET /workers/{id}": { title: "Worker", subresources: [{ worker: "response:id" }], unbound: { main: "for a test" } },
+    } });
+    await ask("one", "w-1");
+    expect(queue.submitted[0]!.description.autoApprovable).toBe(true);
+    expect(bodyOf(queue.submitted[0]).main).toBe("mine");
+    expect(await gate.applyActions(MAIN, [1])).toEqual({ applied: [1] });
+    expect(seen.length).toBeGreaterThan(1);
+    expect(new Set(seen)).toEqual(new Set(["one"]));
+    main = "another's";
+    expect(await why("two", "w-1")).toContain("main");
+    expect([queue.submitted.length, sent.length]).toEqual([1, 1]);
+    [main, alone] = ["mine", true];
+    await ask("three", "w-1");
+    alone = false;
+    // Asked for again it is not the one that waits, which its rule now refuses.
+    expect(await why("three", "w-1")).toContain("rules for it have changed since");
+  });
+
+  it("is refused by size before `encode` sees any file", async () => {
+    const encode = vi.fn(() => ({ main: "a", modules: [{ name: "a", content: "a" }] }));
+    const { session } = await start({ ...plain, encode }, { limits: { maxBodyBytes: 100 } });
+    const ask = (count: number) => session.request({ route, path: { id: "w-1" }, body: { main: "a.js" }, files: bytes(count) } as any);
+    await expect(ask(101)).rejects.toThrow("at most 100 bytes");
+    expect(encode).not.toHaveBeenCalled();
+    expect((await ask(100)).status).toBe(202);
+  });
+
+  it.each<[string, () => unknown]>([
+    ["a promise", async () => { throw new Error("late"); }],
+    ["promises inside", () => ({ main: Promise.reject(new Error("late")), modules: [{ name: Promise.reject(new Error("late")) }] })],
+  ])("is refused where `encode` answers with %s, whose failure stops nothing else", async (_, encode) => {
+    const unhandled = vi.fn();
+    process.on("unhandledRejection", unhandled);
+    try {
+      const { why } = await start({ ...plain, encode });
+      expect(await why()).toContain("could not be written for the API");
+      await new Promise(resolve => { setTimeout(resolve, 5); });
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally { process.off("unhandledRejection", unhandled); }
+  });
+
+  it("is not said to wait already where what waits is from before `prepare`", async () => {
+    const storage = memoryStorage();
+    await (await start({ ...plain }, { storage })).ask("one", "w-1");
+    const now = await start({ prepare: async () => ({ input: {} }), state: undefined }, { storage });
+    expect(await now.why("one", "w-1")).toContain("waiting as action 1, but this gatekeeper's rules for it have changed since");
+    expect(now.queue.submitted).toEqual([]);
+  });
+});
+
+describe("an encoded body", () => {
   it("is checked as it is sent, and keeps the files out of the record", async () => {
     const { gate, ask, why } = await start(plain);
     expect(await why("one", "site", { files: [] })).not.toBe("");
@@ -367,6 +554,25 @@ describe("what a hook does wrong", () => {
   const live = { id: "w-1", name: "site", live: "v1" };
   const JSON_ONLY = { prepare: undefined, state: undefined };
   const body = { main: "a.js", modules: [{ name: "a", content: "" }] };
+
+  it("reports every read of a loop that it does not wait for, the last one included", async () => {
+    const asked: string[] = [];
+    const loop = { prepare: async ({ path }: any, read: any) => {
+      void (async () => { for (let n = 0; ; n++) await read(`/workers/n${n}`); })().catch(() => {});
+      return upload.prepare({ path }, read);
+    } };
+    const { queue, why } = await start(loop, { fetch: async ({ url }: Request) => {
+      const id = url.split("/").at(-1)!;
+      if (/^n\d+$/.test(id)) asked.push(`worker/${id}`);
+      // Slower than what is left to do, so one begun last is still under way.
+      await new Promise(done => setTimeout(done, 2));
+      return Response.json({ ...live, id });
+    } });
+    expect(await why()).toBe("");
+    await new Promise(done => setTimeout(done, 10));
+    expect(asked.length).toBeGreaterThan(1);
+    expect(queue.observations[0]!.subresources).toEqual(expect.arrayContaining(asked));
+  });
 
   it("reports a read the hook did not wait for, and queues nothing when it fails", async () => {
     const slow = { prepare: async ({ path }: any, read: any) => { void read("/workers/slow").catch(() => {}); return upload.prepare({ path }, read); } };
@@ -574,9 +780,19 @@ describe("the files of a waiting change", () => {
 describe("the compiler", () => {
   it.each([
     [{ state: undefined }, "state has to read that again"], [{ subresources: undefined }, "whose data that names"],
-    [{ unsent: { note: "Why" }, check: () => undefined }, "both encode and unsent"],
-    [{ bind: { main: "body:main" } }, "cannot name a body field"], [{ subresources: [{ main: "body:main" }] }, "cannot name a body field"],
+    [{ unsent: { note: "Why" }, check: (): undefined => undefined }, "both encode and unsent"],
+    [{ bind: { main: "binding:main" }, check: (): undefined => undefined }, "leaves it to check"],
+    [{ prepare: undefined, bind: { main: "binding:main" }, check: (): undefined => undefined }, "not what encode makes of it"], [{ subresources: [{ main: "body:main" }] }, "cannot name a body field"],
   ])("refuses %j", (rule, why) => { expect(build(rule).problems.join("\n")).toContain(why); });
+
+  it("leaves a body field for the caller to give where `encode` writes what is sent", () => {
+    const typed = (encode?: unknown): string => {
+      const { policy, compiled } = build({ ...plain, encode, name: "workers.upload", bind: { main: "body:main" } }, { bind: ["main"] });
+      return JSON.stringify(describeApi({ openapi: "3.0.0", info: { title: "V", version: "1" }, paths } as any, policy, compiled, "S"));
+    };
+    expect(typed(upload.encode)).not.toContain('"body:main"');
+    expect(typed()).toContain('"body:main"');
+  });
 
   it("refuses encode where the API takes no body", () => {
     const policy = { provider: "V", baseUrl: "https://v.test", everyRead: [{ account: "binding:account" }], reads: {}, writes: { "DELETE /a": { ...upload, prepare: undefined, subresources: [] } } } as unknown as AnyPolicy;
@@ -604,7 +820,7 @@ describe("generated cases", () => {
     it("compile", () => { expect(lint(policy, compiled)).toEqual([]); });
     for (const { name, run } of createGateSecurityTests({
       policy, routes: compiled.routes, testing: compiled.testing, binding: { account: "a", worker: "w-1", name: "site" },
-      samples: { [route]: { path: { id: "w-1" }, body: { main: "a.js" }, files: [file("one")] }, "GET /secrets/{id}": { path: { id: "site" } } },
+      samples: { [route]: { path: { id: "w-1" }, body: { main: "a.js" }, files: [file("one")] }, "GET /secrets/{id}": { path: { id: "site" } } }, lookups: { [route]: ["secret/sample"] },
     })) it(name, run);
   });
 
@@ -613,10 +829,25 @@ describe("generated cases", () => {
     ["a comparison", { compare }, paths, { respond }],
     ["an overlay", { overlay: { "GET /workers/{id}": (live: any) => ({ ...live, live: "waiting" }) } }, paths, { respond }],
     ["no answers of its own", {}, paths, {}],
+    ["a file of no type", {}, paths, { respond, samples: { [route]: { path: { id: "site" }, body: { main: "a.js" }, files: [{ ...file("one"), type: "" }] } } }],
+    ["the size of a file", { encode: ({ main }: any, files: any[]) => ({ main, modules: files.map(({ name, size }) => ({ name, content: `${size.toFixed()} bytes` })) }) }, paths, { respond }],
     ["a check of its files", { check: ({ body, files }: any) => (files.some(({ name }: any) => name === body.main) ? undefined : { refuse: "main is not one of the files" }),
       prepare: (input: any, read: any) => { if (input.files.length === 0) throw new Error("no files"); return upload.prepare(input, read); } }, paths, { respond }],
     ["a form", { encode: undefined }, form, { respond }],
   ];
+  it("asks for whose data a lookup of `prepare` is, where the change does not name it", async () => {
+    const { policy } = build(named, { bind: ["worker", "name"], reads: {
+      "GET /secrets/{id}": { title: "Secret", subresources: [{ secret: "response:id" }], bind: { name: "path:id" }, unbound: { worker: "Its name holds it" } },
+    } });
+    const compiled = compile({ openapi: "3.0.0", paths }, policy, "");
+    const at = (lookups?: Record<string, string[]>) => createGateSecurityTests({
+      policy, routes: compiled.routes, testing: compiled.testing, binding: { account: "a", worker: "w-1", name: "site" }, lookups,
+      samples: { [route]: { path: { id: "w-1" }, body: { main: "a.js" }, files: [file("one")] }, "GET /secrets/{id}": { path: { id: "site" } } },
+    }).find(({ name }) => name.includes("what it was prepared from"))!.run();
+    await at({ [route]: ["secret/sample"] });
+    await expect(at()).rejects.toThrow("secret/sample");
+  });
+
   describe.each(shapes)("with %s", (_, rule, api, options) => {
     const { policy } = build(rule);
     const compiled = compile({ openapi: "3.0.0", paths: api }, policy, "");
