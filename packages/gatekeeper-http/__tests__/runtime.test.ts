@@ -1349,9 +1349,70 @@ describe("a refusal that is about no item", () => {
     expect(error.message).not.toContain("Query");
   });
 
-  it("keeps its status when whose it is cannot be asked again", async () => {
+  describe("with a scope of its own", () => {
+    const LOG = ({ path }: { path: Record<string, string> }, { project }: { project?: string }) => [`log/${project}/${path.area}`];
+    const ask = async (status: number, scope: unknown[], more: object = {}, headers: object = {}) => {
+      const route = "GET /logs/{area}/{id}";
+      const { session, queue } = await over({ reads: { [route]: {
+        title: "Issue {id}", unbound: { project: "for a test" }, subresources: [{ issue: "response:id" }], providerErrors: { subresources: scope }, ...more,
+      } } } as any, { [route]: { path: { area: { schema: text }, id: { schema: text } }, query: { team: { schema: text } } } } as any,
+        { fetch: async () => Response.json({ id: "9", message: "Logs are off", api_key: "abc" }, { status, headers: headers as any }) });
+      const reply: any = await session.request({ route, path: { area: "eu", id: "9" } }).catch((thrown: unknown) => thrown);
+      return { reply, seen: queue.observations.map(({ subresources }) => subresources) };
+    };
+
+    it.each([403, 404, 410, 501])("passes on a refusal under that scope, never the item's (%i)", async status => {
+      const { reply, seen } = await ask(status, [LOG, { area: "path:area" }]);
+      expect(reply.message).toContain("Logs are off");
+      expect(reply.response.status).toBe(status);
+      expect(JSON.stringify([reply.message, new TextDecoder().decode(reply.response.body)])).not.toContain("abc");
+      expect(seen).toEqual([["project/one", "log/one/eu", "area/eu"]]);
+    });
+
+    it("reports a success as the item it shows, not as the refusal's scope", async () => {
+      const { reply, seen } = await ask(200, [LOG]);
+      expect(reply.data).toMatchObject({ id: "9", message: "Logs are off" });
+      expect(seen).toEqual([["project/one", "issue/9"]]);
+    });
+
+    it.each([
+      ["is empty", [() => []]], ["throws", [LOG, () => { throw new Error("broken"); }]],
+      ["lacks a value", [LOG, { team: "query:team" }]], ["asks for the answer", [LOG, { issue: "response:id" }]],
+    ])("keeps the gate's own message when the scope %s", async (_, scope) => {
+      for (const status of [403, 404]) {
+        const { reply, seen } = await ask(status, scope);
+        expect(reply.message).toContain(`HTTP ${status}`);
+        expect(reply.message).not.toContain("Logs are off");
+        expect(reply.response.status).toBe(status);
+        expect(reply.response.body).toBeUndefined();
+        expect(seen).toEqual([["project/one"]]);
+      }
+    });
+
+    it("leaves out an item the request names, which `true` never quotes when it is missing", async () => {
+      const named = { subresources: [{ issue: "path:id" }] };
+      for (const status of [403, 404]) {
+        const own = await ask(status, [LOG], named);
+        expect(own.reply.message).toContain("Logs are off");
+        expect(own.seen).toEqual([["project/one", "log/one/eu"]]);
+      }
+      const plain = { ...named, providerErrors: true };
+      expect((await ask(501, [], plain)).seen).toEqual([["project/one", "issue/9"]]);
+      const missing = await ask(404, [], plain);
+      expect(missing.reply.message).not.toContain("Logs are off");
+      expect(missing.seen).toEqual([["project/one"]]);
+    });
+
+    it("says nothing where only the answer tells whose it is", async () => {
+      const { reply, seen } = await ask(404, [LOG], { unbound: undefined, bind: { project: "response:project" } });
+      expect(reply.message).not.toContain("Logs are off");
+      expect(seen.flat()).not.toContain("log/one/eu");
+    });
+  });
+
+  it.each([["everyRead"], [{ subresources: [() => ["log/x"]] }]])("keeps its status when whose it is cannot be asked again (%j)", async providerErrors => {
     let limited = false;
-    const { session } = await over({ pin: { projectId: { read: "GET /p/{project}", from: "response:id" } }, reads: { "GET /p/{project}": everything, "GET /find": { ...hits, unbound: { project: "x", projectId: "x" }, providerErrors: "everyRead" } } } as any,
+    const { session } = await over({ pin: { projectId: { read: "GET /p/{project}", from: "response:id" } }, reads: { "GET /p/{project}": everything, "GET /find": { ...hits, unbound: { project: "x", projectId: "x" }, providerErrors } } } as any,
       { "GET /p/{project}": { path: { project: { schema: text } } }, "GET /find": {} }, { binding: { project: "one", projectId: "7" }, fetch: async request => {
         if (request.url.endsWith("/find")) limited = true;
         return limited ? Response.json({ message: "Slow down" }, { status: 429, headers: { "retry-after": "5" } }) : Response.json({ id: "7" });

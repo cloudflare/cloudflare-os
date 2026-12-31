@@ -343,11 +343,8 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
       if (byAnswer && about && (text === undefined || status >= 300)) throw new OutOfBounds();
       if (status < 200 || status >= 300) {
         const missing = saysMissing({ status, headers, text });
-        // What it says can be about the item. One that is not there is never named: that would shut
-        // out everyone who cannot be shown to have access to it. So it is passed on only where the
-        // rule has no item to name.
-        let says = !byAnswer && (rule.providerErrors === "everyRead"
-          || (rule.providerErrors && ofRequest !== undefined && (!missing || ofRequest.length === 0)));
+        const about = byAnswer ? undefined : refusalIds(rule, values, ofRequest, missing);
+        let says = about !== undefined;
         // The item can have moved while the provider answered, and this would be about where it is now.
         if (says) {
           try {
@@ -360,7 +357,7 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
           }
         }
         const detail = says ? providerDetail(text, policy) : "";
-        await record(detail ? ofRequest ?? [] : []);
+        await record(detail && about ? about : []);
         if (status >= 300 && status < 400) {
           see();
           return refusal(`${policy.provider} answered with a redirect, which is not followed`, 502);
@@ -604,6 +601,27 @@ const agrees = (a: Input["path"], b: Input["path"]): boolean =>
 
 const fillTitle = (title: string, { path }: Input): string =>
   title.replace(/\{(\w+)\}/g, (whole, name: string) => own(path, name) ?? whole);
+
+/**
+ * Whose data the words of a refusal are, or `undefined` where nothing says, which leaves the gate's
+ * own message. For `true` that is an item the provider says is not there: naming it would shut out
+ * everyone who cannot be shown to have access to it. A scope of its own is recorded for that too.
+ */
+function refusalIds(
+  { providerErrors }: ReadRule<unknown, unknown>, values: Values, ofRequest: string[] | undefined, missing: boolean,
+): string[] | undefined {
+  if (providerErrors === "everyRead") return ofRequest ?? [];
+  if (providerErrors === true) return missing && ofRequest?.length ? undefined : ofRequest;
+  if (!providerErrors) return undefined;
+  try {
+    const ids = providerErrors.subresources.flatMap(one => typeof one === "function"
+      ? [...one(lent(values.input) as never, values.binding)] : subresourceIds(one, values));
+    return ids.length > 0 ? ids : undefined;
+  } catch {
+    // The status is still the answer. Whose words these are is not known, so they are not shown.
+    return undefined;
+  }
+}
 
 /** The IDs a read reports whatever it answers, or `undefined` when only its answer says. */
 function requestIds(rules: ReadRule<unknown, unknown>["subresources"], values: Values): string[] | undefined {

@@ -147,6 +147,9 @@ type RouteRule = {
   fixedQuery?: Readonly<Record<string, string>>;
 };
 
+/** Whose data a refusal is. There is no answer to read it from, so none is offered. */
+export type RefusalScope<O> = Subresource<RequestSource> | ((input: InputOf<O>, binding: Binding) => readonly string[]);
+
 /** A route that only reads. Any method can be one: some searches are a `POST`. */
 export type ReadRule<S, O> = RouteRule & {
   /** What was read, with path parameters in braces: `Issues of {owner}/{repo}`. */
@@ -158,8 +161,11 @@ export type ReadRule<S, O> = RouteRule & {
    * `true`: a refusal is about the items the request names. `"everyRead"`: it says nothing that the
    * policy's `everyRead` does not cover, though a success can, such as a search whose hits are items.
    * Only for a route whose path is filled by values that `everyRead` names.
+   * `{ subresources }` names them itself, from the request and the connection, and is recorded for a
+   * 404 too: name what holds the item, not the item. Where it names nothing or throws, the gate's
+   * own message stays.
    */
-  providerErrors?: true | "everyRead";
+  providerErrors?: true | "everyRead" | { subresources: readonly [RefusalScope<O>, ...RefusalScope<O>[]] };
   /**
    * Whose access rules cover what the response shows, beside the policy's `everyRead`. `"everyRead"`
    * says those cover all of it. A function is for what no path can express, such as an ID reported only for
