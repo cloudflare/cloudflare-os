@@ -740,6 +740,10 @@ source that stalls, or a cleanup that itself failed, is refused by reads and lef
 below. `readStream()` gives the final chunk only once the whole file's digest has matched, so a
 resumable upload fed from it never completes with corrupted bytes.
 
+Pass the references as `files` to `submit` to keep them out of the payload. The kit stores them with
+the record and gives them to `apply`, `recover` and `reject`. `describe` gets only the payload: put
+the name, size and digest that the card shows in there.
+
 Release those bytes yourself — the kit never collects them, and every capture counts against
 `maxTotalBytes` until it is deleted. Call `delete(reference)` when the action's record goes away:
 on resolution normally, but only when `journal.retire(id)` removes an expired retained record under

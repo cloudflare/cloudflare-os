@@ -13,6 +13,7 @@ import type {
   BranchView,
   GitCache,
 } from "@gadgets/workshop-shared/gatekeeper";
+import type { ActionFile } from "./action-files";
 import {
   ActionJournal,
   copyFence,
@@ -112,8 +113,9 @@ function stage<A>(
   queue: ActionSubmitter,
   action: A,
   description: ActionDescription,
-  { fence, unmet, view, holds }: {
+  { fence, files, unmet, view, holds }: {
     fence?: ActionFence;
+    files?: readonly ActionFile[];
     unmet?: () => string | undefined;
     /** The view a session handle submits under, stored with the record. */
     view?: BranchView;
@@ -133,7 +135,7 @@ function stage<A>(
       throw new Error(`This action depends on ${refused}, which no pending action will create: the `
         + "action that was to create it was rejected or failed. Target an existing ID instead.");
     }
-    const id = journal.allocate(action, staged, view);
+    const id = journal.allocate(action, staged, view, files);
     inFlight.add(id);
     try {
       await queue.submitAction(id, description);
@@ -245,7 +247,12 @@ export type ActionContext = {
    * which also catches a reconnect landing after that entry check.
    */
   readonly fence?: ActionFence;
+  /** The stored files it was submitted with. */
+  readonly files?: readonly ActionFile[];
 };
+
+/** What an action is submitted with, beside its payload. */
+export type SubmitOptions = Pick<ActionContext, "fence" | "files">;
 
 /** How one kind of action is described to the approver and carried out once approved. */
 export type ActionDefinition<Payload, Host> = {
@@ -426,6 +433,7 @@ export type BatchedAction<M> = {
   readonly id: number;
   readonly action: TaggedAction<M>;
   readonly fence?: ActionFence;
+  readonly files?: readonly ActionFile[];
 };
 
 /**
@@ -483,14 +491,15 @@ export type BoundActionSet<M extends Record<string, unknown>> = {
    * for one declared `"none"`. For the common connection fence, pass the `CredentialRead` the
    * staging operation itself ran under — structurally an `ActionFence`, so `{ fence: read }` works
    * verbatim. Never a second read taken here, and never a shared accessor: either can move between
-   * the payload's read and this call, pinning old-connection data to the new connection.
+   * the payload's read and this call, pinning old-connection data to the new connection. `files` are
+   * kept with the action and given back to its handler. Whoever stored them deletes them.
    * @returns The allocated action ID.
    */
   submit<K extends keyof M>(
     queue: ActionSubmitter,
     kind: K,
     payload: M[K],
-    options?: { fence?: ActionFence },
+    options?: SubmitOptions,
   ): Promise<number>;
   /**
    * Applies an action, at-least-once across activations unless its definition sets
@@ -615,10 +624,10 @@ export type ActionSession<M extends Record<string, unknown>> = {
    * provides, or ones already resolved.
    * @param kind Declared action kind.
    * @param payload Action payload.
-   * @param options `fence`, as for `BoundActionSet.submit`.
+   * @param options As for `BoundActionSet.submit`.
    * @returns The allocated action ID.
    */
-  submit<K extends keyof M>(kind: K, payload: M[K], options?: { fence?: ActionFence }):
+  submit<K extends keyof M>(kind: K, payload: M[K], options?: SubmitOptions):
     Promise<number>;
   /**
    * The pending actions this session simulates, in the order to replay them: those submitted
@@ -906,7 +915,7 @@ export function defineActions<Host, M extends Record<string, unknown>>(
       // What became of an apply that reached its handler and has no known end. An authority other
       // than the one it ran under sees another provider state, which would prove nothing.
       const recover = async (
-        id: number, { action, fence }: JournalRecord<TaggedAction<M>>, context?: ActionApplyContext,
+        id: number, { action, fence, files }: JournalRecord<TaggedAction<M>>, context?: ActionApplyContext,
       ): Promise<ActionRecovery<unknown>> => {
         const definition = definitionFor(action);
         if (!definition?.recover) return { outcome: "unknown" };
@@ -917,6 +926,7 @@ export function defineActions<Host, M extends Record<string, unknown>>(
             id,
             ...(context?.gitCache ? { gitCache: context.gitCache } : {}),
             ...(fence ? { fence } : {}),
+            ...(files ? { files } : {}),
           });
         } catch (error) {
           // The claim stays, which is what has the next apply ask again rather than send again.
@@ -980,7 +990,7 @@ export function defineActions<Host, M extends Record<string, unknown>>(
           const found = await recover(id, journal.get(id) ?? record, context);
           if (found.outcome === "applied") return settleApplied(id, record, found.action);
           // A probe that passes on what a provider said can answer neither. Only a clear no may send again.
-        if (found.outcome !== "not-applied") return failOrphanedClaim(id);
+          if (found.outcome !== "not-applied") return failOrphanedClaim(id);
           journal.restorePending(id);
         // The sign-in can have changed while `recover` ran, after `context` was read. The next call
         // reads it again; sending in this one would use an account nobody approved the change for.
@@ -1040,6 +1050,7 @@ export function defineActions<Host, M extends Record<string, unknown>>(
               id,
               ...(context?.gitCache ? { gitCache: context.gitCache } : {}),
               ...(record.fence ? { fence: record.fence } : {}),
+              ...(record.files ? { files: record.files } : {}),
             });
           } catch (error) {
             // Three outcomes, not two. A known-empty failure is terminal and cascades; an unknown
@@ -1095,6 +1106,7 @@ export function defineActions<Host, M extends Record<string, unknown>>(
             await definitionFor(action)?.reject?.(action.payload, host, {
               id,
               ...(record.fence ? { fence: record.fence } : {}),
+              ...(record.files ? { files: record.files } : {}),
             });
           }
         } catch (error) {
@@ -1266,6 +1278,7 @@ export function defineActions<Host, M extends Record<string, unknown>>(
               id,
               action: record.action,
               ...(record.fence ? { fence: record.fence } : {}),
+              ...(record.files ? { files: record.files } : {}),
             })), host, context?.gitCache ? { gitCache: context.gitCache } : {});
           } catch (error) {
             if (error instanceof ActionOutcomeUnknownError) {
@@ -1380,7 +1393,7 @@ export function defineActions<Host, M extends Record<string, unknown>>(
         queue: ActionSubmitter,
         kind: K,
         payload: M[K],
-        { fence }: { fence?: ActionFence } = {},
+        { fence, files }: SubmitOptions = {},
         view?: BranchView,
         holds?: (id: number) => Promise<boolean>,
       ): Promise<number> => {
@@ -1402,6 +1415,7 @@ export function defineActions<Host, M extends Record<string, unknown>>(
         // fence the connection this call staged under.
         const staged = structuredClone(payload);
         const pinned = fence && copyFence(fence);
+      const held = files && structuredClone(files);
         // Cloned for the same reason as the payload: staging serializes behind the journal's
         // lane, and `describe` may still own what it returned.
         const {
@@ -1429,6 +1443,7 @@ export function defineActions<Host, M extends Record<string, unknown>>(
           ...(definition.delivery === "await-decision" ? { awaitDecision: true } : {}),
         }, {
           ...(pinned ? { fence: pinned } : {}),
+        ...(held ? { files: held } : {}),
           ...(view ? { view } : {}),
           ...(holds ? { holds } : {}),
           // Only a provider this action's view can see counts: a reference minted on another

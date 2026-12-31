@@ -14,6 +14,9 @@ export type ActionFileReference = {
   readonly digest: string;
 };
 
+/** A stored file as its action names it. */
+export type ActionFile = { readonly name: string; readonly type: string; readonly file: ActionFileReference };
+
 /** Storage keys and byte limits for an action-file store. */
 export type ActionFileStoreOptions = {
   /** Prefix for manifests and chunks. */

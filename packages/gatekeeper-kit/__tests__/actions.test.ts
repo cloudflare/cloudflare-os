@@ -2531,3 +2531,47 @@ describe("dependent actions", () => {
     expect([provides, dependsOn].every(fn => typeof fn === "function")).toBe(true);
   });
 });
+
+describe("the stored files of an action", () => {
+  const files = [{ name: "a.txt", type: "text/plain", file: { handle: "h", size: 1, digest: "d" } }];
+
+  it("reach every hook, and stay with the record until it is settled", async () => {
+    const seen: [string, unknown][] = [];
+    const journal = new ActionJournal<TaggedAction<{ upload: Sql }>>(makeKv(), { namespace: "pending" });
+    let lost = true;
+    const actions = defineActions<undefined, { upload: Sql }>({
+      upload: {
+        ...policy, delivery: "await-decision", claimBeforeApply: true,
+        describe: () => presentation,
+        apply: async (_, __, ctx) => { seen.push(["apply", ctx.files]); if (lost) throw new ActionOutcomeUnknownError("lost"); },
+        recover: async (_, __, ctx) => { seen.push(["recover", ctx.files]); return { outcome: "not-applied" }; },
+        reject: async (_, __, ctx) => { seen.push(["reject", ctx.files]); },
+      },
+    }, { fence: "none" }).bind(journal, undefined);
+
+    const id = await actions.submit(fakeQueue(), "upload", { sql: "one" }, { files });
+    expect(journal.get(id)).toMatchObject({ state: "pending", files });
+    await expect(actions.apply(id)).rejects.toThrow();
+    expect(journal.get(id)).toMatchObject({ files });
+    lost = false;
+    await actions.reject(id);
+    expect(seen.map(([hook]) => hook)).toEqual(expect.arrayContaining(["apply", "reject"]));
+    for (const [, given] of seen) expect(given).toEqual(files);
+  });
+
+  it("are absent from a record and its hooks when none were given", async () => {
+    const contexts: object[] = [];
+    const journal = new ActionJournal<TaggedAction<{ upload: Sql }>>(makeKv(), { namespace: "pending" });
+    const actions = defineActions<undefined, { upload: Sql }>({
+      upload: {
+        ...policy, delivery: "await-decision",
+        describe: () => presentation,
+        apply: async (_, __, ctx) => { contexts.push(ctx); },
+      },
+    }, { fence: "none" }).bind(journal, undefined);
+    const id = await actions.submit(fakeQueue(), "upload", { sql: "one" });
+    expect(journal.get(id)).not.toHaveProperty("files");
+    await actions.apply(id);
+    for (const context of contexts) expect(context).not.toHaveProperty("files");
+  });
+});

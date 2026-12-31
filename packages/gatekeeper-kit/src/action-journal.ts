@@ -1,6 +1,7 @@
 /** Durable action lifecycle storage for approval, simulation, retry, and retention. */
 
 import type { BranchView } from "@gadgets/workshop-shared/gatekeeper";
+import type { ActionFile } from "./action-files";
 import type { KvScannable } from "./kv";
 import { reservedObserverOverlap } from "./observer-keys";
 import { requirePositiveInt } from "./positive-int";
@@ -77,10 +78,10 @@ export const copyFence = ({ generation, origin, autoApprovable }: ActionFence): 
 export type JournalRecord<A> =
   | {
     state: Exclude<JournalState, "failed" | "claimed">; action: A; fence?: ActionFence;
-    view?: BranchView; error?: never; undispatched?: never; outcome?: never; recoverable?: never;
+    view?: BranchView; files?: readonly ActionFile[]; error?: never; undispatched?: never; outcome?: never; recoverable?: never;
   }
   | {
-    state: "claimed"; action: A; fence?: ActionFence; view?: BranchView;
+    state: "claimed"; action: A; fence?: ActionFence; view?: BranchView; files?: readonly ActionFile[];
     /**
      * Set when the claim came from a single-action dispatch that `recover` may probe after a crash.
      * Absent on batch claims (whose single-action handler never ran) and records written before
@@ -92,7 +93,7 @@ export type JournalRecord<A> =
     error?: never; undispatched?: never; outcome?: never;
   }
   | {
-    state: "failed"; action: A; fence?: ActionFence; view?: BranchView; error: string;
+    state: "failed"; action: A; fence?: ActionFence; view?: BranchView; files?: readonly ActionFile[]; error: string;
     recoverable?: never;
     /** The apply refused before the handler ran, so a rejection still owes its cleanup. */
     undispatched?: true;
@@ -290,9 +291,10 @@ export class ActionJournal<A> {
    * @param fence Connection generation the staging operation ran under.
    * @param view The view the action is submitted under, when a session handle submits it. The cap
    * then counts only the unresolved actions of its branch (or of staging).
+   * @param files Stored files the action needs. Whoever stored them deletes them.
    * @returns Allocated action ID.
    */
-  allocate(action: A, fence?: ActionFence, view?: BranchView): number {
+  allocate(action: A, fence?: ActionFence, view?: BranchView, files?: readonly ActionFile[]): number {
     this.#requireCapacity(view);
     const id = this.#kv.get<number>(this.#nextIdKey) ?? 1;
     // Occupancy or retired-id memory at this id means the counter is behind -- a port pointed
@@ -309,6 +311,7 @@ export class ActionJournal<A> {
       action,
       ...(fence ? { fence: copyFence(fence) } : {}),
       ...(view ? { view: copyView(view) } : {}),
+      ...(files?.length ? { files } : {}),
     });
     return id;
   }
@@ -843,11 +846,12 @@ export class ActionJournal<A> {
     if ("v" in raw && raw.v === JOURNAL_VERSION) {
       // The marker is storage detail; callers see the record only. One fallback here, not one per
       // reader, keeps the type's promise that a failed record explains itself.
-      const { state, action, error, fence, view, undispatched, outcome, recoverable } =
+      const { state, action, error, fence, view, files, undispatched, outcome, recoverable } =
         raw as StoredJournalRecord<A>;
       const kept = {
         ...(fence ? { fence: copyFence(fence) } : {}),
         ...(isView(view) ? { view: copyView(view) } : {}),
+        ...(files ? { files } : {}),
       };
       if (state === "failed") {
         return {
@@ -881,12 +885,13 @@ const entryOf = <A>({ id, action }: ScannedEntry<A>): JournalEntry<A> => ({ id, 
 /**
  * What a transition carries over from the record it rewrites.
  * @param record The record before the transition.
- * @returns Its fence and view, each only when present.
+ * @returns Its fence, view and files, each only when present.
  */
-function carried<A>(record: JournalRecord<A>): { fence?: ActionFence; view?: BranchView } {
+function carried<A>(record: JournalRecord<A>): { fence?: ActionFence; view?: BranchView; files?: readonly ActionFile[] } {
   return {
     ...(record.fence ? { fence: record.fence } : {}),
     ...(record.view ? { view: record.view } : {}),
+    ...(record.files ? { files: record.files } : {}),
   };
 }
 
