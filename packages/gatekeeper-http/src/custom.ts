@@ -3,10 +3,17 @@
  * back, a review sent in steps -- in the same queue as the ones that are.
  */
 
-import type { ActionContext, ActionDefinition, TaggedAction } from "@gadgets/gatekeeper-kit/actions";
+import type { ActionContext, ActionDefinition, ActionPresentation, TaggedAction } from "@gadgets/gatekeeper-kit/actions";
 import type { GateCall, GateReply } from "./gate";
 import type { Read } from "./policy";
+import type { UploadedFile } from "./routes";
 import type { ProviderResponse } from "./send";
+
+/** A file submitted with a custom action. */
+export type ChangeFile = Pick<UploadedFile, "name" | "type" | "bytes">;
+
+/** One as the gate stored it. `digest` is its SHA-256 in hex, as in the `files` of a waiting change. */
+export type StoredFile = ChangeFile & { digest: string };
 
 /** What a custom action's handler may do at the provider through the gate. */
 export type GateHost = {
@@ -23,6 +30,12 @@ export type GateHost = {
    * A generated session class takes this as its gate, for the same calls by name.
    */
   request(call: GateCall): Promise<GateReply>;
+  /**
+   * The files this was submitted with, in that order, checked against what was stored. The gate
+   * deletes them once it cannot be sent again: applied, refused for good, denied, or left
+   * unknown. For `describe` and `apply` only, and none for a change that was queued without them.
+   */
+  files(): Promise<StoredFile[]>;
   /** What the binding is limited to, by name. */
   readonly binding: Readonly<Record<string, string>>;
 };
@@ -54,12 +67,14 @@ export type RevertOutcome = void | { message?: string; canRetry?: boolean; resta
  * A kit action beside the policy's routes. The gate always claims it before applying it, so one cut
  * short stays unknown unless its `recover` can tell what became of it.
  */
-export type GateAction<P> = Omit<ActionDefinition<P, GateHost>, "claimBeforeApply"> & {
+export type GateAction<P> = Omit<ActionDefinition<P, GateHost>, "claimBeforeApply" | "describe"> & {
+  /** Builds what the approver sees. Show the files too: the gate adds nothing to it. */
+  describe(payload: P, gate: GateHost): ActionPresentation | Promise<ActionPresentation>;
   /**
    * What makes two payloads the same change, compared as JSON. While the user can still say whether
    * an earlier one happened -- it is being sent, got no answer, or the Workshop never confirmed
    * holding it -- `submit` refuses the same one, since approving both could do it twice. Leave out
-   * live state, which the change may itself have altered. Only a chat that sees the
+   * live state, which the change may itself have altered. The gate adds the files. Only a chat that sees the
    * earlier one, and so can have it denied, is refused. One that is only waiting is not refused:
    * see `pending`. Without this, or where it returns `undefined`, nothing is compared.
    */
@@ -71,6 +86,9 @@ export type GateAction<P> = Omit<ActionDefinition<P, GateHost>, "claimBeforeAppl
    */
   revert?(payload: P, gate: GateHost, ctx: ActionContext): Promise<RevertOutcome>;
 };
+
+/** What `submit` queues. The gate stores the files, so keep them out of the payload. */
+export type Submission<M> = TaggedAction<M> & { files?: readonly ChangeFile[] };
 
 export type GateActions<M> = { [K in keyof M]: GateAction<M[K]> };
 

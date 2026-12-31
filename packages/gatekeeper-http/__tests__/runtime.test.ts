@@ -115,6 +115,20 @@ it("settles an uploaded write even if cleanup fails", async () => {
   }
 });
 
+it("lets go of the files of a write cut short once it is denied", async () => {
+  const storage = memoryStorage();
+  const kept = () => [...storage.kv.list({ prefix: "http-gate-file:" })].filter(([key]) => key.endsWith(":manifest")).length;
+  const { gate, session } = await setup({ storage, fetch: () => new Promise<Response>(() => {}) });
+  await session.request({ ...write, files: [{ field: "file", name: "a.txt", type: "text/plain", bytes: new Uint8Array([1]) }] });
+  void gate.applyActions({ branch: null }, [1]);
+  await vi.waitFor(() => expect(gate.journal.get(1)?.state).toBe("claimed"));
+  const after = await setup({ storage });
+  expect((await after.gate.applyActions({ branch: null }, [1])).failed).toMatchObject({ outcomeUnknown: true });
+  expect(kept()).toBe(1);
+  await after.gate.rejectAction(1);
+  expect(kept()).toBe(0);
+});
+
 it("requires exactly one match for oneOf, unlike anyOf", () => {
   const choices = [{ type: "number" }, { type: "integer" }];
   expect(bodyProblem({ oneOf: choices }, 1, {})).toBeDefined();

@@ -38,8 +38,10 @@ export type UploadedFile = FileInfo & { bytes: Uint8Array };
 export type Limits = {
   /** The most a request can hold, files and all. Defaults to 5 MiB. */
   maxBodyBytes: number;
-  /** The most files in one form. Defaults to 20. */
+  /** The most files in one form, or with one custom action. Defaults to 20. */
   maxFiles: number;
+  /** The most the files of one custom action can hold. Defaults to `maxBodyBytes`. */
+  maxActionBytes?: number;
 };
 
 export type Parsed = {

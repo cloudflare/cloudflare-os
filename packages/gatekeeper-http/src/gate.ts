@@ -11,7 +11,8 @@ import { buildDescription, sanitizeTitle } from "@gadgets/gatekeeper-kit/action-
 import type {
   ActionJournal, ActionRejection, JournalEntry, TaggedAction,
 } from "@gadgets/gatekeeper-kit/actions";
-import type { AnyAction, GateActions, RevertOutcome } from "./custom";
+import type { ActionFile } from "@gadgets/gatekeeper-kit/action-files";
+import type { AnyAction, GateActions, RevertOutcome, StoredFile, Submission } from "./custom";
 import { checkBounds, checkPins, OutOfBounds, reader, refusalOf, Unproven } from "./bounds";
 import { bindingNames, bindSources, type Binding, type Compared, type Comparison, type Input, type Read, type ReadRule, type Source, type Subresource } from "./policy";
 import { HIDDEN, redact, spells } from "./redact";
@@ -25,7 +26,10 @@ import {
 export { NotSent, type Connection, type Fetch, type ProviderResponse } from "./send";
 export type { CompiledRoutes, Limits, UploadedFile } from "./routes";
 export type { QueuedWrite } from "./writes";
-export { Retry, SendFailed, type AnyAction, type GateAction, type GateActions, type GateHost, type RevertOutcome } from "./custom";
+export {
+  Retry, SendFailed, type AnyAction, type ChangeFile, type GateAction, type GateActions, type GateHost,
+  type RevertOutcome, type StoredFile, type Submission,
+} from "./custom";
 export type { ActionRecovery } from "@gadgets/gatekeeper-kit/actions";
 
 export type HttpGateOptions<M extends Record<string, unknown> = {}> = Omit<GateDeps, "limits" | "fetch" | "connect" | "binding" | "actions"> & {
@@ -82,6 +86,11 @@ export type GateSession<M extends Record<string, unknown> = {}> = Disposable & {
   fetch(request: Request): Promise<Response>;
   /** The same as one call. Throws the reason when it is refused. */
   request(call: GateCall): Promise<GateReply>;
+  /**
+   * The files of a change that waits, checked against their digests, for a preview or a read it is laid
+   * over. None for one this session cannot see, or that the Workshop has not confirmed.
+   */
+  files(action: number): Promise<StoredFile[]>;
   /** Compares a waiting change with what is live, for the anchor its card holds. */
   previewChange(anchor: string): Promise<ChangePreview>;
   /**
@@ -89,13 +98,13 @@ export type GateSession<M extends Record<string, unknown> = {}> = Disposable & {
    * answers nothing to queue nothing. Refused if the account reconnected meanwhile, the session
    * ended or the turn stopped. Two calls are two actions, however alike.
    */
-  submit(prepare: (read: Read) => TaggedAction<M> | undefined | Promise<TaggedAction<M> | undefined>): Promise<number | undefined>;
+  submit(prepare: (read: Read) => Submission<M> | undefined | Promise<Submission<M> | undefined>): Promise<number | undefined>;
   /**
    * The custom actions waiting in this view, oldest first. Take it before the read it is laid over.
    * `generation` is the sign-in one was asked for under, and `origin` the address its account had:
-   * leave out those of another of either, which can no longer be approved.
+   * leave out those of another of either, which can no longer be approved. `files` are its files.
    */
-  pending(): (JournalEntry<TaggedAction<M>> & { readonly generation?: string; readonly origin?: string })[];
+  pending(): (JournalEntry<TaggedAction<M>> & { readonly generation?: string; readonly origin?: string; readonly files?: readonly ActionFile[] })[];
   /**
    * Reports a read made beside the gate, such as of a log or a git pack, adding the policy's
    * `everyRead`. Call it before showing any of the answer: it throws once the session has ended.
@@ -567,6 +576,8 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
       return { status: response.status, data, headers: Object.fromEntries(response.headers), ...seen };
     };
 
+    // The page a card opens belongs to no chat, and has to find the change of any.
+    const waitingHere = () => (branch?.branch ?? null) === null ? writes.journal.listUndecidedAcrossBranches() : session.undecided();
     return {
       binding,
       fetch: request => answer(request, authorize),
@@ -614,15 +625,17 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
         return writes.submit(session, connection, async () => {
           const made = await prepare(reader(connection, policy, sending, routes));
           live();
-          return made as { kind: string; payload: unknown } | undefined;
+          return made as Submission<Record<string, unknown>> | undefined;
         });
       },
-      pending: () => (live(), writes.customOf(session.pending())) as unknown as (JournalEntry<TaggedAction<M>> & { generation?: string; origin?: string })[],
+      pending: () => (live(), writes.customOf(session.pending())) as unknown as (JournalEntry<TaggedAction<M>> & { generation?: string; origin?: string; files?: readonly ActionFile[] })[],
       observe: description => authorize({ ...description, subresources: [...everyRead, ...description.subresources] }),
+      async files(id) {
+        live();
+        return waitingHere().some(one => one.id === id) ? writes.files(id) : [];
+      },
       async previewChange(anchor) {
-        const found = await writes.find(anchor,
-          // The page a card opens belongs to no chat, and has to find the change of any.
-          (branch?.branch ?? null) === null ? writes.journal.listUndecidedAcrossBranches() : session.undecided());
+        const found = await writes.find(anchor, waitingHere());
         if (!found) return { state: "settled" };
         const { action, generation } = found;
         const write = action.payload;

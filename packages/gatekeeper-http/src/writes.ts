@@ -3,21 +3,21 @@
 import type { RpcStub } from "cloudflare:workers";
 import type { ApplyActionsResult, ApprovalQueue, BranchView, GitCache } from "@gadgets/workshop-shared/gatekeeper";
 import { ActionDescriptionBuilder, plainInline, sanitizeTitle } from "@gadgets/gatekeeper-kit/action-description";
-import { ActionFileStore, type ActionFileReference, type ActionFileStorage } from "@gadgets/gatekeeper-kit/action-files";
+import { type ActionFile, ActionFileStore, type ActionFileReference, type ActionFileStorage } from "@gadgets/gatekeeper-kit/action-files";
 import {
   ActionApplyError, type ActionContext, type ActionDefinition, type ActionFence, ActionJournal,
   ActionOutcomeUnknownError, type ActionPresentation, type ActionSession, type ActionSessionQueue,
-  defineActions, type JournalEntry, type TaggedAction, visibleIn,
+  defineActions, type JournalEntry, type JournalRecord, type TaggedAction, visibleIn,
 } from "@gadgets/gatekeeper-kit/actions";
 import { SerialTaskQueue } from "@gadgets/gatekeeper-kit/serial-queue";
-import { Retry, SendFailed, type GateAction, type GateHost, type RevertOutcome } from "./custom";
+import { Retry, SendFailed, type GateAction, type GateHost, type RevertOutcome, type StoredFile, type Submission } from "./custom";
 import type { GateCall, GateReply } from "./gate";
 import { checkBounds, checkPins, OutOfBounds, reader, refusalOf, unheldName } from "./bounds";
 import type { AnyPolicy, Comparison, Input, PendingWrite, Read, WriteRule } from "./policy";
 import { redact } from "./redact";
 import { canonical } from "./schema";
 import { encodeBody, misnamed, withoutUnsent, type CompiledRoutes, type Limits, type Parsed, type UploadedFile, type Values } from "./routes";
-import { type Answer, baseOf, digestOf, type Connection, type Fetch, isLimited, NotSent, type Outgoing, passedHeaders, type ProviderResponse, send, sha256, Unanswered } from "./send";
+import { type Answer, baseOf, type Connection, digestOf, type Fetch, isLimited, NotSent, type Outgoing, passedHeaders, type ProviderResponse, send, sha256, Unanswered } from "./send";
 
 /** A change as it was checked, which is exactly what approving it sends. */
 export type SavedWrite = {
@@ -87,26 +87,41 @@ export function createWrites(
 ) {
   const { policy, routes, storage, binding, connect, fetch, vendorId, limits } = deps;
   const journal: Journal = new ActionJournal(storage.kv, { namespace: "http-gate" });
+  const maxActionBytes = limits.maxActionBytes ?? limits.maxBodyBytes;
   const store = new ActionFileStore(storage, {
     filePrefix: "http-gate-file:", allocationPrefix: "http-gate-file-allocation:",
-    maxFileBytes: limits.maxBodyBytes, maxTotalBytes: 10 * limits.maxBodyBytes,
+    maxFileBytes: Math.max(limits.maxBodyBytes, maxActionBytes),
+    maxTotalBytes: Math.max(10 * limits.maxBodyBytes, 2 * maxActionBytes),
   });
   const lane = new SerialTaskQueue();
   // The sign-in of the custom action being submitted. `lane` takes one at a time,
   // and its card has to be read as that account, not one connected just then.
-  let describing: ActionFence | undefined;
+  let describing: { fence: ActionFence; files: readonly ActionFile[] } | undefined;
   const compiledFor = new Map(routes.routes.map(compiled => [compiled.route, compiled]));
 
-  /** The files a change still needs, including one whose submission got no answer. */
+  /** The files of changes that could still be sent, including one whose submission got no answer. */
   const needed = (): Set<string> => new Set(
-    [...journal.listUnsettled(), ...journal.listOutstanding().map(({ record }) => record)]
-      .filter(isRoute).flatMap(({ action }) => action.payload.files ?? []).map(({ file }) => file.handle));
-  const release = (files: SavedWrite["files"]): void => {
-    const kept = needed();
-    for (const { file } of files ?? []) if (!kept.has(file.handle)) store.delete(file);
-  };
-  const drop = (write: SavedWrite): void => {
-    for (const { file } of write.files ?? []) {
+    journal.listUnsettled().flatMap(one => (isRoute(one) ? one.action.payload.files : journal.get(one.id)?.files) ?? []).map(({ file }) => file.handle));
+  /** Stores the files of a change while `submit` queues it, and keeps them only if it may be waiting. */
+  async function storing<F extends { bytes: Uint8Array }, T>(
+    files: readonly F[], submit: (stored: (Omit<F, "bytes"> & { file: ActionFileReference })[]) => Promise<T>,
+  ): Promise<T> {
+    const stored: (Omit<F, "bytes"> & { file: ActionFileReference })[] = [];
+    try {
+      store.pruneUnreferenced(needed(), Date.now() - FILE_GRACE_MS);
+      for (const { bytes, ...file } of files) stored.push({ ...file, file: await store.capture(bytes) });
+      return await submit(stored);
+    } catch (error) {
+      // Kept when the Workshop may still hold the action, which would then send without them.
+      const kept = needed();
+      for (const { file } of stored) if (!kept.has(file.handle)) store.delete(file);
+      throw error;
+    }
+  }
+  const stored = (files: readonly ActionFile[] = []): Promise<StoredFile[]> =>
+    Promise.all(files.map(async ({ name, type, file }) => ({ name, type, digest: file.digest, bytes: await store.read(file) })));
+  const drop = ({ files }: { files?: readonly { file: ActionFileReference }[] }): void => {
+    for (const { file } of files ?? []) {
       // Orphan pruning retries cleanup. A storage failure must never replay a provider effect.
       try { store.delete(file); } catch { /* best effort */ }
     }
@@ -274,7 +289,8 @@ export function createWrites(
     const { status, text } = answer ?? {};
     const failed = (outcome: SendFailed["outcome"], message: string): SendFailed => {
       const body = refusalBody(text, policy);
-      return new GateFailed(outcome, message, status, answer && { ...answered(answer), ...(body && { body }) });
+      const response = answer && { ...answered(answer), ...(body && { body }) };
+      return new GateFailed(outcome, message, status, response);
     };
     const unknown = (how: string): SendFailed => failed("unknown",
       `${name} may or may not have happened: ${policy.provider} ${how}. Check what is live, then deny this request.`);
@@ -340,8 +356,8 @@ export function createWrites(
     drop(write);
   }
 
-  /** The gate as a custom action's handler sees it, for the account `fence` names. `run` is unset where nothing may be sent. */
-  function hostFor(fence: ActionFence | undefined, run?: Run): GateHost {
+  /** The gate as a custom action's handler sees it, for the account `fence` names. `run` is unset where nothing may be sent, `held` where no files are kept. */
+  function hostFor(fence: ActionFence | undefined, run?: Run, held?: ActionContext["files"]): GateHost {
     const current = async (): Promise<Connection> => {
       const connection = await connect().catch((error: Error) => { throw new GateFailed("not-sent", `Not sent. ${error.message}`); });
       if (fence && !isSame(fence, connection)) {
@@ -350,6 +366,11 @@ export function createWrites(
       return connection;
     };
     const read: Read & { used?: boolean } = async path => reader(await current(), policy, fetch, routes)(path);
+    let loaded: Promise<StoredFile[]> | undefined;
+    const files = async (): Promise<StoredFile[]> => {
+      if (!held || run?.ended) throw new Error("The files of a change can be read only while it is described or applied.");
+      return loaded ??= stored(held).catch((error: Error) => { throw new GateFailed("not-sent", `Not sent. ${error.message}`); });
+    };
     const change = async (call: GateCall): Promise<GateReply> => {
       if (!run || !fence || run.ended) throw new Error("A change can be sent only while it is applied or undone.");
       const connection = await current();
@@ -377,7 +398,7 @@ export function createWrites(
       }
     };
     return {
-      binding, read,
+      binding, read, files,
       request(call) {
         return run ? Sent.of(run, change(call)) : change(call);
       },
@@ -425,7 +446,7 @@ export function createWrites(
   for (const name of Object.keys(custom)) if (name.includes(" ")) throw new Error(`The action "${name}" has a space in its name, as only routes do.`);
   const customDefinitions = Object.fromEntries(Object.entries(custom).map(([name, { revert: _, identity: __, recover, reject, ...action }]) => [name, {
     ...action, claimBeforeApply: true,
-    describe: payload => action.describe(payload, hostFor(describing)),
+      describe: payload => action.describe(payload, hostFor(describing?.fence, undefined, describing?.files)),
     apply: async (payload, _host, ctx) => {
       const run = newRun();
       try {
@@ -438,23 +459,34 @@ export function createWrites(
         if (!ctx.fence || !isSame(ctx.fence, connection)) {
           throw new GateFailed("refused", `Not sent: the ${policy.provider} account was disconnected or reconnected after this was asked for.`);
         }
-        return await whole(run, () => action.apply(payload, hostFor(ctx.fence, run), ctx));
+        const host = hostFor(ctx.fence, run, ctx.files ?? []);
+        // Before the hook, which could send a first step and only then find a file altered.
+        await host.files();
+        const result = await whole(run, () => action.apply(payload, host, ctx));
+        drop(ctx);
+        return result;
       } catch (error) {
-        throw settled(error, run.landed > 0, action.autoApprovable);
+        const reason = settled(error, run.landed > 0, action.autoApprovable);
+        // Only `recover` could have one of unknown outcome sent again, with its files.
+        if (reason instanceof ActionApplyError || (!recover && reason instanceof ActionOutcomeUnknownError)) drop(ctx);
+        throw reason;
       }
     },
     ...(recover && {
       recover: async (payload: unknown, _host: unknown, ctx: ActionContext) => {
         // Another server cannot say what became of it, however often it is asked.
-        if (!ctx.fence || !isSame(ctx.fence, await connect())) return { outcome: "unknown" as const };
-        return recover(payload, hostFor(ctx.fence), ctx);
+        const found = ctx.fence && isSame(ctx.fence, await connect()) ? await recover(payload, hostFor(ctx.fence), ctx)
+          : { outcome: "unknown" as const };
+        // Any other answer is final, so the files are done with.
+        if (found.outcome !== "not-applied") drop(ctx);
+        return found;
       },
     }),
-    ...(reject && {
-      reject: (payload: unknown, _host: unknown, ctx: ActionContext) =>
-        // No one approved what it might send, and one cut short would run again.
-        reject(payload, hostFor(ctx.fence), ctx),
-    }),
+    reject: async (payload, _host, ctx) => {
+      drop(ctx);
+      // No one approved what it might send, and one cut short would run again.
+      await reject?.(payload, hostFor(ctx.fence), ctx);
+    },
   } satisfies ActionDefinition<unknown, GateDeps>]));
 
   // A route whose verdict depends on the request is two definitions under one tag, since the kit
@@ -495,14 +527,14 @@ export function createWrites(
    * submitted without one. Asking again could do it twice. `state` is no part of this, since the
    * change may itself have altered it.
    */
-  const refuseInDoubt = (view: BranchView, isSame: (action: TaggedAction<Writes>) => boolean): void => {
+  const refuseInDoubt = (view: BranchView, isSame: (record: Pick<JournalRecord<TaggedAction<Writes>>, "action" | "files">) => boolean): void => {
     const seen = (id: number, placed?: BranchView): boolean => visibleIn(view, { id, ...(placed && { view: placed }) });
     const lost = journal.listOutstanding().find(({ id, record }) =>
       // One still marked as sent was cut short, or is being sent now.
-      (record.state === "claimed" || (record.state === "failed" && record.outcome === "unknown")) && seen(id, record.view) && isSame(record.action));
-    const staged = lost ?? journal.listUnsettled().find(({ id, action }) => {
+      (record.state === "claimed" || (record.state === "failed" && record.outcome === "unknown")) && seen(id, record.view) && isSame(record));
+    const staged = lost ?? journal.listUnsettled().find(({ id }) => {
       const record = journal.get(id);
-      return record?.state === "staged" && seen(id, record.view) && isSame(action);
+      return record?.state === "staged" && seen(id, record.view) && isSame(record);
     });
     if (!staged) return;
     throw new NotSent(`the same change was asked for before, as action ${staged.id}, and ${lost
@@ -541,7 +573,7 @@ export function createWrites(
       // waiting, and approving both would do it twice.
       return lane.run(async () => {
         const asked = identity(write, digests);
-        refuseInDoubt(session.view, action => isRoute({ action }) && identity(action.payload) === asked);
+        refuseInDoubt(session.view, record => isRoute(record) && identity(record.action.payload) === asked);
         const waiting = session.pending();
         const same = ({ action: { payload } }: (typeof waiting)[number]): boolean =>
           identity(payload) === asked && payload.state === write.state && payload.sends === write.sends;
@@ -559,19 +591,12 @@ export function createWrites(
           }
           return { queued: true, actionId: match.id, repeated: true };
         }
-        const stored: NonNullable<SavedWrite["files"]> = [];
-        try {
-          store.pruneUnreferenced(needed(), Date.now() - FILE_GRACE_MS);
-          for (const { field, name, type, bytes } of files) stored.push({ field, name, type, file: await store.capture(bytes) });
+        return storing(files.map(({ field, name, type, bytes }) => ({ field, name, type, bytes })), async stored => {
           const auto = needsNoOne(rule, input, state);
           const actionId = await session.submit(definitionName(compiled.route, auto),
             { ...write, ...(stored.length > 0 && { files: stored }) }, { fence: { generation: connection.generation } });
           return { queued: true, actionId, repeated: false };
-        } catch (error) {
-          // Kept when the Workshop may still hold the action, which would then send without them.
-          release(stored);
-          throw error;
-        }
+        });
       });
     },
     /** Applies approved changes under the current sign-in, which has to be the one they were asked under. */
@@ -596,37 +621,61 @@ export function createWrites(
       return { applied };
     },
     stageActions: (branch: BranchView, ids: number[]) => actions.stageList(branch, ids),
-    rejectAction: (id: number) => actions.rejectAction(id),
+    async rejectAction(id: number) {
+      // The kit asks `reject` only of a change that was never sent. Of one cut short, the files go too.
+      const record = journal.get(id);
+      const rejection = await actions.rejectAction(id);
+      if (record && !journal.get(id)) {
+        drop(record);
+        if (isRoute(record)) drop(record.action.payload);
+      }
+      return rejection;
+    },
     /** Queues a custom action built under one sign-in, which is the one it can be applied under. */
     async submit(
-      session: ActionSession<Writes>, connection: Connection, prepare: () => Promise<{ kind: string; payload: unknown } | undefined>,
+      session: ActionSession<Writes>, connection: Connection, prepare: () => Promise<Submission<Record<string, unknown>> | undefined>,
     ): Promise<number | undefined> {
       const made = await prepare();
       if (!made) return undefined;
-      if (!Object.hasOwn(custom, made.kind)) throw new NotSent(`"${made.kind}" is not one of the gate's actions`);
+      const { kind, payload } = made;
+      const given = made.files ?? [];
+      if (!Object.hasOwn(custom, kind)) throw new NotSent(`"${kind}" is not one of the gate's actions`);
+      if (given.length > limits.maxFiles) throw new NotSent(`a change can hold at most ${limits.maxFiles} files`);
+      if (given.reduce((size, { bytes }) => size + bytes.byteLength, 0) > maxActionBytes) {
+        throw new NotSent(`the files of a change can hold at most ${maxActionBytes} bytes`);
+      }
+      // Its own copy: the caller's may change while this waits its turn, after it was compared. Not by
+      // `slice()`, which for a Node `Buffer` is the same memory.
+      const files = given.map(file => ({ ...file, bytes: Uint8Array.from(file.bytes) }));
       const fence = {
         generation: connection.generation, origin: baseOf(connection, policy.baseUrl),
-        autoApprovable: custom[made.kind]!.autoApprovable,
+        autoApprovable: custom[kind]!.autoApprovable,
       };
-    if (!isSame(fence, await connect())) {
+      if (!isSame(fence, await connect())) {
         throw new NotSent(`the ${policy.provider} account was reconnected while this was prepared. Ask for it again`);
       }
-      const { identity: identify } = custom[made.kind]!;
-    // One at a time, or two scripts that ask at once would both find nothing in doubt.
-    return lane.run(async () => {
-      const asked = identify?.(made.payload);
-      if (asked !== undefined) {
-        const known = canonical(asked);
-        refuseInDoubt(session.view, ({ kind, payload }) => {
-          if (kind !== made.kind) return false;
-          // One from an earlier release that it cannot read may be the same.
-          try { return canonical(identify!(payload)) === known; } catch { return true; }
+      const { identity: identify } = custom[kind]!;
+      const digests = await Promise.all(files.map(async ({ name, type, bytes }) => [name, type, await sha256(bytes)]));
+      // One at a time, or two scripts that ask at once would both find nothing in doubt.
+      return lane.run(async () => {
+        const asked = identify?.(payload);
+        if (asked !== undefined) {
+          const known = canonical([canonical(asked), digests]);
+          refuseInDoubt(session.view, ({ action, files: held = [] }) => {
+            if (action.kind !== kind) return false;
+            // One from an earlier release that it cannot read may be the same.
+            try {
+              return canonical([canonical(identify!(action.payload)), held.map(({ name, type, file }) => [name, type, file.digest])]) === known;
+            } catch { return true; }
+          });
+        }
+        return storing(files.map(({ name, type, bytes }) => ({ name, type, bytes })), async stored => {
+          describing = { fence, files: stored };
+          try {
+            return await session.submit(kind, payload as SavedWrite, { fence, ...(stored.length > 0 && { files: stored }) });
+          } finally { describing = undefined; }
         });
-      }
-      describing = fence;
-        try { return await session.submit(made.kind, made.payload as SavedWrite, { fence }); }
-        finally { describing = undefined; }
-    });
+      });
     },
     /**
      * Undoes an applied change, under the sign-in that made it. Remembered once done, so that asking
@@ -680,11 +729,15 @@ export function createWrites(
       } else if (outcome.canRetry || !run.landed) storage.kv.delete(key);
       return outcome;
     }),
+    files: async (id: number): Promise<StoredFile[]> => {
+      const record = journal.get(id);
+      return record && record.state !== "applied" && record.state !== "failed" ? stored(record.files) : [];
+    },
     /** The custom ones of what a session has waiting. */
-    customOf: <T extends { id: number; action: { kind: string } }>(entries: readonly T[]): (T & { generation?: string; origin?: string })[] =>
+    customOf: <T extends { id: number; action: { kind: string } }>(entries: readonly T[]): (T & { generation?: string; origin?: string; files?: readonly ActionFile[] })[] =>
       entries.filter(one => !isRoute(one)).map(one => {
-        const { generation, origin } = journal.get(one.id)?.fence ?? {};
-        return { ...one, generation, origin };
+        const { fence: { generation, origin } = {}, files } = journal.get(one.id) ?? {};
+        return { ...one, generation, origin, ...(files && { files }) };
       }),
     // A kind that this binding refuses in every case would be a setting that does nothing.
     autoApprovableKinds: () => actions.autoApprovableKinds().filter(({ tag }) => offered.has(tag)),

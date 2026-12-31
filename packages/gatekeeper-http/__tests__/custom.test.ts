@@ -1,8 +1,9 @@
 import type { RpcStub } from "cloudflare:workers";
 import type { GitCache } from "@gadgets/workshop-shared/gatekeeper";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { compile } from "../forge/gate/compile";
 import { lint } from "../forge/gate/lint";
+import { ActionFileStore } from "@gadgets/gatekeeper-kit/action-files";
 import { ActionOutcomeUnknownError } from "@gadgets/gatekeeper-kit/actions";
 import { createHttpGate, Retry, SendFailed, type GateAction, type HttpGateOptions } from "../src/gate";
 import { call } from "../src/caller";
@@ -540,5 +541,251 @@ describe("a custom action that waits while things change", () => {
     expect(again.failed?.message).not.toContain("Not sent");
     at.up = true;
     expect(await gate.applyActions(MAIN, [id])).toEqual({ applied: [id] });
+  });
+});
+
+describe("the files of a custom action", () => {
+  const bytes = (text: string) => new TextEncoder().encode(text);
+  const file = (text: string, name = "a.txt") => ({ name, type: "text/plain", bytes: bytes(text) });
+  const texts = async (host: any) => (await host.files()).map((one: any) => [one.name, one.type, new TextDecoder().decode(one.bytes)]);
+  const upload = (...files: ReturnType<typeof file>[]) => () => ({ kind: "append", payload: { id: "1", text: "b" }, files });
+  const kept = (storage: ReturnType<typeof memoryStorage>) =>
+    [...storage.kv.list({ prefix: "http-gate-file:" })].filter(([key]) => key.endsWith(":manifest")).length;
+  const put = (host: any) => host.request({ route: "PUT /pages/{id}", path: { id: "1" }, body: { body: "z" } });
+
+  it("are given back to describe and apply, and deleted once it is applied", async () => {
+    const seen: unknown[] = [];
+    const action = {
+      ...append,
+      async describe(_: unknown, host: any) { seen.push(await texts(host)); return { title: "T", description: "", implementsRevert: false }; },
+      async apply(_: unknown, host: any) { seen.push(await texts(host)); await put(host); },
+    };
+    const { gate, session, storage } = await start({ append: action } as any);
+    const id = (await session.submit(upload(file("one"), file("two", "b.txt"))))!;
+    expect(kept(storage)).toBe(2);
+    expect(session.pending()[0]!.action.payload).toEqual({ id: "1", text: "b" });
+    expect(await gate.applyActions(MAIN, [id])).toEqual({ applied: [id] });
+    const both = [["a.txt", "text/plain", "one"], ["b.txt", "text/plain", "two"]];
+    expect(seen).toEqual([both, both]);
+    expect(kept(storage)).toBe(0);
+  });
+
+  it.each<[string, (host: any) => Promise<unknown>, number, object]>([
+    ["is refused for good", async host => { await put(host); }, 0, { retryable: false }],
+    ["is to be tried again", async () => { throw new Retry("Later."); }, 1, { retryable: true }],
+    ["may have happened", async () => { throw new ActionOutcomeUnknownError("No answer."); }, 0, { outcomeUnknown: true }],
+  ])("are kept only while one that %s could need them", async (_, apply, left, result) => {
+    const { gate, session, storage } = await start({ append: { ...append, apply: (_: unknown, host: any) => apply(host) } } as any,
+      request => (request.method === "PUT" ? new Response(null, { status: 422 }) : undefined));
+    const id = (await session.submit(upload(file("one"))))!;
+    expect((await gate.applyActions(MAIN, [id])).failed).toMatchObject(result);
+    expect(kept(storage)).toBe(left);
+    // A later change sweeps only what nothing can need.
+    await session.submit(add("later"));
+    expect(kept(storage)).toBe(left);
+  });
+
+  it("are deleted when it is denied, before its own hook runs", async () => {
+    const left: number[] = [];
+    const { gate, session, storage } = await start({ append: { ...append, reject: async () => { left.push(kept(storage)); throw new Error("Broken."); } } } as any);
+    const id = (await session.submit(upload(file("one"))))!;
+    await gate.rejectAction(id);
+    expect([...left, kept(storage)]).toEqual([0, 0]);
+  });
+
+  it("outlive an interrupted submission by an hour, and no longer", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const { session, storage } = await start();
+      const waiting = (await session.submit(upload(file("one"))))!;
+      const options = { filePrefix: "http-gate-file:", allocationPrefix: "http-gate-file-allocation:", maxFileBytes: 100, maxTotalBytes: 1000 };
+      await new ActionFileStore(storage, options).capture(bytes("orphan"));
+      for (const [minutes, left] of [[59, 2], [2, 1]] as const) {
+        vi.setSystemTime(Date.now() + minutes * 60_000);
+        await session.submit(add("later"));
+        expect(kept(storage)).toBe(left);
+      }
+      expect(session.pending().some(({ id }) => id === waiting)).toBe(true);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it.each<[string, () => Promise<object>, number]>([
+    ["happened", async () => ({ outcome: "applied" }), 0],
+    ["may have happened", async () => ({ outcome: "unknown" }), 0],
+    ["did not happen", async () => ({ outcome: "not-applied" }), 1],
+    ["cannot be looked up yet", async () => { throw new Error("Offline."); }, 1],
+  ])("are kept for one cut short only while it could be sent again: it %s", async (what, recover, left) => {
+    const seen: unknown[] = [];
+    const answers = [async () => { throw new ActionOutcomeUnknownError("No answer."); }, async (host: any) => { seen.push(await texts(host)); }];
+    const { gate, session, storage } = await start({ append: { ...append, apply: (_: unknown, host: any) => answers.shift()!(host), recover } } as any);
+    const id = (await session.submit(upload(file("one"))))!;
+    await gate.applyActions(MAIN, [id]);
+    expect(kept(storage)).toBe(left);
+    await gate.applyActions(MAIN, [id]);
+    expect(seen).toEqual(what === "did not happen" ? [[["a.txt", "text/plain", "one"]]] : []);
+  });
+
+  it("are kept when the Workshop may hold the action, and not when it does not", async () => {
+    const { session, queue, storage } = await start();
+    queue.losing = true;
+    await expect(session.submit(upload(file("one")))).rejects.toThrow();
+    expect(kept(storage)).toBe(1);
+    queue.losing = false;
+    queue.stopped = true;
+    await expect(session.submit(upload(file("two")))).rejects.toThrow();
+    expect(kept(storage)).toBe(1);
+  });
+
+  it("make it another change when they differ", async () => {
+    const action = { ...append, identity: ({ text }: { text: string }) => text, apply: async () => { throw new ActionOutcomeUnknownError("No answer."); } };
+    const { gate, session } = await start({ append: action } as any);
+    const id = (await session.submit(upload(file("one"))))!;
+    await gate.applyActions(MAIN, [id]);
+    await expect(session.submit(upload(file("one")))).rejects.toThrow("may have happened");
+    for (const other of [upload(file("two")), upload(file("one", "b.txt")), upload()]) expect(await session.submit(other)).toBeTypeOf("number");
+  });
+
+  it("cannot be read by a hook that may run after they are gone", async () => {
+    let host: any;
+    const { gate, session } = await start({ append: { ...append, apply: async (_: unknown, given: any) => { host = given; await put(given); } } } as any);
+    const id = (await session.submit(upload(file("one"))))!;
+    await gate.applyActions(MAIN, [id]);
+    await expect(host.files()).rejects.toThrow("only while it is described or applied");
+  });
+
+  const corrupt = (storage: ReturnType<typeof memoryStorage>) => {
+    const key = [...storage.kv.list({ prefix: "http-gate-file:" })].map(([key]) => key).find(key => key.includes(":chunk:"))!;
+    const chunk = storage.kv.get(key);
+    storage.kv.put(key, bytes("two"));
+    return () => storage.kv.put(key, chunk);
+  };
+
+  it.each<[string, (host: any) => Promise<unknown>]>([
+    ["reads them last", async host => { await put(host); await host.files(); }],
+    ["never reads them", put],
+  ])("stop a change that %s while one is not as it was stored", async (_, apply) => {
+    const { gate, session, storage, writes } = await start({ append: { ...append, apply: (_: unknown, host: any) => apply(host).then(() => {}) } } as any);
+    const id = (await session.submit(upload(file("one"))))!;
+    const restore = corrupt(storage);
+    const { failed } = await gate.applyActions(MAIN, [id]);
+    expect(failed).toMatchObject({ retryable: true, message: expect.stringContaining("Not sent.") });
+    expect([writes(), kept(storage)]).toEqual([0, 1]);
+    restore();
+    expect(await gate.applyActions(MAIN, [id])).toEqual({ applied: [id] });
+    expect([writes(), kept(storage)]).toEqual([1, 0]);
+    expect(await session.files(id)).toEqual([]);
+  });
+
+  it("are swept when a change can no longer be sent and its hook never ran", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const storage = memoryStorage();
+      const action = { append: { ...append, apply: () => new Promise(() => {}) } } as any;
+      const { gate, session } = await start(action, undefined, { storage });
+      const id = (await session.submit(upload(file("one"))))!;
+      void gate.applyActions(MAIN, [id]);
+      await vi.waitFor(() => expect(gate.journal.get(id)?.state).toBe("claimed"));
+      const later = await start(action, undefined, { storage });
+      expect((await later.gate.applyActions(MAIN, [id])).failed).toMatchObject({ outcomeUnknown: true });
+      vi.setSystemTime(Date.now() + 61 * 60_000);
+      await later.session.submit(add("later"));
+      expect(kept(storage)).toBe(0);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("are the ones given, though the caller uses its buffer again", async () => {
+    let free!: () => void;
+    const held = new Promise<void>(resolve => { free = resolve; });
+    const seen: unknown[] = [];
+    const describe = async ({ text }: any, host: any) => {
+      if (text === "slow") await held;
+      seen.push(await texts(host));
+      return { title: "T", description: "", implementsRevert: false };
+    };
+    const { session } = await start({ append: { ...append, describe } } as any);
+    const slow = session.submit(add("slow"));
+    const given = file("one");
+    const next = session.submit(upload(given));
+    await new Promise(resolve => setTimeout(resolve, 10));
+    given.bytes.set(bytes("two"));
+    free();
+    await Promise.all([slow, next]);
+    expect(seen).toEqual([[], [["a.txt", "text/plain", "one"]]]);
+  });
+
+  it("leave an identity of null apart from none at all", async () => {
+    const { gate, session } = await start({ append: {
+      ...append, identity: ({ text }: any) => [text === "none" ? undefined : null][0], apply: async () => { throw new ActionOutcomeUnknownError("No answer."); },
+    } } as any);
+    await gate.applyActions(MAIN, [(await session.submit(add("none")))!]);
+    expect(await session.submit(add("other"))).toBeTypeOf("number");
+  });
+
+  it("can be told apart and read while it waits, and not once it is settled", async () => {
+    const { gate, session, storage } = await start();
+    const id = (await session.submit(upload(file("one"))))!;
+    const [{ files }] = session.pending() as any;
+    const stored = await session.files(id);
+    expect(stored).toEqual([{ ...file("one"), digest: files[0].file.digest }]);
+    expect(stored[0]!.digest).toMatch(/^[0-9a-f]{64}$/);
+    expect(await (await start({ append }, undefined, { storage })).session.files(id)).toEqual(stored);
+    await gate.rejectAction(id);
+    expect(await session.files(id)).toEqual([]);
+  });
+
+  it("are read only by who can see the change, once the Workshop has it", async () => {
+    const { gate, queue } = await start({ append });
+    const open = (branch: string | null) => gate.open(queue.stub(), { branch } as any);
+    const [author, other, page] = [await open("one"), await open("two"), await open(null)];
+    const id = (await author.submit(upload(file("one"))))!;
+    expect((await Promise.all([author, other, page].map(session => session.files(id)))).map(files => files.length)).toEqual([1, 0, 1]);
+    queue.losing = true;
+    await expect(author.submit(upload(file("two")))).rejects.toThrow();
+    queue.losing = false;
+    expect(await page.files(id + 1)).toEqual([]);
+  });
+
+  it("are gone once a change cut short is denied, though nothing can tell what became of it", async () => {
+    const recover = async () => { throw new Error("down"); };
+    const storage = memoryStorage();
+    const { gate, session } = await start({ append: { ...append, recover, apply: async () => new Promise<void>(() => {}) } }, undefined, { storage });
+    const id = (await session.submit(upload(file("one"))))!;
+    void gate.applyActions(MAIN, [id]);
+    await vi.waitFor(() => expect(gate.journal.get(id)?.state).toBe("claimed"));
+    const after = await start({ append: { ...append, recover } }, undefined, { storage });
+    expect((await after.gate.applyActions(MAIN, [id])).failed).toMatchObject({ retryable: true });
+    expect(kept(storage)).toBe(1);
+    await after.gate.rejectAction(id);
+    expect(kept(storage)).toBe(0);
+  });
+
+  it("are what they were when submitted, also from a Buffer that is used again", async () => {
+    const bytes = Buffer.from("one");
+    // `identity` runs once the files are taken over, before they are stored.
+    const { session } = await start({ append: { ...append, identity: () => { bytes.fill(0); return null; } } });
+    const id = (await session.submit(upload({ ...file("one"), bytes })))!;
+    expect(new TextDecoder().decode((await session.files(id))[0]!.bytes)).toBe("one");
+  });
+
+  it("can be larger than a request when the gate allows it", async () => {
+    const { session, storage } = await start(undefined, undefined, { limits: { maxBodyBytes: 4, maxActionBytes: 100 } });
+    for (const name of ["a", "b"]) await session.submit(upload(file("x".repeat(100), name)));
+    expect(kept(storage)).toBe(2);
+    await expect(session.submit(upload(file("x".repeat(101))))).rejects.toThrow("at most 100 bytes");
+  });
+
+  it("are none for one that was queued without them", async () => {
+    let given: unknown;
+    const { gate, session } = await start({ append: { ...append, apply: async (_: unknown, host: any) => { given = await host.files(); } } } as any);
+    const id = (await session.submit(add("b")))!;
+    await gate.applyActions(MAIN, [id]);
+    expect(given).toEqual([]);
+  });
+
+  it("are refused over the gate's limits, with nothing stored", async () => {
+    const { session, storage, queue } = await start(undefined, undefined, { limits: { maxBodyBytes: 4, maxFiles: 2 } });
+    await expect(session.submit(upload(file("123"), file("45")))).rejects.toThrow("at most 4 bytes");
+    await expect(session.submit(upload(file("1"), file("2"), file("3")))).rejects.toThrow("at most 2 files");
+    expect([kept(storage), queue.submitted.length]).toEqual([0, 0]);
   });
 });
