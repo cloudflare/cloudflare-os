@@ -355,6 +355,27 @@ it("does not send a change once a name of the binding leads somewhere else", asy
   expect(sent).not.toContain("POST");
 });
 
+it.each(["the answer of a read", "why a read is refused", "why a change is refused"])("tells nothing of an item that left a pin meanwhile: %s", async what => {
+  // The first ask of the pin still finds the item, and it moves while the next request is out.
+  for (const moves of [true, false]) {
+    let owner = "one";
+    const quotes = async (_: unknown, get: any) => ({ refuse: `${(await get("/live")).title} is locked`, subresources: [] });
+    const { session } = await over({
+      pin: { project: { read: "GET /items", from: "response:project" } },
+      reads: { "GET /items": everything, "GET /live": what === "why a read is refused" ? { ...everything, check: quotes } : everything },
+      writes: { "POST /a": { ...change, subresources: [], ...(what === "why a change is refused" && { check: quotes }) } },
+    } as any, { "GET /items": {}, "GET /live": {}, "POST /a": {} }, { fetch: async request => {
+      if (request.url.endsWith("/items")) return Response.json({ project: owner });
+      if (moves) owner = "two";
+      return Response.json({ title: "private" });
+    } });
+    const route = what === "why a change is refused" ? "POST /a" : "GET /live";
+    const said = await session.request({ route }).then(({ data }) => JSON.stringify(data), (error: Error) => error.message);
+    if (moves) expect(said).not.toContain("private");
+    else expect(said).toContain("private");
+  }
+});
+
 it("says under which sign-in a waiting custom action was asked for", async () => {
   const actions = { edit: { kind: { tag: "edit", label: "Edit" }, autoApprovable: false, delivery: "await-decision",
     describe: () => ({ title: "Edit", description: "", implementsRevert: false }), apply: async () => {} } };
