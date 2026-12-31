@@ -152,8 +152,8 @@ export function createSettings(draft: ConfigDraft, { onTest, onUpgrade, onRefres
   );
   const knowledge = longText(
     "Team notes", LIMITS.knowledge,
-    "Facts, links, or policies the bot can cite. Only include information safe to share with everyone who can read the linked conversation. Connecting another conversation clears them.",
-    (value) => edit({ knowledge: value }), { rows: 7, placeholder: "Releases go out on Tuesdays. Ask in #deploys for a rollback." },
+    "Facts, links, or policies the bot can cite. Only include information safe to share with everyone who can read the linked conversation. Each conversation you connect keeps its own.",
+    (value) => edit({ knowledge: value }), { rows: 7 },
   );
   const heading = el("input", { type: "text", maxlength: LIMITS.cardLine, placeholder: "None", oninput: () => edit({ heading: heading.value }) });
   const notice = el("input", { type: "text", maxlength: LIMITS.cardLine, placeholder: "None", oninput: () => edit({ notice: notice.value }) });
@@ -282,6 +282,10 @@ export function createSettings(draft: ConfigDraft, { onTest, onUpgrade, onRefres
       // Even while the user is typing there: what it holds was written for the last conversation.
       if (spaceId && connected !== spaceId) knowledge.set(draft.config.knowledge, true);
       spaceId = connected;
+      // Until it is known which conversation's they are, they are not shown, and must not be written over.
+      const checking = setup.chatConnected && !setup.space;
+      knowledge.input.disabled = checking;
+      knowledge.input.placeholder = checking ? "Checking connected conversation..." : "Releases go out on Tuesdays. Ask in #deploys for a rollback.";
       placeLinkName.textContent = place.textContent = placeName(setup);
       const url = chatUrl(setup.space);
       if (url) placeLink.href = url;

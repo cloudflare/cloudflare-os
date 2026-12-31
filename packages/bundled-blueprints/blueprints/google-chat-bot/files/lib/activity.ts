@@ -2,7 +2,7 @@
 
 import { el } from "@gadgets/bundled-blueprints/libraries/ui/client";
 import { LIMITS, sliceActivityPage } from "./bot.ts";
-import { busy, button, card, isBusy, messageOf, pageHead, problemLine, segmented, timeAgo } from "./dom.ts";
+import { busy, button, card, isBusy, messageOf, pageHead, problemLine, segmented, setHidden, timeAgo } from "./dom.ts";
 import type { ActivityEntry, ActivityFilter, ActivityPage, GadgetState, PreviewInput } from "./protocol.ts";
 
 const OUTCOMES = { replied: "Reply queued", ignored: "Ignored", error: "Error" };
@@ -93,6 +93,16 @@ export function createActivity({ load, onClear, onReplay }: ActivityActions) {
     settle();
     void busy(clear, problem, onClear);
   }, { variant: "ghost" });
+  // Until there is something on screen to clear.
+  clear.hidden = true;
+
+  /** Has page `page` read anew, whatever is being read, with nothing to clear until it has been. */
+  const invalidate = (page: number) => {
+    view = asked = { page, filter: asked.filter };
+    shown = undefined;
+    settle();
+    setHidden(clear, true, list.closest<HTMLElement>("[role=tabpanel]")!);
+  };
 
   const show = (result: ActivityPage) => {
     const { page, total } = result;
@@ -160,16 +170,16 @@ export function createActivity({ load, onClear, onReplay }: ActivityActions) {
     update({ activityRevision, setup }: GadgetState) {
       latest = activityRevision;
       const connected = setup.space?.id ?? spaceId;
-      if (spaceId && connected !== spaceId) {
-        // The log was the last conversation's: a page of it still being read is dropped, as another is asked for.
-        view = asked = { page: 1, filter: asked.filter };
-        shown = undefined;
-        settle();
+      if (connected !== spaceId) {
+        // The log was the last conversation's, or nobody's yet: a page of it still being read is dropped, as another is asked for.
+        invalidate(1);
         show(sliceActivityPage([]));
       }
       spaceId = connected;
       void refresh();
     },
+    /** Has the log read again once the server next sends its state. */
+    reread: () => invalidate(asked.page),
     setVisible(on: boolean) {
       visible = on;
       void refresh();

@@ -18,7 +18,9 @@ messages logged since it was last open.
 
 - `GOOGLE_CHAT_BOT`: a Google Chat Bot connection (`ChatSpace`) to one space or direct message.
   @mention or Always listening is chosen there, when it is connected, not in this gadget.
-  `getMetadata()` says which as `listenAll`, which it leaves out for a direct message.
+  `getMetadata()` describes the connection as `bot`: `connectionId`, which another connection never
+  shares, even one to the same conversation; `appName`, the Google Chat app people @mention;
+  `botName`, which signs the replies; and `listenAll`, left out for a direct message.
 - `LLM`: a language model, `run({ systemPrompt, prompt })`. It writes the replies and runs the
   optional AI check on overheard messages.
 
@@ -26,14 +28,14 @@ messages logged since it was last open.
 
 | Method | What it does |
 | --- | --- |
-| `getState()` | The settings, the setup state, and the log's revision. |
-| `updateConfig(patch, expectedSpaceId?, expectedInstructions?)` | Changes settings and returns them as stored; numbers and text are held to their limits. `{ listening: {...} }` is merged. Given `expectedSpaceId`, it refuses a patch with `knowledge` unless that conversation is the one connected. Given `expectedInstructions`, it changes nothing unless those are the instructions stored, which is how the page's templates and their Undo spare newer ones. |
-| `ensureHook()` | Registers the Chat hook, which starts switched off, unless one is registered. The page calls it once for each conversation and mode when it opens. |
+| `getState()` | The settings, the setup state, and the log's revision, which counts from 0 at each start, as known so far: `setup.space` is null, with no hook, log or Team notes, until Google has said which conversation is connected. |
+| `updateConfig(patch, expectedSpaceId?, expectedInstructions?)` | Changes settings and returns them as stored; numbers and text are held to their limits. `{ listening: {...} }` is merged. Given `expectedSpaceId`, it refuses a patch with `knowledge` unless that conversation is the one connected; it refuses any `knowledge` while Google cannot say which is. Given `expectedInstructions`, it changes nothing unless those are the instructions stored, which is how the page's templates and their Undo spare newer ones. |
+| `ensureHook()` | Registers the Chat hook, which starts switched off, unless one is registered. The page calls it by itself when a connection has none. |
 | `setupHook()` | Registers the Chat hook even if there is one, which adds another; see below for switching over. |
 | `refreshSpaceMetadata()` | Reads the conversation's name from Google again. |
 | `testMessage({ text, mode, inThread, threadContext? })` | Runs a message (`mode`: `mention` or `overheard`) through the same rules and model, and posts nothing. With `inThread`, `threadContext` (up to 1,000 characters) stands in for an earlier message of the thread, unless `includeThreadContext` is off. |
-| `getActivityPage(page = 1, pageSize = 10, filter = "all")` | A page of the log, newest first. `filter` is `all`, `replied`, `ignored` or `error`, and anything else counts as `all`. `total` and `totalPages` are for the filter, and `counts` has the size of each. |
-| `clearActivity()` | Empties the log. |
+| `getActivityPage(page = 1, pageSize = 10, filter = "all")` | A page of the log, newest first. `filter` is `all`, `replied`, `ignored` or `error`, and anything else counts as `all`. `total` and `totalPages` are for the filter, and `counts` has the size of each. Empty while Google cannot say which conversation is connected. |
+| `clearActivity()` | Empties the connected conversation's log. |
 | `subscribe(subscriber)` | Calls `subscriber.stateChanged(state)` now and on every change. Returns a lease: dispose it to stop. |
 
 Every change reaches the subscribers. The other methods that change something return nothing: read
@@ -41,6 +43,8 @@ the result with `getState()`.
 
 ## Settings worth knowing
 
+- `listening.mode` (`"keywords"`): which messages that don't @mention the bot it answers. `"ai"` and
+  `"keywords_or_ai"` ask the model about the messages that get past the other checks.
 - `instructions`: who the bot is, and how long its replies are: without a word on that, they are kept
   short. The page's templates (`TEMPLATES`) only fill this in, and nothing records which was used.
 - `paused` (`false`): whatever arrives while it is `true` is logged as ignored ("Bot is paused") and
@@ -53,7 +57,23 @@ the result with `getState()`.
 - `knowledge` (`""`, up to 8,000 characters): the Team notes, which go into the prompt of every
   reply apart from the instructions. Replies are posted to the linked conversation, so put in only
   what is safe to share with everyone who can read it, not just those who may prompt the bot.
-  Connecting another conversation clears them, and the activity log. The AI check does not read them.
+  Each conversation has its own; the first new one connected takes those written while none was. The
+  AI check does not read them.
+
+## What is stored
+
+The settings are the same whatever is connected. The rest is kept apart, so that connecting something
+else for a while, as in a draft that is then discarded, loses nothing and shows nothing of it to
+other people:
+
+- `room:<conversation id>`: the Team notes, the activity log, the times of unprompted replies, and
+  the ids of handled messages. Another connection to the same conversation goes on with them.
+- `hook:<connection id>`: the hook's registration, and when it last delivered a message.
+
+Nothing stored says which conversation is connected, as a draft may have been the last to run. So
+after each start none of this is read, shown or changed until `#verifySpace()` has asked Google. The
+other settings work meanwhile. Storage is synchronous (`ctx.storage.kv`): load a record and put it to
+use with no `await` in between.
 
 ## The hook
 
@@ -64,21 +84,19 @@ returns the `ChatBotHook` whose `receiveMessage()` runs the private `#handleInco
 
 - Never register the hook, or call `ctx.restore()`, in the constructor, in `[restore]()` or in
   `receiveMessage()`. Those run on every wake-up.
-- Register only through `setupHook()` or `ensureHook()`. They record the registration's id in
-  `hook`, and deliveries with any other are dropped without a trace. Calls to either that overlap
+- Register only through `setupHook()` or `ensureHook()`. They record the registration's id for the
+  connection, and deliveries with any other are dropped without a trace. Calls to either that overlap
   share one registration, so several open pages add one hook. Both fail, and register nothing, while
-  `getMetadata()` cannot say which conversation is connected and in which mode.
-- A hook registered again in the same conversation has the same id, so the bot answers through
+  `getMetadata()` cannot say what is connected.
+- A hook registered again on the same connection has the same id, so the bot answers through
   either. A connection takes only one enabled hook at a time. To switch over, disable the old hook in
   Automations, enable the new one, then delete the old one.
 - A hook outlives its connection: replacing the connection leaves its hook on in Automations until
-  the user disables or deletes it. The Workshop restarts the gadget when another conversation is
-  connected, so the first delivery or opened page after each start checks `getMetadata()`. If the
-  conversation changed, the bot forgets the old hook, whose messages it drops from then on, and the
-  page registers a new one when it is next open. If the check fails, a delivery throws and is retried.
-- The same goes for the same conversation connected again in the other mode: the old hook is
-  forgotten, and the new one has an id of its own. Connected again in the same mode, it keeps the old
-  hook: register again with `setupHook()`, then switch over.
+  the user disables or deletes it. The Workshop restarts the gadget when the connection is replaced,
+  so the first delivery or opened page after each start checks `getMetadata()`. On another connection,
+  even to the same conversation in the same mode, the bot drops what the old hook delivers, and the
+  page registers a new one when it is next open. If the old connection comes back, so does its hook.
+  If the check fails, a delivery throws and is retried.
 - Keep `#handleIncoming()` private: anyone using the gadget can call its public methods.
 - A delivery that throws is retried, up to eight times, and a message may arrive twice. A message is
   marked as seen only once it was answered or ignored on purpose, which pausing the bot does to those
@@ -111,6 +129,6 @@ returns the `ChatBotHook` whose `receiveMessage()` runs the private `#handleInco
 - **Multiple rooms**: this template binds one conversation (`GOOGLE_CHAT_BOT`) so rooms do not share
   taint, approval state, or Team notes. If the user asks to connect a second room with the same
   audience, add another Google Chat Bot binding, register a separate hook via
-  `this.ctx.restore({ type: "chat-hook", registrationId, binding })`, keep per-room cooldown
-  timestamps (`replyTimestamps`), tag activity entries with the room name, and confirm that
-  `knowledge` (Team notes) is safe for everyone who can read all connected rooms.
+  `this.ctx.restore({ type: "chat-hook", registrationId, binding })`, and hold a `#room` and a
+  `#hook` for each binding: storage already keeps them apart. Have the page say which room's Team
+  notes and activity it shows.

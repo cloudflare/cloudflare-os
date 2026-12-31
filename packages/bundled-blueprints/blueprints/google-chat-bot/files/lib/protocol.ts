@@ -21,7 +21,7 @@ export type BotConfig = {
   /** While true, everything that arrives in Google Chat is logged, and no reply is queued. */
   paused: boolean;
   instructions: string;
-  /** Facts, links and policies the bot may cite, or "" for none. Cleared when another conversation is connected. */
+  /** Facts, links and policies the bot may cite, or "" for none. Each conversation connected has its own. */
   knowledge: string;
   /** A bold line at the top of each reply's card, or "" for none. */
   heading: string;
@@ -41,8 +41,14 @@ export type SpaceSummary = {
   type: "space" | "groupChat" | "directMessage";
   url?: string;
   memberCount?: number;
+  /** Names the connection to it: another one, even to the same conversation, has another. */
+  connectionId?: string;
   /** In a room, whether the connection is Always listening. Absent in a direct message. */
   listenAll?: boolean;
+  /** The name of the Google Chat app people @mention, if the connection says. */
+  appName?: string;
+  /** The name the bot's reply cards are signed with, if the connection says. */
+  botName?: string;
 };
 
 export type SetupState = {
@@ -52,7 +58,10 @@ export type SetupState = {
   hookRegisteredAt: number | null;
   /** When Google Chat last delivered a message, which only an enabled hook does. */
   lastDeliveryAt: number | null;
-  /** The conversation as last read from Google; refreshSpaceMetadata() reads it again. */
+  /**
+   * The conversation as last read from Google; refreshSpaceMetadata() reads it again. Null until it
+   * is first read after each start, and the hook, the log and the team notes are not told until then.
+   */
   space: SpaceSummary | null;
 };
 
@@ -115,7 +124,7 @@ export type PreviewResult = {
 export type GadgetState = {
   config: BotConfig;
   setup: SetupState;
-  /** Grows by one with every change to the log, which getActivityPage() reads. */
+  /** Grows by one with every change to the log, which getActivityPage() reads. Starts over at 0 with the gadget. */
   activityRevision: number;
   /** How many messages the log holds. */
   activityCount: number;

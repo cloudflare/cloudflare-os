@@ -8,27 +8,43 @@ import type { GadgetState, GadgetSubscriber } from "../files/lib/protocol.ts";
 // stub vitest.config.ts aliases in, whose base class takes a state that is not a real one.
 
 let data: Map<string, unknown>;
+const kv = {
+  get: (key: string) => structuredClone(data.get(key)),
+  put: (key: string, value: unknown) => void data.set(key, structuredClone(value)),
+};
 const storage = {
-  get: async (keys: string[]) => new Map(keys.filter((key) => data.has(key)).map((key) => [key, structuredClone(data.get(key))])),
-  put: async (entries: Record<string, unknown>) => {
-    for (const [key, value] of Object.entries(entries)) data.set(key, structuredClone(value));
+  kv,
+  transactionSync: (run: () => void) => {
+    const before = new Map(data);
+    try {
+      run();
+    } catch (error) {
+      data = before;
+      throw error;
+    }
   },
 };
 const hook = { [Symbol.dispose]: vi.fn() };
 const restoreStub = vi.fn(async (_params: unknown) => hook);
-const ROOM = { id: "spaces/A", name: "Launch room", type: "space" as const, url: "https://chat.google.com/room/A", memberCount: 4, listenAll: true };
+const ROOM = {
+  id: "spaces/A", name: "Launch room", type: "space" as const, url: "https://chat.google.com/room/A", memberCount: 4,
+  bot: { connectionId: "conn1", appName: "cfos-staging", botName: "Release Bot", listenAll: true },
+};
+/** What storage holds of a conversation. */
+type StoredRoom = { knowledge: string; activity: unknown[]; replyTimestamps: number[]; seenIds: string[] };
+const room = (id = "spaces/A") => (data.get(`room:${id}`) ?? { knowledge: "", activity: [], replyTimestamps: [], seenIds: [] }) as StoredRoom;
 const chat = {
   getMetadata: vi.fn(async () => ROOM),
   subscribeNewMessages: vi.fn(async (_hook: unknown) => {}),
 };
 const run = vi.fn(async (_options: { prompt: string; systemPrompt?: string }) => "Sure!");
 
-/** A gadget over what storage holds, loaded, as the runtime would before its first call. */
-async function wake(env: GadgetEnv = { GOOGLE_CHAT_BOT: chat, LLM: { run } }): Promise<Gadget> {
-  let loading: Promise<unknown> = Promise.resolve();
-  const state = { storage, restore: restoreStub, blockConcurrencyWhile: (load: () => Promise<unknown>) => (loading = load()) };
-  const gadget = new Gadget(state as unknown as DurableObjectState, env);
-  await loading;
+/** A gadget over what storage holds, before it has asked Google which conversation is connected. */
+const wake = (env: GadgetEnv = { GOOGLE_CHAT_BOT: chat, LLM: { run } }) => new Gadget({ storage, restore: restoreStub } as unknown as DurableObjectState, env);
+/** A gadget that knows which conversation is connected. */
+async function settled(): Promise<Gadget> {
+  const gadget = wake();
+  await gadget.refreshSpaceMetadata();
   return gadget;
 }
 
@@ -50,7 +66,7 @@ const receive = async (gadget: Gadget, info: Partial<ChatDelivery["info"]> = {},
   (await gadget[restore](params)).receiveMessage(delivery(info));
 /** A gadget whose hook is registered. */
 async function setUp(): Promise<Gadget> {
-  const gadget = await wake();
+  const gadget = wake();
   await gadget.setupHook();
   return gadget;
 }
@@ -59,7 +75,7 @@ async function answering(): Promise<Gadget> {
   const gadget = await setUp();
   await gadget.updateConfig({ listening: { mode: "all", maxRepliesPerWindow: 1 } });
   await receive(gadget);
-  expect(data.get("replyTimestamps")).toHaveLength(1);
+  expect(room().replyTimestamps).toHaveLength(1);
   return gadget;
 }
 /** A page's subscriber, as the RPC layer delivers it: a stub that lasts for the call, and can be kept by dup(). */
@@ -87,7 +103,7 @@ beforeEach(() => {
 
 describe("setup", () => {
   it("never registers the hook by waking up, nor asks Google anything", async () => {
-    const gadget = await wake();
+    const gadget = wake();
     await gadget.getState();
     expect(restoreStub).not.toHaveBeenCalled();
     expect(chat.subscribeNewMessages).not.toHaveBeenCalled();
@@ -98,18 +114,18 @@ describe("setup", () => {
     await setUp();
     expect(restoreStub).toHaveBeenCalledExactlyOnceWith({ type: "chat-hook", registrationId: expect.any(String) });
     expect(chat.subscribeNewMessages).toHaveBeenCalledExactlyOnceWith(hook);
-    expect((await (await wake()).getState()).setup).toMatchObject({ hookRegisteredAt: expect.any(Number), lastDeliveryAt: null, space: { name: "Launch room", type: "space", listenAll: true } });
+    expect((await (await settled()).getState()).setup).toMatchObject({ hookRegisteredAt: expect.any(Number), lastDeliveryAt: null, space: { connectionId: "conn1", name: "Launch room", type: "space", listenAll: true, appName: "cfos-staging", botName: "Release Bot" } });
   });
 
   it("registers one hook for two clicks at once", async () => {
-    const gadget = await wake();
+    const gadget = wake();
     await Promise.all([gadget.setupHook(), gadget.setupHook()]);
     expect(chat.subscribeNewMessages).toHaveBeenCalledTimes(1);
   });
 
   it.each(["setupHook", "ensureHook"] as const)("registers nothing through %s while Google cannot say where, and can be tried again", async (method) => {
     chat.getMetadata.mockRejectedValueOnce(new Error("Google is down"));
-    const gadget = await wake();
+    const gadget = wake();
     await expect(gadget[method]()).rejects.toThrow("Google is down");
     expect(chat.getMetadata).toHaveBeenCalledTimes(1);
     expect(chat.subscribeNewMessages).not.toHaveBeenCalled();
@@ -119,9 +135,9 @@ describe("setup", () => {
   });
 
   it("fails without a connection, or if Google Chat refuses the hook, and can be tried again", async () => {
-    await expect((await wake({})).setupHook()).rejects.toThrow("Connect a Google Chat Bot");
+    await expect(wake({}).setupHook()).rejects.toThrow("Connect a Google Chat Bot");
     chat.subscribeNewMessages.mockRejectedValueOnce(new Error("Refused"));
-    const gadget = await wake();
+    const gadget = wake();
     await expect(gadget.setupHook()).rejects.toThrow("Refused");
     expect((await gadget.getState()).setup.hookRegisteredAt).toBeNull();
     await gadget.setupHook();
@@ -129,7 +145,7 @@ describe("setup", () => {
   });
 
   it("restores nothing but its hook", async () => {
-    const gadget = await wake();
+    const gadget = wake();
     await expect(gadget[restore]({ type: "other" })).rejects.toThrow(TypeError);
     await expect(gadget[restore](undefined)).rejects.toThrow(TypeError);
   });
@@ -137,7 +153,7 @@ describe("setup", () => {
 
 describe("ensureHook", () => {
   it("registers one hook for all the pages that open at once, along with a click", async () => {
-    const gadget = await wake();
+    const gadget = wake();
     await Promise.all([gadget.ensureHook(), gadget.setupHook(), gadget.ensureHook()]);
     await gadget.ensureHook();
     expect(chat.subscribeNewMessages).toHaveBeenCalledTimes(1);
@@ -145,9 +161,8 @@ describe("ensureHook", () => {
   });
 
   it("leaves a hook that is there alone, where setupHook() adds another", async () => {
-    await setUp();
-    const gadget = await wake();
-    const { setup } = await gadget.getState();
+    const { setup } = await (await setUp()).getState();
+    const gadget = wake();
     await gadget.ensureHook();
     expect((await gadget.getState()).setup).toEqual(setup);
     expect(chat.subscribeNewMessages).toHaveBeenCalledTimes(1);
@@ -157,7 +172,7 @@ describe("ensureHook", () => {
 
   it("does not swallow a click that asks for another hook while it is still looking", async () => {
     await setUp();
-    const gadget = await wake();
+    const gadget = wake();
     const look = Promise.withResolvers<typeof ROOM>();
     chat.getMetadata.mockReturnValueOnce(look.promise);
     const both = [gadget.ensureHook(), gadget.setupHook()];
@@ -169,8 +184,8 @@ describe("ensureHook", () => {
   it("registers in another conversation connected since, once", async () => {
     await setUp();
     const old = registration();
-    chat.getMetadata.mockResolvedValue({ ...ROOM, id: "spaces/B" });
-    const gadget = await wake();
+    chat.getMetadata.mockResolvedValue({ ...ROOM, id: "spaces/B", bot: { ...ROOM.bot, connectionId: "conn2" } });
+    const gadget = wake();
     await Promise.all([gadget.ensureHook(), gadget.ensureHook()]);
     expect(chat.subscribeNewMessages).toHaveBeenCalledTimes(2);
     expect(registration()).not.toEqual(old);
@@ -179,7 +194,7 @@ describe("ensureHook", () => {
 
   it("says why Google Chat refused, and can be tried again", async () => {
     chat.subscribeNewMessages.mockRejectedValueOnce(new Error("Refused"));
-    const gadget = await wake();
+    const gadget = wake();
     await expect(gadget.ensureHook()).rejects.toThrow("Refused");
     expect((await gadget.getState()).setup.hookRegisteredAt).toBeNull();
     await gadget.ensureHook();
@@ -188,7 +203,7 @@ describe("ensureHook", () => {
 });
 
 describe("another conversation connected in place of the first", () => {
-  const other = { ...ROOM, id: "spaces/B", name: "Support room" };
+  const other = { ...ROOM, id: "spaces/B", name: "Support room", bot: { ...ROOM.bot, connectionId: "conn2" } };
   const UNREGISTERED = { hookRegisteredAt: null, lastDeliveryAt: null };
 
   it("is noticed by the first delivery after the restart, which nobody answers", async () => {
@@ -196,11 +211,9 @@ describe("another conversation connected in place of the first", () => {
     run.mockClear();
     // Connecting another conversation restarts the gadget. Nobody opens its page.
     chat.getMetadata.mockResolvedValue(other);
-    const gadget = await wake();
+    const gadget = wake();
     await receive(gadget, { id: "m2", prompt: "still there?" });
     expect((await gadget.getState()).setup).toMatchObject({ ...UNREGISTERED, space: { name: "Support room" } });
-    expect(data.get("replyTimestamps")).toEqual([]);
-    expect(data.get("seenIds")).toEqual(["m1"]);
     expect(run).not.toHaveBeenCalled();
     expect(reply).toHaveBeenCalledTimes(1);
 
@@ -211,18 +224,123 @@ describe("another conversation connected in place of the first", () => {
   it("is noticed when the page is opened, with no message and no click", async () => {
     await answering();
     chat.getMetadata.mockResolvedValue(other);
-    const gadget = await wake();
+    const gadget = wake();
     const { kept, delivered } = subscriber();
     await gadget.subscribe(delivered);
     await vi.waitFor(() => expect(kept.stateChanged.mock.lastCall![0].setup).toMatchObject({ ...UNREGISTERED, space: { name: "Support room" } }));
-    expect(data.get("replyTimestamps")).toEqual([]);
+  });
+
+  it("gives everything back once the first is back, even to a delivery that is the first to tell", async () => {
+    const gadget = await answering();
+    await gadget.updateConfig({ knowledge: "The launch is on Friday." });
+    const live = registration();
+    const before = await gadget.getState();
+
+    // A draft of the gadget is tried in the other room, used there, and discarded.
+    chat.getMetadata.mockResolvedValue(other);
+    const draft = wake();
+    await draft.ensureHook();
+    await draft.updateConfig({ knowledge: "Refunds take a week." });
+    await receive(draft, { id: "b1", spaceId: "spaces/B", prompt: "hi" });
+    await receive(draft, { id: "b2", spaceId: "spaces/B", prompt: "hi" }, live);
+    expect(reply).toHaveBeenCalledTimes(2);
+
+    chat.getMetadata.mockResolvedValue(ROOM);
+    const back = wake();
+    // A repeat, which the first room has seen, and which its reply limit would hold back besides.
+    await receive(back, {}, live);
+    await receive(back, { id: "m2" }, live);
+    expect(reply).toHaveBeenCalledTimes(2);
+    await receive(back, { id: "m3", prompt: "still there?" }, live);
+    expect(reply).toHaveBeenCalledTimes(3);
+    expect(await outcomes(back)).toEqual([["replied", "Mentioned the bot"], ["ignored", "Cooldown active"], ["replied", "Every message is answered"]]);
+    expect(await back.getState()).toMatchObject({ config: before.config, setup: { hookRegisteredAt: before.setup.hookRegisteredAt, space: before.setup.space } });
+
+    chat.getMetadata.mockResolvedValue(other);
+    const again = await settled();
+    expect((await again.getState()).config.knowledge).toBe("Refunds take a week.");
+    expect(await outcomes(again)).toEqual([["replied", "Mentioned the bot"]]);
+  });
+
+  it("gives an open page everything back once the first is back, when the other was never set up", async () => {
+    const gadget = await answering();
+    const before = await gadget.getState();
+    chat.getMetadata.mockResolvedValue(other);
+    await settled();
+
+    chat.getMetadata.mockResolvedValue(ROOM);
+    const { kept, delivered } = subscriber();
+    await wake().subscribe(delivered);
+    await vi.waitFor(() => expect(kept.stateChanged.mock.lastCall![0]).toMatchObject({ setup: before.setup, activityCount: 1 }));
+    expect(chat.subscribeNewMessages).toHaveBeenCalledTimes(1);
+  });
+
+  it("is told and given nothing of the first while Google cannot say which is connected, nor can change it", async () => {
+    const mainline = await answering();
+    await mainline.updateConfig({ knowledge: "The launch is on Friday." });
+    const live = registration();
+    const before = await mainline.getState();
+    const log = await mainline.getActivityPage();
+    const stored = structuredClone(data);
+
+    // A draft connected to the other room starts over the same storage.
+    const look = Promise.withResolvers<typeof ROOM>();
+    chat.getMetadata.mockReturnValueOnce(look.promise).mockRejectedValue(new Error("Google is down"));
+    const draft = wake();
+    const SHELL = { config: { knowledge: "" }, setup: { ...UNREGISTERED, chatConnected: true, space: null }, activityRevision: 0, activityCount: 0 };
+    expect(await draft.getState()).toMatchObject(SHELL);
+    expect(chat.getMetadata).toHaveBeenCalledTimes(1);
+    const { kept, delivered } = subscriber();
+    await draft.subscribe(delivered);
+    await vi.waitFor(() => expect(kept.stateChanged).toHaveBeenCalledTimes(1));
+    expect(kept.stateChanged.mock.lastCall![0]).toMatchObject(SHELL);
+    look.reject(new Error("Google is down"));
+
+    run.mockClear();
+    await draft.testMessage({ text: "When is the launch?", mode: "mention", inThread: false });
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(run.mock.lastCall![0].systemPrompt).not.toContain("The launch is on Friday.");
+    expect((await draft.getActivityPage()).total).toBe(0);
+    await expect(draft.clearActivity()).rejects.toThrow("Google is down");
+    await expect(draft.updateConfig({ knowledge: "Refunds take a week." })).rejects.toThrow("Google is down");
+    await expect(draft.updateConfig({ knowledge: "Refunds take a week." }, "spaces/A")).rejects.toThrow("Google is down");
+    expect(data).toEqual(stored);
+    // What belongs to no conversation can be changed all the same.
+    expect(await draft.updateConfig({ paused: true, heading: "Answer" })).toMatchObject({ paused: true, heading: "Answer", knowledge: "" });
+    await draft.updateConfig({ paused: false, heading: "" });
+    expect(await draft.getState()).toMatchObject(SHELL);
+    expect(data).toEqual(stored);
+
+    chat.getMetadata.mockReset().mockResolvedValue(ROOM);
+    const back = await settled();
+    expect(await back.getState()).toEqual({ ...before, activityRevision: 1 });
+    expect(await back.getActivityPage()).toEqual(log);
+    await receive(back, { id: "m2", prompt: "still there?" }, live);
+    expect(reply).toHaveBeenCalledTimes(2);
+  });
+
+  it("is taken in once by looks that overlap, the last of which undoes nothing done since the first", async () => {
+    await answering();
+    chat.getMetadata.mockResolvedValue(other);
+    const gadget = wake();
+    const look = Promise.withResolvers<typeof ROOM>();
+    chat.getMetadata.mockReturnValueOnce(look.promise);
+    const refreshing = gadget.refreshSpaceMetadata();
+    await gadget.ensureHook();
+    await gadget.updateConfig({ knowledge: "Refunds take a week." });
+    await receive(gadget, { id: "m2", spaceId: "spaces/B", prompt: "hi" });
+    const state = await gadget.getState();
+    look.resolve(other);
+    await refreshing;
+    expect(await gadget.getState()).toEqual(state);
+    expect(state).toMatchObject({ config: { knowledge: "Refunds take a week." }, setup: { lastDeliveryAt: expect.any(Number) }, activityCount: 1 });
   });
 
   it("has to be set up anew once its details are read, and then works", async () => {
     await answering();
     const old = registration();
     chat.getMetadata.mockResolvedValue(other);
-    const gadget = await wake();
+    const gadget = wake();
     await gadget.refreshSpaceMetadata();
     expect((await gadget.getState()).setup).toMatchObject({ ...UNREGISTERED, space: { name: "Support room" } });
 
@@ -234,24 +352,48 @@ describe("another conversation connected in place of the first", () => {
   });
 
   it("does not get the team notes written for the first, which those written before any keep", async () => {
-    const gadget = await wake();
+    const gadget = wake();
     await gadget.updateConfig({ knowledge: "The launch is on Friday.", heading: "Answer" });
     await gadget.setupHook();
     expect((await gadget.getState()).config.knowledge).toBe("The launch is on Friday.");
 
     chat.getMetadata.mockResolvedValue(other);
-    const moved = await wake();
+    const moved = wake();
     await moved.ensureHook();
     expect((await moved.getState()).config).toMatchObject({ knowledge: "", heading: "Answer" });
     await moved.updateConfig({ knowledge: "Refunds take a week." });
     await moved.refreshSpaceMetadata();
     expect((await moved.getState()).config.knowledge).toBe("Refunds take a week.");
+    expect((await (await settled()).getState()).config.knowledge).toBe("Refunds take a week.");
+    expect(room().knowledge).toBe("The launch is on Friday.");
+  });
+
+  it("takes up nothing of a conversation when giving it those notes cannot be stored, and can be tried again", async () => {
+    await wake({ LLM: { run } }).updateConfig({ knowledge: "The launch is on Friday." });
+    const stored = structuredClone(data);
+    const gadget = wake();
+    // The second of the two writes, which takes the first back with it.
+    vi.spyOn(kv, "put").mockImplementationOnce((key, value) => void data.set(key, value)).mockImplementationOnce(() => { throw new Error("Storage is down"); });
+    await expect(gadget.refreshSpaceMetadata()).rejects.toThrow("Storage is down");
+    expect(data).toEqual(stored);
+    expect(await gadget.getState()).toMatchObject({ setup: { space: null }, activityRevision: 0 });
+    await gadget.refreshSpaceMetadata();
+    expect(await gadget.getState()).toMatchObject({ config: { knowledge: "The launch is on Friday." }, setup: { space: { id: "spaces/A" } } });
+  });
+
+  it("leaves notes written while none was connected for the first new one, through other changes made before it is known", async () => {
+    await wake({ LLM: { run } }).updateConfig({ knowledge: "The launch is on Friday." });
+    await wake().updateConfig({ heading: "Answer" });
+    expect(chat.getMetadata).not.toHaveBeenCalled();
+    expect((await (await settled()).getState()).config).toMatchObject({ knowledge: "The launch is on Friday.", heading: "Answer" });
+    chat.getMetadata.mockResolvedValue(other);
+    expect((await (await settled()).getState()).config.knowledge).toBe("");
   });
 
   it("refuses notes an open page wrote for the first, once it is found out, and nothing else", async () => {
     await setUp();
     chat.getMetadata.mockResolvedValue(other);
-    const gadget = await wake();
+    const gadget = wake();
     await gadget.ensureHook();
     await expect(gadget.updateConfig({ knowledge: "The launch is on Friday.", heading: "Answer" }, "spaces/A")).rejects.toThrow("Connected conversation changed");
     expect((await gadget.getState()).config).toMatchObject({ knowledge: "", heading: "" });
@@ -260,30 +402,25 @@ describe("another conversation connected in place of the first", () => {
     expect((await gadget.getState()).config).toMatchObject({ knowledge: "Refunds take a week.", heading: "Answer" });
   });
 
-  it("clears notes written for the first that were saved just before it is found out", async () => {
+  it("refuses notes written for the first that were sent just before it is found out", async () => {
     await setUp();
-    const gadget = await wake();
+    const gadget = wake();
     const look = Promise.withResolvers<typeof ROOM>();
     chat.getMetadata.mockReturnValueOnce(look.promise);
     const ensuring = gadget.ensureHook();
-    await gadget.updateConfig({ knowledge: "The launch is on Friday." }, "spaces/A");
+    const saving = expect(gadget.updateConfig({ knowledge: "The launch is on Friday." }, "spaces/A")).rejects.toThrow("Connected conversation changed");
     look.resolve(other);
-    await ensuring;
-    expect((await gadget.getState()).config.knowledge).toBe("");
+    await Promise.all([ensuring, saving]);
+    for (const id of ["spaces/A", "spaces/B"]) expect(room(id).knowledge).toBe("");
   });
 
-  it("starts with an empty log, which open pages hear of, and keeps the log through any other look", async () => {
+  it("starts with an empty log, and keeps the log through any other look", async () => {
     const gadget = await answering();
     await gadget.refreshSpaceMetadata();
-    const { activityRevision, activityCount } = await gadget.getState();
-    expect(activityCount).toBe(1);
+    expect((await gadget.getState()).activityCount).toBe(1);
 
     chat.getMetadata.mockResolvedValue(other);
-    const moved = await wake();
-    const { kept, delivered } = subscriber();
-    await moved.subscribe(delivered);
-    await vi.waitFor(() => expect(kept.stateChanged.mock.lastCall![0]).toMatchObject({ activityCount: 0, activityRevision: activityRevision + 1 }));
-    expect((await (await wake()).getActivityPage()).entries).toEqual([]);
+    expect((await wake().getActivityPage()).entries).toEqual([]);
   });
 
   it.each<[string, "ai" | "all", Array<typeof ROOM>, (answer: PromiseWithResolvers<string>) => void]>([
@@ -308,8 +445,7 @@ describe("another conversation connected in place of the first", () => {
     settle(answer);
     await received;
     expect(await gadget.getState()).toMatchObject({ activityCount: 0, activityRevision });
-    expect(data.get("activity")).toEqual([]);
-    expect(data.get("replyTimestamps")).toEqual([]);
+    for (const id of ["spaces/A", "spaces/B"]) expect(room(id)).toMatchObject({ activity: [], replyTimestamps: [] });
 
     // What is said from now on is logged as ever.
     await gadget.setupHook();
@@ -358,7 +494,7 @@ describe("another conversation connected in place of the first", () => {
   it("starts with no replies counted", async () => {
     await answering();
     chat.getMetadata.mockResolvedValue(other);
-    const gadget = await wake();
+    const gadget = wake();
     await gadget.setupHook();
     // An unprompted reply, which the ones in the first conversation would have used up.
     await receive(gadget, { id: "m2", spaceId: "spaces/B" });
@@ -368,7 +504,7 @@ describe("another conversation connected in place of the first", () => {
 
 describe("updateConfig", () => {
   it("changes nothing when the instructions it expects are not those stored", async () => {
-    const gadget = await wake();
+    const gadget = wake();
     await gadget.updateConfig({ instructions: "Newer" });
     const { config } = await gadget.getState();
     expect(await gadget.updateConfig({ instructions: "Older", heading: "Answer" }, undefined, "Template")).toEqual(config);
@@ -377,13 +513,16 @@ describe("updateConfig", () => {
   });
 });
 
-describe("the same conversation connected in the other mode", () => {
-  it.each([[false, true], [true, false]])("forgets the hook of the old one, and registers one of its own (Always listening: %j, then %j)", async (before, after) => {
-    chat.getMetadata.mockResolvedValue({ ...ROOM, listenAll: before });
-    await (await setUp()).updateConfig({ knowledge: "The launch is on Friday." });
+describe("the same conversation connected again", () => {
+  it.each([[false, true], [true, false], [true, true]])("no longer hears the hook of the old one, and registers one of its own (Always listening: %j, then %j)", async (before, after) => {
+    chat.getMetadata.mockResolvedValue({ ...ROOM, bot: { ...ROOM.bot, listenAll: before } });
+    const first = await setUp();
+    await first.updateConfig({ knowledge: "The launch is on Friday." });
+    await receive(first, { id: "m0", prompt: "hi" });
+    reply.mockClear();
     const old = registration();
-    chat.getMetadata.mockResolvedValue({ ...ROOM, listenAll: after });
-    const gadget = await wake();
+    chat.getMetadata.mockResolvedValue({ ...ROOM, bot: { ...ROOM.bot, connectionId: "conn2", listenAll: after } });
+    const gadget = wake();
     await receive(gadget, { prompt: "hi" }, old);
     expect((await gadget.getState()).setup).toMatchObject({ hookRegisteredAt: null, lastDeliveryAt: null, space: { listenAll: after } });
 
@@ -393,14 +532,28 @@ describe("the same conversation connected in the other mode", () => {
     expect(reply).not.toHaveBeenCalled();
     await receive(gadget, { prompt: "hi" });
     expect(reply).toHaveBeenCalledTimes(1);
-    expect((await gadget.getState()).config.knowledge).toBe("The launch is on Friday.");
+    expect(await gadget.getState()).toMatchObject({ config: { knowledge: "The launch is on Friday." }, activityCount: 2 });
   });
 });
 
 describe("the connected conversation", () => {
+  it("stores nothing when it is only read", async () => {
+    await setUp();
+    const put = vi.spyOn(kv, "put").mockClear();
+    await (await settled()).refreshSpaceMetadata();
+    expect(put).not.toHaveBeenCalled();
+  });
+  it("has to be a bot's: any other connection to Google Chat is not taken for one", async () => {
+    const watching = { ...chat, getMetadata: async () => ({ ...ROOM, bot: undefined }) };
+    const gadget = wake({ GOOGLE_CHAT_BOT: watching, LLM: { run } });
+    await expect(gadget.ensureHook()).rejects.toThrow("Connect a Google Chat Bot to this gadget");
+    expect((await gadget.getState()).setup.space).toBeNull();
+    expect(chat.subscribeNewMessages).not.toHaveBeenCalled();
+  });
+
   it("is checked once after each start, for all that arrives", async () => {
     await setUp();
-    const gadget = await wake();
+    const gadget = wake();
     chat.getMetadata.mockClear();
     await Promise.all(["a", "b", "c"].map((id) => receive(gadget, { id, prompt: "hi" })));
     await receive(gadget, { id: "d", prompt: "hi" });
@@ -410,18 +563,17 @@ describe("the connected conversation", () => {
 
   it("is not assumed while it cannot be checked: the delivery fails, and its retry is answered", async () => {
     await setUp();
-    const gadget = await wake();
+    const gadget = wake();
     chat.getMetadata.mockRejectedValueOnce(new Error("503 secret"));
     await expect(receive(gadget, { prompt: "hi" })).rejects.toThrow("Could not check which conversation is connected");
     expect(run).not.toHaveBeenCalled();
-    expect((await gadget.getState()).setup.lastDeliveryAt).toBeNull();
     await receive(gadget, { prompt: "hi" });
     expect(reply).toHaveBeenCalledTimes(1);
   });
 
   it("is needed for an answer: with none connected, a delivery is dropped", async () => {
     await setUp();
-    await receive(await wake({ LLM: { run } }), { prompt: "hi" });
+    await receive(wake({ LLM: { run } }), { prompt: "hi" });
     expect(run).not.toHaveBeenCalled();
     expect(reply).not.toHaveBeenCalled();
   });
@@ -431,7 +583,7 @@ describe("a hook registered again in the same conversation", () => {
   it("shares the first one's id, so that the bot answers through either, and once", async () => {
     await answering();
     const old = registration();
-    const gadget = await wake();
+    const gadget = wake();
     await gadget.setupHook();
     expect(chat.subscribeNewMessages).toHaveBeenCalledTimes(2);
     expect(registration()).toEqual(old);
@@ -449,14 +601,14 @@ describe("a hook registered again in the same conversation", () => {
     chat.getMetadata.mockRejectedValue(new Error("Google is down"));
     await gadget.setupHook();
     expect(registration()).toEqual(old);
-    expect(data.get("replyTimestamps")).toHaveLength(1);
+    expect(room().replyTimestamps).toHaveLength(1);
     expect((await gadget.getState()).setup.space?.name).toBe("Launch room");
   });
 
   it("goes by a refresh that succeeds while its own look at the conversation fails", async () => {
     await answering();
     const old = registration();
-    const gadget = await wake();
+    const gadget = wake();
     const look = Promise.withResolvers<typeof ROOM>();
     chat.getMetadata.mockReturnValueOnce(look.promise);
     const registering = gadget.setupHook();
@@ -464,7 +616,7 @@ describe("a hook registered again in the same conversation", () => {
     look.reject(new Error("Google is down"));
     await registering;
     expect(registration()).toEqual(old);
-    expect(data.get("replyTimestamps")).toHaveLength(1);
+    expect(room().replyTimestamps).toHaveLength(1);
     expect((await gadget.getState()).setup.space?.name).toBe("Launch room");
   });
 
@@ -521,6 +673,16 @@ describe("an @mention", () => {
     expect(dispose).toHaveBeenCalledTimes(2);
   });
 
+  it("is answered knowing only what was said in its thread before it", async () => {
+    const createdAt = new Date("2026-01-01T12:00:00Z");
+    const pages = [[{ info: { id: "m0", text: "Before", cards: [], sender: { name: "Bo", type: "human" } } }], null];
+    const listMessages = vi.fn(async () => ({ next: async () => pages.shift() }));
+    getThread.mockResolvedValue({ thread: { listMessages } });
+    await receive(await setUp(), { prompt: "what now?", createdAt });
+    expect(listMessages).toHaveBeenCalledExactlyOnceWith({ order: "newestFirst", before: createdAt });
+    expect(sentThread()).toEqual([{ sender: "Bo", text: "Before" }]);
+  });
+
   it("is answered even if its thread cannot be read", async () => {
     await receive(await setUp(), { prompt: "hi" });
     expect(getThread).toHaveBeenCalled();
@@ -531,7 +693,7 @@ describe("an @mention", () => {
 describe("a delivery that is repeated", () => {
   it("is answered once, by a gadget that slept in between too", async () => {
     await receive(await setUp(), { prompt: "hi" });
-    await receive(await wake(), { prompt: "hi" });
+    await receive(wake(), { prompt: "hi" });
     expect(reply).toHaveBeenCalledTimes(1);
   });
 
@@ -555,11 +717,11 @@ describe("a delivery that is repeated", () => {
     fail();
     const gadget = await setUp();
     await expect(receive(gadget, { prompt: "hi" })).rejects.toThrow(reason);
-    expect(data.get("seenIds") ?? []).toEqual([]);
+    expect(room().seenIds).toEqual([]);
     expect(await outcomes(gadget)).toEqual([["error", reason]]);
 
     await receive(gadget, { prompt: "hi" });
-    expect(data.get("seenIds")).toEqual(["m1"]);
+    expect(room().seenIds).toEqual(["m1"]);
     expect(await outcomes(gadget)).toEqual([["replied", "Mentioned the bot"], ["error", reason]]);
     // Nothing about the failure was said in the chat, nor what the provider said anywhere.
     expect(reply.mock.calls.every(([text]) => text === "Sure!")).toBe(true);
@@ -576,7 +738,7 @@ describe("an overheard message", () => {
     expect(run).not.toHaveBeenCalled();
     expect(reply).not.toHaveBeenCalled();
     expect(post).not.toHaveBeenCalled();
-    expect(data.get("seenIds")).toEqual(["m1"]);
+    expect(room().seenIds).toEqual(["m1"]);
     expect(await outcomes(gadget)).toEqual([["ignored", "No keyword matched"]]);
   });
 
@@ -621,8 +783,8 @@ describe("a paused bot", () => {
     await receive(gadget, { prompt: "hi" });
     await receive(gadget, { id: "m2", text: "help" });
     expect(await outcomes(gadget)).toEqual([["ignored", "Bot is paused"], ["ignored", "Bot is paused"]]);
-    expect(data.get("seenIds")).toEqual(["m1", "m2"]);
-    expect(data.has("replyTimestamps")).toBe(false);
+    expect(room().seenIds).toEqual(["m1", "m2"]);
+    expect(room().replyTimestamps).toEqual([]);
 
     await gadget.updateConfig({ paused: false });
     await receive(gadget, { prompt: "hi" });
@@ -633,7 +795,7 @@ describe("a paused bot", () => {
 
   it("leaves what arrived while paused unanswered, though it is resumed before the conversation is checked", async () => {
     await (await setUp()).updateConfig({ paused: true });
-    const gadget = await wake();
+    const gadget = wake();
     const look = Promise.withResolvers<typeof ROOM>();
     chat.getMetadata.mockReturnValueOnce(look.promise);
     const received = receive(gadget, { prompt: "hi" });
@@ -643,17 +805,29 @@ describe("a paused bot", () => {
     await received;
     for (const call of [run, reply, post]) expect(call).not.toHaveBeenCalled();
     expect(await outcomes(gadget)).toEqual([["ignored", "Bot is paused"]]);
-    expect(data.get("seenIds")).toEqual(["m1"]);
+    expect(room().seenIds).toEqual(["m1"]);
   });
 
   it("asks for no retry, which could come once it is resumed, when the conversation cannot be checked", async () => {
     await (await setUp()).updateConfig({ paused: true });
-    const gadget = await wake();
+    const gadget = wake();
     chat.getMetadata.mockRejectedValueOnce(new Error("Google is down"));
     await receive(gadget, { prompt: "hi" });
     for (const call of [run, reply, post]) expect(call).not.toHaveBeenCalled();
-    expect((await gadget.getState()).setup.lastDeliveryAt).toBeNull();
     expect(await outcomes(gadget)).toEqual([]);
+  });
+
+  it.each([[[true]], [[true, false]]])("asks for no retry either when it is paused while that is being checked (paused: %j)", async (changes) => {
+    await setUp();
+    const gadget = wake();
+    const look = Promise.withResolvers<typeof ROOM>();
+    chat.getMetadata.mockReturnValueOnce(look.promise);
+    const received = receive(gadget, { prompt: "hi" });
+    await vi.waitFor(() => expect(chat.getMetadata).toHaveBeenCalledTimes(2));
+    for (const paused of changes) await gadget.updateConfig({ paused });
+    look.reject(new Error("Google is down"));
+    await received;
+    for (const call of [run, reply, post]) expect(call).not.toHaveBeenCalled();
   });
 
   it("drops a reply that was being written when it was paused, without counting it", async () => {
@@ -668,7 +842,7 @@ describe("a paused bot", () => {
     await received;
     expect(reply).not.toHaveBeenCalled();
     expect(await outcomes(gadget)).toEqual([["ignored", "Bot is paused"]]);
-    expect(data.get("seenIds")).toEqual(["m1"]);
+    expect(room().seenIds).toEqual(["m1"]);
 
     await gadget.updateConfig({ paused: false });
     await receive(gadget, { id: "m2", text: "help" });
@@ -704,7 +878,7 @@ describe("a paused bot", () => {
     answer.reject(new Error("503"));
     await received;
     expect(await outcomes(gadget)).toEqual([["ignored", "Bot is paused"]]);
-    expect(data.get("seenIds")).toEqual(["m1"]);
+    expect(room().seenIds).toEqual(["m1"]);
 
     await receive(gadget, info);
     expect(run).toHaveBeenCalledTimes(1);
@@ -720,25 +894,25 @@ describe("a paused bot", () => {
     await vi.waitFor(() => expect(run).toHaveBeenCalled());
     await gadget.updateConfig({ paused: true });
     await gadget.updateConfig({ paused: false });
-    vi.spyOn(storage, "put").mockRejectedValueOnce(new Error("Storage is down"));
+    vi.spyOn(kv, "put").mockImplementationOnce(() => { throw new Error("Storage is down"); });
     answer.resolve("Sure!");
     await expect(received).rejects.toThrow("Storage is down");
 
-    await receive(await wake(), { prompt: "hi" });
+    await receive(wake(), { prompt: "hi" });
     expect(run).toHaveBeenCalledTimes(1);
     expect(reply).not.toHaveBeenCalled();
-    expect(data.get("seenIds")).toEqual(["m1"]);
+    expect(room().seenIds).toEqual(["m1"]);
   });
 
   it("never logs a message as ignored once its reply is queued, though storing that fails", async () => {
     const gadget = await setUp();
     reply.mockImplementationOnce(async () => {
       await gadget.updateConfig({ paused: true });
-      vi.spyOn(storage, "put").mockRejectedValueOnce(new Error("Storage is down"));
+      vi.spyOn(kv, "put").mockImplementationOnce(() => { throw new Error("Storage is down"); });
     });
     await expect(receive(gadget, { prompt: "hi" })).rejects.toThrow("Storage is down");
     expect(reply).toHaveBeenCalledTimes(1);
-    expect(await outcomes(gadget)).toEqual([["error", "Storage is down"], ["replied", "Mentioned the bot"]]);
+    expect(await outcomes(gadget)).toEqual([["error", "Storage is down"]]);
   });
 
   it("never logs a message as ignored when posting its reply fails while it is paused", async () => {
@@ -750,11 +924,11 @@ describe("a paused bot", () => {
     await expect(receive(gadget, { prompt: "hi" })).rejects.toThrow("Could not queue Google Chat reply");
     expect(await outcomes(gadget)).toEqual([["error", "Could not queue Google Chat reply"]]);
     // Its reply was on its way, so pausing did not drop it.
-    expect(data.get("seenIds") ?? []).toEqual([]);
+    expect(room().seenIds).toEqual([]);
   });
 
   it("can still be tried in the simulator, which says that it is paused", async () => {
-    const gadget = await wake();
+    const gadget = wake();
     await gadget.updateConfig({ paused: true });
     const notice = { label: "Bot is paused in Google Chat (preview still runs)", passed: "info" };
     expect(await gadget.testMessage({ text: "hi", mode: "mention", inThread: false }))
@@ -777,7 +951,19 @@ describe("the activity log", () => {
     const { activityRevision } = await gadget.getState();
     await gadget.clearActivity();
     expect(await gadget.getState()).toMatchObject({ activityRevision: activityRevision + 1, activityCount: 0 });
-    expect((await (await wake()).getActivityPage()).total).toBe(0);
+    expect((await wake().getActivityPage()).total).toBe(0);
+  });
+
+  it("stays as it is when clearing it cannot be stored, through whatever is stored next", async () => {
+    const gadget = await answering();
+    const before = await gadget.getState();
+    vi.spyOn(kv, "put").mockImplementationOnce(() => { throw new Error("Storage is down"); });
+    await expect(gadget.clearActivity()).rejects.toThrow("Storage is down");
+    expect(await gadget.getState()).toEqual(before);
+    // Stored along with the log.
+    await gadget.updateConfig({ knowledge: "The launch is on Friday." });
+    expect(room()).toMatchObject({ knowledge: "The launch is on Friday.", activity: [{ outcome: "replied" }] });
+    expect((await (await settled()).getActivityPage()).total).toBe(1);
   });
 
   it("is filtered by outcome, and tells a reply in a thread from a message that starts one", async () => {
@@ -804,14 +990,13 @@ describe("a logged message", () => {
 });
 
 describe("testMessage", () => {
-  it("runs the same rules and model, and touches neither Google Chat nor the log", async () => {
-    const touched = vi.fn();
-    const untouchable = new Proxy({}, { get: touched }) as NonNullable<GadgetEnv["GOOGLE_CHAT_BOT"]>;
-    const gadget = await wake({ GOOGLE_CHAT_BOT: untouchable, LLM: { run } });
-    await gadget.updateConfig({ notice: "AI", listening: { mode: "ai" } });
+  it("runs the same rules, notes and model, and leaves Google Chat and the log as they are", async () => {
+    await wake().updateConfig({ knowledge: "Releases are on Tuesdays.", notice: "AI", listening: { mode: "ai" } });
+    const gadget = wake();
 
     expect(await gadget.testMessage({ text: " hi ", mode: "mention", inThread: true }))
       .toMatchObject({ outcome: "replied", replyText: "Sure!", cardOptions: { notice: "AI" }, decisionSteps: [{ passed: true }] });
+    expect(run.mock.lastCall![0].systemPrompt).toContain("Releases are on Tuesdays.");
     run.mockResolvedValueOnce("NO: chatter");
     const ignored = await gadget.testMessage({ text: "hi", mode: "overheard", inThread: false });
     expect(ignored).toMatchObject({ outcome: "ignored", reason: "AI check: chatter", replyText: "" });
@@ -819,7 +1004,7 @@ describe("testMessage", () => {
     run.mockRejectedValueOnce(new Error("503 {\"prompt\":\"secret\"}"));
     expect(await gadget.testMessage({ text: "hi", mode: "mention", inThread: false })).toMatchObject({ outcome: "error", reason: "Model request failed" });
 
-    expect(touched).not.toHaveBeenCalled();
+    for (const call of [chat.subscribeNewMessages, reply, post]) expect(call).not.toHaveBeenCalled();
     expect((await gadget.getActivityPage()).total).toBe(0);
     expect((await gadget.getState()).setup.lastDeliveryAt).toBeNull();
   });
@@ -829,7 +1014,7 @@ describe("testMessage's earlier thread message", () => {
   const input = { text: "What shipped?", mode: "mention" as const, inThread: true, threadContext: " We shipped v2.4. " };
 
   it("is given to the model as the thread, held to its limit", async () => {
-    const gadget = await wake();
+    const gadget = wake();
     const { decisionSteps } = await gadget.testMessage(input);
     expect(sentThread()).toEqual([{ sender: "Teammate", text: "We shipped v2.4." }]);
     expect(decisionSteps.at(-1)).toEqual({ label: "Included earlier thread message", passed: true });
@@ -838,7 +1023,7 @@ describe("testMessage's earlier thread message", () => {
   });
 
   it("is left out, and said to be, when the bot does not read threads", async () => {
-    const gadget = await wake();
+    const gadget = wake();
     await gadget.updateConfig({ includeThreadContext: false });
     const { outcome, decisionSteps } = await gadget.testMessage(input);
     expect(outcome).toBe("replied");
@@ -847,26 +1032,27 @@ describe("testMessage's earlier thread message", () => {
   });
 
   it.each([{ inThread: false }, { threadContext: "  " }])("does not count with %j", async (patch) => {
-    const { decisionSteps } = await (await wake()).testMessage({ ...input, ...patch });
+    const { decisionSteps } = await wake().testMessage({ ...input, ...patch });
     expect(sentThread()).toBeUndefined();
     expect(decisionSteps).toEqual([{ label: "Mentioned the bot", passed: true }]);
   });
 });
 
 describe("what the page asks for", () => {
-  it("opens a page while Google cannot be asked, and asks nothing before there is a hook", async () => {
-    await (await wake()).subscribe(subscriber().delivered);
-    expect(chat.getMetadata).not.toHaveBeenCalled();
+  it("opens a page while Google cannot be asked, and tells it the rest once it can", async () => {
     await setUp();
-    chat.getMetadata.mockRejectedValue(new Error("Google is down"));
+    chat.getMetadata.mockRejectedValueOnce(new Error("Google is down"));
     const { kept, delivered } = subscriber();
-    await (await wake()).subscribe(delivered);
+    const gadget = wake();
+    await gadget.subscribe(delivered);
     await vi.waitFor(() => expect(kept.stateChanged).toHaveBeenCalledTimes(1));
-    expect(kept.stateChanged.mock.lastCall![0].setup).toMatchObject({ hookRegisteredAt: expect.any(Number), space: { name: "Launch room" } });
+    expect(kept.stateChanged.mock.lastCall![0].setup).toMatchObject({ hookRegisteredAt: null, space: null });
+    await gadget.refreshSpaceMetadata();
+    await vi.waitFor(() => expect(kept.stateChanged.mock.lastCall![0].setup).toMatchObject({ hookRegisteredAt: expect.any(Number), space: { name: "Launch room" } }));
   });
 
   it("tells an open page the state at once and on every change, until its lease is disposed", async () => {
-    const gadget = await wake();
+    const gadget = await setUp();
     const { kept, delivered } = subscriber();
     const lease = await gadget.subscribe(delivered);
     await vi.waitFor(() => expect(kept.stateChanged).toHaveBeenCalledTimes(1));
@@ -881,7 +1067,7 @@ describe("what the page asks for", () => {
   });
 
   it("lets go of a page it can no longer reach, and still tells the others", async () => {
-    const gadget = await wake();
+    const gadget = await settled();
     const [gone, open] = [subscriber(), subscriber()];
     gone.kept.stateChanged.mockRejectedValue(new Error("gone"));
     const lease = await gadget.subscribe(gone.delivered);

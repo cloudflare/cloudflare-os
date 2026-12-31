@@ -5,7 +5,7 @@ import app from "../files/client.ts";
 import { defaultConfig, LIMITS, normalizeConfigPatch, sliceActivityPage, TEMPLATES, TEST_SAMPLES } from "../files/lib/bot.ts";
 import type { ActivityEntry, ActivityFilter, ActivityOutcome, BotConfigPatch, GadgetState, GadgetStub, GadgetSubscriber, PreviewInput, PreviewResult, SetupState } from "../files/lib/protocol.ts";
 
-const SPACE = { id: "spaces/A", name: "Launch room", type: "space" as const, url: "https://chat.google.com/room/A", memberCount: 4 };
+const SPACE = { id: "spaces/A", connectionId: "conn1", name: "Launch room", type: "space" as const, url: "https://chat.google.com/room/A", memberCount: 4 };
 const PREVIEW: PreviewResult = { outcome: "replied", reason: "Mentioned the bot", replyText: "Hi", cardOptions: {}, latencyMs: 1234, decisionSteps: [{ label: "Mentioned the bot", passed: true }] };
 
 function fakeGadget(setup: Partial<SetupState> = {}, log: ActivityEntry[] = []) {
@@ -24,7 +24,11 @@ function fakeGadget(setup: Partial<SetupState> = {}, log: ActivityEntry[] = []) 
   const changeUnheard = (config: BotConfigPatch) => {
     state = { ...state, config: normalizeConfigPatch(state.config, config) };
   };
-  const register = () => change({ setup: { ...state.setup, hookRegisteredAt: Date.now(), space: state.setup.space ?? SPACE } });
+  const register = async () => {
+    // It says where it is before it has registered there.
+    if (!state.setup.space) await change({ setup: { ...state.setup, space: SPACE } });
+    await change({ setup: { ...state.setup, hookRegisteredAt: Date.now() } });
+  };
   return {
     /** Those stored. */
     get instructions() {
@@ -145,7 +149,7 @@ const DIRECT = { id: "spaces/D", name: "Direct message", type: "directMessage" a
 /** Set up, with a message that has arrived since. */
 const ACTIVE = { chatConnected: true, modelConnected: true, hookRegisteredAt: 1, lastDeliveryAt: 2, space: SPACE };
 /** What the server sends once it finds another conversation connected in place of the one set up. */
-const STALE: Partial<GadgetState> = { setup: { chatConnected: true, modelConnected: true, hookRegisteredAt: null, lastDeliveryAt: null, space: { ...SPACE, id: "spaces/B" } } };
+const STALE: Partial<GadgetState> = { setup: { chatConnected: true, modelConnected: true, hookRegisteredAt: null, lastDeliveryAt: null, space: { ...SPACE, id: "spaces/B", connectionId: "conn2" } } };
 
 beforeAll(() => {
   Element.prototype.scrollIntoView = () => {};
@@ -205,6 +209,20 @@ describe("setup", () => {
     await open(fakeGadget({ hookRegisteredAt: 1, space }));
     expect($(".turn-on strong").textContent).toBe(title);
     expect($(".turn-on .fine").hidden).toBe(space === DIRECT);
+  });
+
+  it.each<[string, string | undefined, string]>([
+    ["the name its deployment gives it", "cfos-staging", "cfos-staging"],
+    ["its usual name where the connection gives none", undefined, "Cloudflare OS"],
+  ])("calls the app by %s", async (_which, appName, name) => {
+    const gadget = await open(fakeGadget({ hookRegisteredAt: 1, space: { ...SPACE, appName, listenAll: false } }));
+    expect(document.querySelectorAll(".step h3")[1]!.textContent).toBe(`Add the ${name} app (to do now)`);
+    expect(appStep()).toContain(`and add ${name}.`);
+    expect($(".turn-on strong").textContent).toBe(`Answer in Google Chat as the ${name} app`);
+    expect($(".turn-on .fine strong").textContent).toBe(`@${name}`);
+    expect($(".copy-row code").textContent).toBe(`@${name} what can you help me with?`);
+    await gadget.change({ setup: { ...ACTIVE, space: { ...SPACE, appName } } });
+    expect(document.querySelectorAll(".step h3")[1]!.textContent).toBe(`Add the ${name} app (done)`);
   });
 
   it("asks for a hook registered again to be turned on, and still says when a message last arrived", async () => {
@@ -339,17 +357,18 @@ describe("setup", () => {
     expect(status()).toBe("Waiting for first message");
   });
 
-  it.each([[false, true], [true, false]])("registers once more when the room is connected in the other mode (Always listening: %j, then %j)", async (before, after) => {
-    const gadget = await open(fakeGadget({ space: { ...SPACE, listenAll: before } }));
+  it.each([true, false])("tries once more for each connection to the same room, whether the last one worked: %j", async (worked) => {
+    const gadget = await open(worked ? fakeGadget({ space: SPACE }) : unregistrable({ space: SPACE }));
     await settle();
     expect(gadget.ensureHook).toHaveBeenCalledTimes(1);
-    gadget.ensureHook.mockRejectedValueOnce(new Error("Refused"));
-    const switched = { chatConnected: true, modelConnected: true, hookRegisteredAt: null, lastDeliveryAt: null, space: { ...SPACE, listenAll: after } };
-    await gadget.change({ setup: switched });
-    await settle();
-    await gadget.change({ activityRevision: 1 });
-    await settle();
-    expect(gadget.ensureHook).toHaveBeenCalledTimes(2);
+    gadget.ensureHook.mockRejectedValue(new Error("Refused"));
+    const setup = { ...ACTIVE, hookRegisteredAt: null, lastDeliveryAt: null };
+    // The gadget has restarted, and does not say yet what is connected now.
+    for (const space of [null, { ...SPACE, connectionId: "conn2" }, null, { ...SPACE, connectionId: "conn2" }]) {
+      await gadget.change({ setup: { ...setup, space } });
+      await settle();
+    }
+    expect(gadget.ensureHook).toHaveBeenCalledTimes(worked ? 3 : 2);
     expect(setupProblem()).toBe("Refused");
   });
 
@@ -469,10 +488,21 @@ describe("pausing", () => {
 describe("the tabs", () => {
   it.each<[string, Partial<SetupState>, string]>([
     ["Setup while something is not connected", { modelConnected: false, hookRegisteredAt: 1 }, "setup"],
-    ["Setup until the hook is registered", {}, "setup"],
+    ["Setup until the hook is registered", { space: SPACE }, "setup"],
     ["Studio once it is", { hookRegisteredAt: 1 }, "studio"],
   ])("open on %s", async (_when, setup, tab) => {
     await open(fakeGadget(setup));
+    expect(shownTabs()).toEqual([tab]);
+  });
+
+  it.each([
+    ["Studio if the bot turns out to be set up", ACTIVE, "studio"],
+    ["Setup if it does not", undefined, "setup"],
+  ])("open on %s, once the server has found out what is connected", async (_when, found, tab) => {
+    const gadget = unregistrable();
+    if (found) gadget.ensureHook.mockImplementation(() => gadget.change({ setup: found }));
+    await open(gadget);
+    await settle();
     expect(shownTabs()).toEqual([tab]);
   });
 
@@ -952,13 +982,23 @@ describe("the settings", () => {
     });
 
     it("are kept when it is the first one", async () => {
-      const gadget = await open(unregistrable());
+      const gadget = await open(unregistrable({ chatConnected: false }));
       type(notes(), "The launch is on Friday.");
       await gadget.change({ setup: { ...moved.setup, space: SPACE } });
       await saved();
       expect(gadget.updateConfig.mock.calls).toEqual([[{ knowledge: "The launch is on Friday." }, "spaces/A", undefined]]);
       expect(notes().value).toBe("The launch is on Friday.");
     });
+  });
+
+  it("keep the team notes from being written over while it is not known whose they are", async () => {
+    const gadget = await open(unregistrable());
+    expect([notes().disabled, notes().placeholder]).toEqual([true, "Checking connected conversation..."]);
+    await gadget.change({ config: { ...defaultConfig(), knowledge: "The launch is on Friday." }, setup: ACTIVE });
+    expect([notes().disabled, notes().value]).toEqual([false, "The launch is on Friday."]);
+    expect(notes().placeholder).not.toContain("Checking");
+    await gadget.change({ setup: { ...ACTIVE, chatConnected: false, space: null } });
+    expect(notes().disabled).toBe(false);
   });
 
   it("tucks the card and thread options away, and sums them up", async () => {
@@ -1059,6 +1099,35 @@ describe("the simulator", () => {
     expect(card.textContent).toContain("<img src=x onerror=alert(1)>");
     expect([...card.querySelectorAll("a")].map((link) => link.getAttribute("href"))).toEqual(["https://a.example"]);
     expect($(".latency").textContent).toBe("1.2 s");
+  });
+
+  it("signs the card as Google Chat would, and keeps up with the names while it shows", async () => {
+    const gadget = await open(fakeGadget(ACTIVE));
+    await click("Test");
+    type(labelled("Message to try"), "hi");
+    await click("Run preview");
+    const names = () => [$(".chat-from strong").textContent, $(".chat-card header strong").textContent];
+    expect(names()).toEqual(["Cloudflare OS", "Your bot"]);
+    await gadget.change({ setup: { ...ACTIVE, space: { ...SPACE, appName: "cfos-staging", botName: "Release Bot" } } });
+    expect(names()).toEqual(["cfos-staging", "Release Bot"]);
+    await click("Run preview");
+    expect(names()).toEqual(["cfos-staging", "Release Bot"]);
+  });
+
+  it("takes the last result away once another conversation is connected, whose notes and names it does not have", async () => {
+    const gadget = await open(fakeGadget(ACTIVE));
+    await click("Test");
+    type(labelled("Message to try"), "hi");
+    await click("Run preview");
+    button("Edit instructions").focus();
+    // As the gadget restarts, and before it has found out.
+    await gadget.change({ setup: { ...ACTIVE, space: null } });
+    expect(document.querySelector(".chat-card")).not.toBeNull();
+    await gadget.change({ setup: { ...ACTIVE, space: { ...SPACE, id: "spaces/B", connectionId: "conn2" } } });
+    expect(document.querySelector(".chat-card")).toBeNull();
+    expect($(".stage").textContent).toContain("Pick an example or write a message");
+    expect(document.activeElement).toBe(labelled("Message to try"));
+    expect(labelled<HTMLTextAreaElement>("Message to try").value).toBe("hi");
   });
 
   it("shows why an overheard message would be ignored", async () => {
@@ -1458,6 +1527,32 @@ describe("the activity log", () => {
     expect($("#panel-activity .problem").textContent).toBe("");
   });
 
+  it("offers to clear only what has been read, and is on screen", async () => {
+    const entries = [...log];
+    const gadget = fakeGadget(ACTIVE, entries);
+    const read = Promise.withResolvers<ReturnType<typeof sliceActivityPage>>();
+    gadget.getActivityPage.mockReturnValueOnce(read.promise);
+    await open(gadget);
+    await click("Activity");
+    const offered = () => [...document.querySelectorAll("button")].some((each) => !each.closest("[hidden]") && each.textContent.startsWith("Clear"));
+    expect(offered()).toBe(false);
+    read.resolve(sliceActivityPage(log));
+    await settle();
+    expect(offered()).toBe(true);
+
+    // The gadget may restart in another conversation: what is on screen may not be what would be cleared.
+    await click("Clear log");
+    const again = Promise.withResolvers<ReturnType<typeof sliceActivityPage>>();
+    gadget.getActivityPage.mockReturnValueOnce(again.promise);
+    gadget.drop();
+    await settle();
+    expect(offered()).toBe(false);
+    again.resolve(sliceActivityPage([]));
+    await settle();
+    expect(prompts()).toEqual([]);
+    expect(offered()).toBe(false);
+  });
+
   it("is cleared by a second click only", async () => {
     const gadget = await open(fakeGadget({}, log));
     await click("Activity");
@@ -1472,7 +1567,7 @@ describe("the activity log", () => {
 
 describe("the count on the Activity tab", () => {
   it("is of what was logged since the user last looked", async () => {
-    const gadget = await open(fakeGadget({ hookRegisteredAt: 1 }));
+    const gadget = await open(fakeGadget(ACTIVE));
     expect(activityTab()).toBe("Activity");
     await gadget.change({ activityRevision: 2, activityCount: 2 });
     expect(activityTab()).toBe("Activity 2");
@@ -1491,8 +1586,19 @@ describe("the count on the Activity tab", () => {
     expect(activityTab()).toBe("Activity 1");
   });
 
+  it("starts over with the gadget, once it has found out whose log it is", async () => {
+    const gadget = await open(fakeGadget(ACTIVE));
+    await gadget.change({ activityRevision: 9, activityCount: 9 });
+    expect(activityTab()).toBe("Activity 9");
+    await gadget.change({ setup: { ...ACTIVE, space: null }, activityRevision: 0, activityCount: 0 });
+    await gadget.change({ setup: ACTIVE, activityRevision: 1, activityCount: 9 });
+    expect(activityTab()).toBe("Activity");
+    await gadget.change({ activityRevision: 2, activityCount: 10 });
+    expect(activityTab()).toBe("Activity 1");
+  });
+
   it("starts at nothing however long the log is, and goes with the log when it is cleared", async () => {
-    const gadget = fakeGadget({ hookRegisteredAt: 1 });
+    const gadget = fakeGadget(ACTIVE);
     await open(gadget);
     await gadget.change({ activityRevision: 40, activityCount: 40 });
     await open(gadget);

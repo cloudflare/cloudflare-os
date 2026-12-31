@@ -31,6 +31,13 @@ const chatData = (prompt: string): unknown => {
   return JSON.parse(blocks[1]!);
 };
 
+describe("the settings to start with", () => {
+  it("ask no model about a message that no keyword matches", () => {
+    expect(evaluate(defaultConfig(), "lunch at noon?")).toMatchObject({ action: "ignore", reason: "No keyword matched" });
+    expect(evaluate(defaultConfig(), "can someone help me?").action).toBe("reply");
+  });
+});
+
 describe("templates", () => {
   // Or the page would take one it has just filled in for the user's own edit.
   it.each(TEMPLATES)("$title is stored just as it is written", ({ instructions }) => {
@@ -75,6 +82,12 @@ describe("prompts", () => {
   it("leave the length of replies to the instructions, and keep them short otherwise", () => {
     const prompt = buildSystemPrompt(normalizeConfigPatch(defaultConfig(), { instructions: "Write long essays." }));
     expect(prompt).toMatch(/^Write long essays\.\n[^]*Keep replies short unless the instructions above ask for more detail\./);
+  });
+
+  it("say how to reply in bullets alone, with no note to whoever edits this gadget among them", () => {
+    const [, rules] = buildSystemPrompt(defaultConfig()).split("\n# How to reply\n");
+    expect(rules!.split("\n").filter((line) => !line.startsWith("- "))).toEqual([]);
+    expect(rules).toContain("- You have no tools,");
   });
 
   it("set the team notes apart from the instructions, and leave them out when there are none", () => {
@@ -150,9 +163,40 @@ describe("evaluateOverheard", () => {
     expect(evaluate(listening({ mode: "keywords", keywords: ["deploy", "on call", "c++"] }), text).action).toBe(action);
   });
 
-  it("finds a keyword inside a script written without spaces", () => {
-    const deploy = "\u90e8\u7f72";
-    expect(evaluate(listening({ mode: "keywords", keywords: [deploy] }), `\u8bf7${deploy}\u4e00\u4e0b`).action).toBe("reply");
+  it.each([
+    ["s\u00ed", "S\u00ed", "reply"],
+    ["s\u00ed", "\u00a1s\u00ed!", "reply"],
+    ["s\u00ed", "s\u00edlabas", "ignore"],
+    ["s\u00ed", "as\u00ed", "ignore"],
+    ["caf\u00e9", "caf\u00e9?", "reply"],
+    ["caf\u00e9", "CAF\u00c9", "reply"],
+    ["caf\u00e9", "cafeter\u00eda", "ignore"],
+    ["caf", "caf\u00e9", "ignore"],
+    ["\u00fcber", "\u00fcberall", "ignore"],
+    // However either is composed: a letter with its accent, or followed by it.
+    ["si\u0301", "s\u00ed", "reply"],
+    ["s\u00ed", "si\u0301", "reply"],
+    ["si", "si\u0301", "ignore"],
+    // Cyrillic and Greek.
+    ["\u043a\u043e\u0434", "\u041a\u041e\u0414?", "reply"],
+    ["\u043a\u043e\u0434", "\u043a\u043e\u0434\u044b", "ignore"],
+    ["\u03bd\u03b1\u03b9", "\u03bd\u03b1\u03b9!", "reply"],
+    ["\u03bd\u03b1\u03b9", "\u03b5\u03af\u03bd\u03b1\u03b9", "ignore"],
+    ["on-call/ops", "ask on-call/ops", "reply"],
+  ])("looks for the keyword %j as a whole word in %j: %s", (keyword, text, action) => {
+    expect(evaluate(listening({ mode: "keywords", keywords: [keyword] }), text).action).toBe(action);
+  });
+
+  it.each([
+    ["Han", "\u90e8\u7f72", "\u8bf7\u90e8\u7f72\u4e00\u4e0b"],
+    ["Hiragana", "\u3066\u3059\u3068", "\u3053\u306e\u3066\u3059\u3068\u3092"],
+    ["Katakana ending in a long vowel", "\u30b5\u30fc\u30d0\u30fc", "\u65b0\u30b5\u30fc\u30d0\u30fc2\u53f0"],
+    ["Thai", "\u0e0a\u0e48\u0e27\u0e22", "\u0e02\u0e2d\u0e0a\u0e48\u0e27\u0e22\u0e14\u0e49\u0e27\u0e22"],
+    ["Latin beside Han", "API", "\u8bf7\u770bAPI\u6587\u6863"],
+    ["an emoji with a variation selector", "\u2764\ufe0f", "\u2764\ufe0fthanks"],
+    ["a word beside such an emoji", "thanks", "\u2764\ufe0fthanks"],
+  ])("finds a keyword with no space around it where none is needed: %s", (_script, keyword, text) => {
+    expect(evaluate(listening({ mode: "keywords", keywords: [keyword] }), text).action).toBe("reply");
   });
 
   it("asks the AI in ai mode, and where no keyword matched in keywords_or_ai mode", () => {

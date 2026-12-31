@@ -206,6 +206,7 @@ export function longText(label: string, max: number, hint: string, onInput: (val
   });
   return {
     element: el("span", { class: "field" }, [input, notice, el("small", { id }, hint)]),
+    input,
     count: count.element,
     /** Shows `value`, unless the user is typing here and it is not `forced`. */
     set(value: string, forced = false) {

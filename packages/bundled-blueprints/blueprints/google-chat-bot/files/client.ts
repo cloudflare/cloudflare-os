@@ -170,6 +170,8 @@ function start(gadget: GadgetStub, host: GadgetHost | undefined): { ready: Promi
   let draft: ConfigDraft | undefined;
   let closed = false;
   let update = (): void => {};
+  /** Has the log read again, as the gadget may have restarted, and its revisions with it. */
+  let rereadLog = (): void => {};
 
   // The one way state reaches the page: every change, this page's own included, comes back here.
   const apply = (next: GadgetState): void => {
@@ -186,7 +188,7 @@ function start(gadget: GadgetStub, host: GadgetHost | undefined): { ready: Promi
   let tab: TabId | undefined;
   /** The log's revision when the user last had Activity open, or opened the page. */
   let seenRevision: number | undefined;
-  /** The conversation and mode the page last registered the hook for by itself: each gets one try. */
+  /** The connection the page is registering a hook for by itself, or could not, or "" while it is not known which: each gets one try. */
   let autoRegisteredFor: string | undefined;
   let tabs: ReturnType<typeof createTabs>;
   let simulator: ReturnType<typeof createSimulator>;
@@ -216,12 +218,15 @@ function start(gadget: GadgetStub, host: GadgetHost | undefined): { ready: Promi
         simulator.load(message);
       },
     });
+    rereadLog = activity.reread;
     /** Counts on the Activity tab what was logged since the user last looked. */
     const countUnread = () => {
-      const { activityRevision, activityCount } = state;
-      if (tab === "activity" || seenRevision === undefined) seenRevision = activityRevision;
+      const { activityRevision, activityCount, setup: { space } } = state;
+      // Counting starts once it is known whose log it is, and starts over if the gadget does.
+      if (!space) seenRevision = undefined;
+      else if (tab === "activity" || seenRevision === undefined || activityRevision < seenRevision) seenRevision = activityRevision;
       // No more than the log holds, as clearing it is a change too.
-      const unread = Math.min(activityCount, activityRevision - seenRevision);
+      const unread = seenRevision === undefined ? 0 : Math.min(activityCount, activityRevision - seenRevision);
       tabs.setBadge("activity", unread > 9 ? "9+" : unread > 0 ? String(unread) : "");
     };
     tabs = createTabs({
@@ -250,14 +255,20 @@ function start(gadget: GadgetStub, host: GadgetHost | undefined): { ready: Promi
       countUnread();
       // Where the page opens, and where it goes if the bot turns out to need setting up again, as when
       // the server has just found another conversation connected.
-      const useful = setupPhase(state.setup) === "needsSetup" ? "setup" : tab ?? "studio";
+      const { chatConnected, modelConnected, hookRegisteredAt, space } = state.setup;
+      // The server tells of a hook only once it knows the conversation, so until then none may be missing.
+      const checking = chatConnected && modelConnected && !space;
+      const useful = setupPhase(state.setup) === "needsSetup" && !checking ? "setup" : tab ?? "studio";
       if (useful !== tab) tabs.suggest(useful);
 
-      const { chatConnected, hookRegisteredAt, space } = state.setup;
-      const connection = `${space?.id}:${space?.listenAll}`;
-      if (chatConnected && hookRegisteredAt === null && autoRegisteredFor !== connection) {
+      const connection = space?.connectionId ?? autoRegisteredFor ?? "";
+      // Once there is a hook, one found missing later is of another connection, which gets a try too.
+      if (hookRegisteredAt !== null) autoRegisteredFor = undefined;
+      else if (chatConnected && autoRegisteredFor !== connection) {
         autoRegisteredFor = connection;
-        void setup.autoRegister();
+        void setup.autoRegister().then(() => {
+          if (state.setup.hookRegisteredAt === null && tab !== "setup") tabs.suggest("setup");
+        });
       }
     };
   }
@@ -277,6 +288,7 @@ function start(gadget: GadgetStub, host: GadgetHost | undefined): { ready: Promi
           if (granted === undefined || granted !== lease) return;
           lease = undefined;
           granted[Symbol.dispose]();
+          rereadLog();
           void subscribe(onState);
         }));
         if (closed || released) granted[Symbol.dispose]();

@@ -5,6 +5,7 @@ import { el } from "@gadgets/bundled-blueprints/libraries/ui/client";
 import { LIMITS, TEST_SAMPLES } from "./bot.ts";
 import { button, card, columns, emblem, field, icon, isBusy, linkButton, messageOf, pageHead, problemLine, segmented, setBusy, setHidden } from "./dom.ts";
 import type { PreviewInput, PreviewResult, SpaceSummary } from "./protocol.ts";
+import { DEFAULT_APP_NAME } from "./setup.ts";
 
 /* ---- The Markdown a card shows ---- */
 
@@ -67,14 +68,17 @@ function renderMarkdown(text: string): Node[] {
 
 /* ---- The card, or why there is none ---- */
 
+/** The names on a card, which stay up to date while it shows. */
+type CardNames = { app: HTMLElement; bot: HTMLElement };
+
 /** A reply as Google Chat draws a Chat app's card (cardsV2). */
-function chatCard({ replyText, cardOptions: { heading, notice } }: PreviewResult): HTMLElement {
+function chatCard({ replyText, cardOptions: { heading, notice } }: PreviewResult, names: CardNames): HTMLElement {
   return el("div", { class: "chat-message" }, [
     emblem("small"),
     el("div", { class: "chat-main" }, [
-      el("p", { class: "chat-from" }, [el("strong", {}, "Cloudflare OS"), el("span", { class: "app-tag" }, "App"), el("span", {}, "Now")]),
+      el("p", { class: "chat-from" }, [names.app, el("span", { class: "app-tag" }, "App"), el("span", {}, "Now")]),
       el("div", { class: "chat-card" }, [
-        el("header", {}, [emblem("tiny"), el("strong", {}, "Your bot")]),
+        el("header", {}, [emblem("tiny"), names.bot]),
         el("div", { class: "chat-body" }, [
           heading ? el("p", { class: "chat-heading" }, heading.title) : null,
           el("div", { class: "markdown" }, renderMarkdown(replyText)),
@@ -85,8 +89,8 @@ function chatCard({ replyText, cardOptions: { heading, notice } }: PreviewResult
   ]);
 }
 
-function outcome(result: PreviewResult): HTMLElement {
-  if (result.outcome === "replied") return chatCard(result);
+function outcome(result: PreviewResult, names: CardNames): HTMLElement {
+  if (result.outcome === "replied") return chatCard(result, names);
   const failed = result.outcome === "error";
   // The last of the steps listed under this often says why already.
   const told = result.decisionSteps.at(-1)?.label === result.reason;
@@ -115,9 +119,12 @@ export function createSimulator(run: (input: PreviewInput) => Promise<PreviewRes
   /** Whether the user picked the mode, which then no longer follows the connection's. */
   let modeChosen = false;
   let space: SpaceSummary | null = null;
+  /** The conversation last known, which stays while the server checks which is connected. */
+  let spaceId: string | undefined;
   /** Grows with every run and every change to the message, so that a result is only ever shown beside what it is of. */
   let runSeq = 0;
 
+  const names: CardNames = { app: el("strong"), bot: el("strong") };
   const problem = problemLine();
   const input = el("textarea", { rows: 6, "aria-label": "Message to try", placeholder: "Write a message to the bot", oninput: () => discard() });
   const inThread = el("input", { type: "checkbox", onchange: () => {
@@ -189,7 +196,7 @@ export function createSimulator(run: (input: PreviewInput) => Promise<PreviewRes
     try {
       const result = await run(message);
       if (seq !== runSeq) return;
-      stage.replaceChildren(outcome(result), trace(result));
+      stage.replaceChildren(outcome(result, names), trace(result));
       if (result.outcome === "replied") stage.append(linkButton("Edit instructions", () => onTune("studio")));
       else if (result.outcome === "ignored" && message.mode === "overheard") stage.append(linkButton("Adjust listening rules", () => onTune("listening")));
     } catch (error) {
@@ -222,7 +229,17 @@ export function createSimulator(run: (input: PreviewInput) => Promise<PreviewRes
     content,
     prompt: () => input.value,
     update(nextSpace: SpaceSummary | null) {
+      if (spaceId && nextSpace && nextSpace.id !== spaceId) {
+        // It was written with the last conversation's notes, and under its names.
+        if (stage.contains(document.activeElement)) input.focus({ preventScroll: true });
+        discard();
+      }
       space = nextSpace;
+      spaceId = space?.id ?? spaceId;
+      for (const [label, name] of [[names.app, space?.appName || DEFAULT_APP_NAME], [names.bot, space?.botName || "Your bot"]] as const) {
+        // Only when it changed, as a screen reader says what does on the stage.
+        if (label.textContent !== name) label.textContent = name;
+      }
       setHidden(modes.element, space?.type === "directMessage", input);
       const usual = space?.listenAll ? "overheard" : "mention";
       setMode(modeChosen ? mode : usual);
