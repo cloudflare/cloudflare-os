@@ -49,7 +49,7 @@ import {
   validateChatSpaceId, validateChatThreadId, validateChatWindow, type ChatSpaceRaw,
 } from "./chat-api";
 import { botReplyCard, requireCardFits, validatePostOptions } from "./chat-app-cards";
-import { chatAppConfigured, chatAppTokens, type ChatAppEnv } from "./chat-app";
+import { chatAppConfigured, chatAppName, chatAppTokens, type ChatAppEnv } from "./chat-app";
 import { GOOGLE_CHAT_APP_SPACE_RESOURCE } from "./resources";
 import {
   ChatAction, ChatNewConversation, ChatQueuedAttachment, ChatSendMessageAction, PendingChatAction, chatActionSpaceName,
@@ -534,12 +534,15 @@ type ChatContext = {
             options: ChatSubscribeOptions): Promise<void>;
   /**
    * Set on a Chat bot connection, whose writes go through `api` as the Chat app, each message a
-   * card headed by `displayName` and, when known, `ownerName`. Reads still use the connected user's
-   * `ChatContext.api`. `queued` tells the conversation's driver, best effort, that the post
-   * `actionId` was queued for approval (see ChatHookDriver.queued()).
+   * card headed by `displayName` and, when known, `ownerName`; people @mention it as `appName`.
+   * Reads still use the connected user's `ChatContext.api`. `queued` tells the conversation's
+   * driver, best effort, that the post `actionId` was queued for approval (see
+   * ChatHookDriver.queued()). `listenAll` is set when its hook receives every message in a room
+   * rather than only @mentions.
    */
   readonly app?: {
-    api: ChatApi; displayName: string; ownerName?: string; connectionId: string; credentialsId?: string;
+    api: ChatApi; appName: string; displayName: string; ownerName?: string; connectionId: string; credentialsId?: string;
+    readonly listenAll: boolean;
     /** Refuses once the connected user's credentials were replaced, or no longer grant the connection. */
     checkAccess(): Promise<void>;
     queued(spaceName: string, threadName: string | undefined, queuedAt: number, messageId: string | undefined,
@@ -1422,7 +1425,16 @@ class ChatSpaceImpl extends ChatRpcTarget implements ChatSpace {
       "Read Google Chat conversation metadata",
       `Read the name, type, and description of ${spaceLabel(info)}.`,
       spaceSubresources([this.#spaceName]));
-    return info;
+    const { app } = this.ctx;
+    if (!app) return info;
+    return {
+      ...info,
+      bot: {
+        connectionId: app.connectionId, appName: app.appName, botName: app.displayName,
+        slug: chatBotSlug(app.displayName),
+        ...(info.type !== "directMessage" ? { listenAll: app.listenAll } : {}),
+      },
+    };
   }
 
   async getCurrentUser(): Promise<ChatUser> {
@@ -2262,8 +2274,8 @@ export class GoogleChatGatekeeperImpl
     // Before the queue is duplicated, so that an app switched off leaves no duplicate behind.
     const ownerName = self.name?.replace(/\s+/g, " ").trim() || undefined;
     const appContext: ChatContext["app"] = app && {
-      api: this.#appApi(), ...(ownerName ? { ownerName } : {}),
-      displayName: app.displayName, connectionId: this.#connectionId(),
+      api: this.#appApi(), appName: chatAppName(this.env), ...(ownerName ? { ownerName } : {}),
+      displayName: app.displayName, connectionId: this.#connectionId(), listenAll: !!app.listenAll,
       // The credentials `self` was confirmed under, read together with it.
       credentialsId: this.#tokenCredentialsId, checkAccess: this.#checkCredentials,
       queued: (spaceName, threadName, queuedAt, messageId, actionId) => this.#tellDriver(spaceName,
@@ -2318,12 +2330,13 @@ export class GoogleChatGatekeeperImpl
       } : {}),
       delivery,
     } });
+    const appName = chatAppName(this.env);
     if (app?.listenAll) {
       const who = allowedAskers === undefined ? "anyone in that conversation" : appAskers(allowedAskers, self.id);
       await queue.bindHook(controller, hook, {
         title: "Listen to every message in a Google Chat conversation",
         description: `Call this hook with every new message in ${spaceName} from ${who}, not just those that @mention ` +
-          "the Cloudflare OS app. It can read that conversation as you and reply as the app, signed " +
+          `the ${appName} app. It can read that conversation as you and reply as the app, signed ` +
           `"${app.displayName}". Replies follow this workspace's approval policy, so they may post without your ` +
           "review. The app posts no automatic status messages for it, even while a reply waits for your approval.",
       });
@@ -2331,8 +2344,8 @@ export class GoogleChatGatekeeperImpl
     }
     if (app) {
       await queue.bindHook(controller, hook, {
-        title: "Answer in Google Chat as the Cloudflare OS app",
-        description: `Call this hook with each message that @mentions the Cloudflare OS app in ${spaceName}, ` +
+        title: `Answer in Google Chat as the ${appName} app`,
+        description: `Call this hook with each message that @mentions the ${appName} app in ${spaceName}, ` +
           `or is sent to it directly there, from ${allowedAskers === undefined
             ? "anyone in that conversation" : `${appAskers(allowedAskers, self.id)} in that conversation`}. ` +
           "It can read that conversation as you and queue replies as the app, signed " +

@@ -19,6 +19,9 @@ declare module "cloudflare:workers" {
   }
 }
 
+/** The bundled blueprints offered as output formats: the rest are templates, with no `output`. */
+const BUNDLED_FORMATS = BUNDLED_BLUEPRINTS.filter(entry => entry.output);
+
 function readBlueprintFile(entry: (typeof BUNDLED_BLUEPRINTS)[number], filename: string): string {
   return new Map(entry.files).get(filename) ?? "";
 }
@@ -150,6 +153,7 @@ describe("bundled blueprints", () => {
       // The manifest's declaration is written into the installed blueprint, so from here on the
       // blueprint declares its own format like any other.
       expect(record.metadata.output).toEqual(entry.output);
+      expect(Object.hasOwn(record.metadata, "output")).toBe(entry.output !== undefined);
       // ...and it survives the same validation an uploaded archive's would.
       expect(sanitizeBlueprintOutput(record.metadata.output)).toEqual(entry.output);
       // What that workspace did supply is the rest of the manifest.
@@ -264,7 +268,7 @@ describe("bundled blueprints", () => {
   });
 
   it("ships print layouts for every standard output format", () => {
-    for (let entry of BUNDLED_BLUEPRINTS) {
+    for (let entry of BUNDLED_FORMATS) {
       expect(readBlueprintFile(entry, "client.js"), entry.blueprintId)
         .toContain("@media print");
     }
@@ -305,7 +309,7 @@ describe("bundled blueprints", () => {
       ],
     };
 
-    for (let entry of BUNDLED_BLUEPRINTS) {
+    for (let entry of BUNDLED_FORMATS) {
       let serverCode = readBlueprintFile(entry, "server.js");
       expect(exportsName(serverCode, "ExportHandler"),
         `${entry.blueprintId}: server.js exports ExportHandler`).toBe(true);
@@ -360,15 +364,15 @@ describe("bundled blueprints", () => {
   // Curated text is the input most likely to be edited -- it is the whole point of keeping it in a
   // text file -- and an edit that doesn't reach deployments which already installed would be
   // invisible: the build succeeds and the old wording stays put.
-  it.skipIf(BUNDLED_BLUEPRINTS.length === 0)(
+  it.skipIf(BUNDLED_FORMATS.length === 0)(
       "changes the manifest version when curated presentation changes, with no revision bump", () => {
-    let entry = BUNDLED_BLUEPRINTS[0];
+    let entry = BUNDLED_FORMATS[0];
     let before = bundledBlueprintsManifestVersion();
 
     for (let mutate of [
       () => { entry.description += " Now with more detail."; },
       () => { entry.title += " (Beta)"; },
-      () => { entry.output = {...entry.output, noun: "Document"}; },
+      () => { entry.output = {...entry.output!, noun: "Document"}; },
     ]) {
       let restore = {...entry};
       try {

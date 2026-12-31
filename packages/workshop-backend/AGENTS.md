@@ -14,9 +14,9 @@ process lifetimes belong to the gatekeeper.
 ## Bundled blueprints
 
 The backend installs the **bundled blueprints** from `@gadgets/bundled-blueprints` on a deployment's
-first `/api` request, and offers them as the deployment's standard output formats.
-`scripts/build-bundled-blueprints.ts` generates the gitignored `src/generated/bundled-blueprints.ts`
-they are installed from, which holds each blueprint's manifest and built files
+first `/api` request, features them, and offers those that declare an `output` as the deployment's
+standard output formats. `scripts/build-bundled-blueprints.ts` generates the gitignored
+`src/generated/bundled-blueprints.ts` they are installed from, which holds each blueprint's manifest and built files
 (`BUNDLED_BLUEPRINTS_DIR` overrides the source directory), so `build` and `test` both run the
 generator first; `pnpm import:bundled-blueprint` updates or adds a blueprint from a Workshop export,
 of either `.gadget` version.

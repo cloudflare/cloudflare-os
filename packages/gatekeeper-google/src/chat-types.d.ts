@@ -39,6 +39,26 @@ export type ChatPerson = {
 /** The kind of Google Chat conversation. */
 export type ChatSpaceType = "space" | "groupChat" | "directMessage";
 
+/** The bot a Google Chat Bot connection makes of its gadget. */
+export type ChatBotInfo = {
+  /**
+   * Stable opaque ID of this Chat bot connection. It changes whenever the connection is replaced,
+   * which is how its conversation, listening mode, bot name, or allowlist changes.
+   */
+  connectionId: string;
+  /** Display name of the deployment's Google Chat app, which people `@mention`, e.g. "Cloudflare OS". */
+  appName: string;
+  /** Display name this bot signs its reply cards with. */
+  botName: string;
+  /** The `slug:` prefix, without its colon, that addresses this bot directly in a conversation. Its hook registers the same slug. */
+  slug: string;
+  /**
+   * In a room, whether the connection receives every message (`true`, Always listening) or only
+   * `@mention`s (`false`). Omitted in a direct message, where every message goes to the bot.
+   */
+  listenAll?: boolean;
+};
+
 /** Metadata about a Google Chat space, group chat, or direct message. */
 export type ChatSpaceInfo = {
   /** Opaque conversation ID, such as `spaces/AAAA1234`. */
@@ -76,6 +96,11 @@ export type ChatSpaceInfo = {
    * return more entries than this: it also lists Chat apps, invited members, and Google Groups.
    */
   memberCount?: number;
+  /**
+   * The bot this connection is. Present only in `ChatSpace.getMetadata()` results on a Google Chat
+   * Bot connection, and omitted on ordinary user Chat connections.
+   */
+  bot?: ChatBotInfo;
 };
 
 /** A listing result: space metadata plus a capability for that space. */
