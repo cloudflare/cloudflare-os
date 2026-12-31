@@ -151,6 +151,8 @@ export class SchemaReader {
         kept.properties = Object.fromEntries(Object.entries(value as Node).map(([name, field]) => [name, this.read(field)]));
       } else if (key === "items" || key === "not") kept[key] = this.read(value);
       else if (key === "additionalProperties" || key === "unevaluatedProperties") {
+        // Beside each other, `additionalProperties` decides: it leaves no field for the other to see.
+        if (key === "unevaluatedProperties" && Object.hasOwn(node, "additionalProperties")) continue;
         // Beside other schemas it leaves out the fields those describe, which `additionalProperties`
         // does not. An answer is not checked, so there it only has to be looked through.
         if (key === "unevaluatedProperties" && composed && this.#strict) {
@@ -160,7 +162,7 @@ export class SchemaReader {
           if (!plain) this.#problem("the gate cannot check unevaluatedProperties beside other schemas");
           continue;
         }
-        kept.additionalProperties ??= typeof value === "boolean" ? value
+        kept.additionalProperties = typeof value === "boolean" ? value
           : isNode(value) && Object.keys(value).length === 0 ? true : this.read(value);
       } else if (["allOf", "anyOf", "oneOf"].includes(key)) kept[key] = (value as unknown[]).map(part => this.read(part));
       else if (!IGNORED.test(key) && this.#strict) this.#problem(`the gate cannot check the schema keyword "${key}"`);
@@ -340,6 +342,8 @@ function withoutEncoded(
 /** Whether a field added to an object of `schema` leaves it one, whatever parts it is made of. */
 function takesMore(schema: JsonSchema, definitions: Record<string, JsonSchema>): boolean {
   if (schema.type !== undefined && schema.type !== "object") return false;
+  // Counted with the added fields, a body could pass that is too small once they are taken out again.
+  if (schema.minProperties !== undefined || schema.maxProperties !== undefined) return false;
   return [...(schema.allOf ?? []), ...(schema.anyOf ?? []), ...(schema.oneOf ?? [])].map(part => resolveSchema(part, definitions))
     .every(part => part.additionalProperties !== false && takesMore(part, definitions));
 }
@@ -350,7 +354,7 @@ function withUnsent(
 ): CompiledRoute["body"] {
   const schema = resolveSchema(body?.schema ?? { type: "object" }, definitions);
   const { named } = fieldsOf(schema, definitions);
-  if (!takesMore(schema, definitions)) problem("unsent needs a body that is an object, with no part that allows only its own fields");
+  if (!takesMore(schema, definitions)) problem("unsent needs a body that is an object, with no part that allows only its own fields or counts them");
   for (const name of Object.keys(unsent)) {
     if (named.has(name)) problem(`unsent.${name} is a field the API takes, so leaving it out would change the request`);
   }
@@ -361,7 +365,7 @@ function withUnsent(
 /** Whether some value of `schema` can be written as text, or where `list` says so as a list of texts. */
 function isText(schema: JsonSchema, definitions: Record<string, JsonSchema>, list: boolean): boolean {
   const { type, properties, items, allOf = [], anyOf = [], oneOf = [] } = resolveSchema(schema, definitions);
-  if (type === "object" || properties) return false;
+  if (type === "object" || type === "null" || properties) return false;
   if (type === "array") return list && (items === undefined || isText(items, definitions, false));
   const some = (parts: readonly JsonSchema[]): boolean => parts.length === 0 || parts.some(part => isText(part, definitions, list));
   return allOf.every(part => isText(part, definitions, list)) && some(anyOf) && some(oneOf);

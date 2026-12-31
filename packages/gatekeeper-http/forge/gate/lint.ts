@@ -1,6 +1,6 @@
 /** Fails the build when a policy and an API's description disagree, or a decision was left out. */
 
-import { bindingNames, bindSources, SENSITIVE_NAME, type AnyPolicy } from "../../src/policy.ts";
+import { bindingNames, bindSources, SENSITIVE_NAME, type AnyPolicy, type Subresource } from "../../src/policy.ts";
 import type { CompiledRoute } from "../../src/routes.ts";
 import { textProblem, type JsonSchema } from "../../src/schema.ts";
 import type { Compiled } from "./compile.ts";
@@ -12,6 +12,15 @@ const resolve = (schema: JsonSchema, definitions: Definitions): JsonSchema => {
   return schema;
 };
 const partsOf = ({ allOf = [], anyOf = [], oneOf = [] }: JsonSchema): JsonSchema[] => [...allOf, ...anyOf, ...oneOf];
+
+/** Whether a value can only be `true`, `false` or `null`, which is a flag and no secret. */
+function isFlag(schema: JsonSchema, definitions: Definitions, depth = 0): boolean {
+  const s = resolve(schema, definitions);
+  if (s.type !== undefined) return s.type === "boolean";
+  if (s.enum) return s.enum.some(one => one !== null) && s.enum.every(one => one === null || typeof one === "boolean");
+  const parts = partsOf(s).filter(part => resolve(part, definitions).type !== "null");
+  return depth < 8 && parts.length > 0 && parts.every(part => isFlag(part, definitions, depth + 1));
+}
 
 /** Whether a schema, any it is made of, or the entries it holds are marked never sent, or secret. */
 function isMarked(schema: JsonSchema, definitions: Definitions, seen = new Set<JsonSchema>()): boolean {
@@ -27,8 +36,8 @@ function isMarked(schema: JsonSchema, definitions: Definitions, seen = new Set<J
  * and so should never have sent, or `x-forge-sensitive`. Each has its path, and its name apart from
  * that, since a name can hold dots. A schema that holds itself is walked once.
  */
-export function sensitivePaths(schema: JsonSchema, definitions: Definitions): { path: string; name: string }[] {
-  const found = new Map<string, { path: string; name: string }>();
+export function sensitivePaths(schema: JsonSchema, definitions: Definitions): { path: string; name: string; flag: boolean }[] {
+  const found = new Map<string, { path: string; name: string; flag: boolean }>();
   const walk = (at: string, node: JsonSchema, inside: readonly string[]): void => {
     if (node.$ref !== undefined) {
       if (inside.includes(node.$ref)) return;
@@ -37,9 +46,9 @@ export function sensitivePaths(schema: JsonSchema, definitions: Definitions): { 
     const s = resolve(node, definitions);
     for (const [name, field] of Object.entries(s.properties ?? {})) {
       const path = at === "" ? name : `${at}.${name}`;
-      const resolved = resolve(field, definitions);
+      const flag = isFlag(field, definitions);
       // A flag such as `has_password` holds no credential.
-      if (isMarked(field, definitions) || (SENSITIVE_NAME.test(name) && resolved.type !== "boolean")) found.set(JSON.stringify([path, name]), { path, name });
+      if (isMarked(field, definitions) || (SENSITIVE_NAME.test(name) && !flag)) found.set(JSON.stringify([path, name]), { path, name, flag });
       walk(path, field, inside);
     }
     if (s.items) walk(`${at}[]`, s.items, inside);
@@ -77,7 +86,7 @@ function unsendable(schema: JsonSchema, definitions: Definitions): string[] {
 }
 
 /** Whether a schema describes a value at `path`, and whether every way there promises one. */
-function lookUp(schema: JsonSchema, path: string, definitions: Definitions): "missing" | "nullable" | "present" {
+function lookUp(schema: JsonSchema, path: string, definitions: Definitions): "missing" | "nullable" | "present" | "no ID" {
   let at = [schema];
   let nullable = false;
   const expand = (node: JsonSchema, depth = 0): JsonSchema[] => {
@@ -91,7 +100,8 @@ function lookUp(schema: JsonSchema, path: string, definitions: Definitions): "mi
         : typeof s.additionalProperties === "object" ? [s.additionalProperties] : []);
     if (at.length === 0) return "missing";
   }
-  at.forEach(node => expand(node));
+  const ends = at.flatMap(node => expand(node));
+  if (ends.every(s => s.type ? ["object", "array", "boolean", "null"].includes(s.type) : s.properties || s.items || partsOf(s).length > 0)) return "no ID";
   return nullable ? "nullable" : "present";
 }
 
@@ -106,6 +116,7 @@ const UNNAMED = "its whole answer, or each entry in it, is marked as a credentia
 /** Every way `policy` fails to fit what was compiled, each naming its route. Adds hints to `compiled.notes`. */
 export function lint(policy: AnyPolicy, { routes, testing, refusals, operations, problems: found, notes }: Compiled): string[] {
   const problems = [...found];
+  if (!/^https:/i.test(policy.baseUrl)) problems.push(`baseUrl has to be https: every request to it carries the credentials`);
   const required = new Set(bindingNames(policy).filter(one => one.required).map(({ name }) => name));
   const refused = new Map<string, string[]>();
   const compiled = new Map(routes.routes.map(route => [route.route, route]));
@@ -118,6 +129,7 @@ export function lint(policy: AnyPolicy, { routes, testing, refusals, operations,
   for (const rule of policy.everyRead ?? []) {
     for (const source of Object.values(rule)) {
       if (!source.startsWith("binding:")) problems.push(`everyRead: "${source}" has to be a binding: value`);
+      if (source.endsWith("?")) problems.push(`everyRead: "${source}" cannot be optional: a read reported without it would be open to all`);
     }
   }
 
@@ -141,7 +153,8 @@ export function lint(policy: AnyPolicy, { routes, testing, refusals, operations,
     const [schema, definitions] = where === "body" ? [route.body?.schema, routes.definitions] : [response, testing.definitions];
     if (!schema) { say(`"${source}" names a ${where} the API does not describe. Describe it in an overlay`); return; }
     const state = lookUp(schema, path!.replaceAll("[*]", "[]"), definitions);
-    if (state === "missing") say(`"${source}" is not in the ${where} the API describes`);
+    if (state === "no ID") say(`"${source}" is an object, a list or a flag, which cannot be an ID`);
+    else if (state === "missing") say(`"${source}" is not in the ${where} the API describes`);
     else if (state === "nullable" && !optional) {
       notes.push(`${route.route}: "${source}" can be null, and the answer is then withheld. End it with ? if that is safe`);
     }
@@ -260,7 +273,7 @@ export function lint(policy: AnyPolicy, { routes, testing, refusals, operations,
           // A map of names people choose. Sensitive names the API itself describes in it still need their own.
           if (/(^|\.)\*$/.test(key) && response) {
             if (lookUp(response, key, testing.definitions) === "missing") say(`waive."${key}" is not a map the API describes with additionalProperties`);
-          } else if (!sensitive.some(one => covers(key, one))) say(`waive."${key}" matches nothing the API describes`);
+          } else if (!sensitive.some(one => covers(key, one)) && !read.headers?.some(header => header.toLowerCase() === key.toLowerCase())) say(`waive."${key}" matches nothing the API describes`);
         }
       } else {
         const write = policy.writes![name]!;
@@ -289,9 +302,27 @@ export function lint(policy: AnyPolicy, { routes, testing, refusals, operations,
       // The gate hides these by the names in `redact` and by what looks like a credential, and no more.
       const refusal = refusals.responses[name];
       if (refusal && isMarked(refusal, refusals.definitions)) say(`${UNNAMED}, in a refusal that providerErrors passes on`);
-      const passed = refusal ? sensitivePaths(refusal, refusals.definitions).filter(one => !SENSITIVE_NAME.test(one.name) && !policy.redact?.includes(one.name)) : [];
+      const passed = refusal ? sensitivePaths(refusal, refusals.definitions).filter(one => (one.flag || !SENSITIVE_NAME.test(one.name)) && !policy.redact?.includes(one.name)) : [];
       if (passed.length > 0) say(`providerErrors passes on what could be a credential: ${passed.map(({ path }) => path).join(", ")}. List the name in redact`);
-      if (rule.providerErrors && fromResponse) {
+      if (rule.providerErrors === "everyRead") {
+        // Only a name that every binding has holds a path to one item.
+        const held = new Set([...required].flatMap(name => {
+          const given = Object.hasOwn(rule.bind ?? {}, name) ? [rule.bind![name]].flat() : [`path:${name}`];
+          return given.filter(source => typeof source === "string");
+        }));
+        const covered = new Set([...held, ...(policy.everyRead ?? []).flatMap(one => Object.values(one) as string[])]);
+        const named = rule.subresources === "everyRead" ? [] : (rule.subresources ?? []).filter((one: Subresource | (() => unknown)) =>
+          typeof one !== "function" && Object.values(one).some(source => !source.startsWith("response:") && !covered.has(source)));
+        if (named.length > 0) say('names its item in the request, so a refusal can be about it: providerErrors has to be true, not "everyRead"');
+        const free = Object.keys(route.path).filter(name => !held.has(`path:${name}`));
+        if (Object.values(rule.bind ?? {}).flat().some(source => typeof source !== "string")) {
+          say('has to ask whose item the request names, so a refusal can be about it: providerErrors cannot be "everyRead"');
+        }
+        if (free.length > 0) say(`takes ${free.join(", ")} from the request, so a refusal can be about that item: providerErrors cannot be "everyRead"`);
+        if (Object.values(rule.bind ?? {}).flat().some(source => typeof source === "string" && source.startsWith("response:"))) {
+          say("cannot pass on providerErrors: only its answer says whose data it is, and a refusal has none");
+        }
+      } else if (rule.providerErrors && fromResponse) {
         say("cannot pass on providerErrors: only its answer says whose data it is, and a refusal has none");
       }
       if (route.headers) notes.push(`${name}: the API requires ${route.headers.join(", ")}, which the connection's headers have to hold`);

@@ -10,7 +10,7 @@ import { describe as describeApi } from "../forge/gate/document";
 import { lint } from "../forge/gate/lint";
 import { files } from "../forge/plugin/index";
 import { doc } from "../forge/plugin/types";
-import type { AnyPolicy } from "../src/policy";
+import { definePolicy, type AnyPolicy } from "../src/policy";
 import { findRoute } from "../src/routes";
 import { bodyProblem } from "../src/schema";
 
@@ -37,6 +37,14 @@ describe("gatekeeper-gate-routes", { timeout: 30_000 }, () => {
     expect(status, stderr).toBe(0);
     expect(read(out)).toEqual(read(join(fixture, "generated")));
   });
+  it("writes each definition once, and gives the tests all of them", () => {
+    const written = (name: string) => JSON.parse(readFileSync(join(fixture, "generated", name), "utf8"));
+    const [routes, testing] = [written("routes.json"), written("routes.testing.json")];
+    for (const [name, schema] of Object.entries(testing.definitions)) expect(schema).not.toEqual(routes.definitions[name]);
+    const named = JSON.stringify(testing).matchAll(/"\$ref":"([^"]+)"/g);
+    for (const [, name] of named) expect({ ...routes.definitions, ...testing.definitions }).toHaveProperty([name!]);
+  });
+
   it("lists operations", () => {
     expect(run("--list", "export").stdout).toBe("GET /issues/export  exportIssues  Export every issue\n");
   });
@@ -239,7 +247,7 @@ describe("what the compiler makes of a description", () => {
   it("types a list of maps with named fields as a list of both", () => {
     const item = { type: "object", required: ["name"], properties: { name: text }, additionalProperties: text };
     expect(make({ "/a": { get: { responses: answers({ type: "array", items: item }) } } }, { reads: { "GET /a": { ...plain, name: "a.get" } } }).types())
-      .toMatch(/\(\{\s*name: string;\s*\} & Record<string, string>\)\[\]/);
+      .toMatch(/\(\{\s*name: string;\s*\} & Record<string, string \| "\[hidden\]">\)\[\]/);
   });
 
   it("asks about a marked field of a refusal that is passed on", () => {
@@ -249,6 +257,120 @@ describe("what the compiler makes of a description", () => {
     expect(at({ providerErrors: true })).toContain("passes on what could be a credential: recovery");
     expect(at({ providerErrors: true }, { redact: ["recovery"] })).toBe("");
     expect(at({})).toBe("");
+  });
+
+  it.each([["additionalProperties", "unevaluatedProperties"], ["unevaluatedProperties", "additionalProperties"]])("lets additionalProperties decide in either order (%s first)", (first, second) => {
+    const values: Record<string, boolean> = { additionalProperties: false, unevaluatedProperties: true };
+    const schema = { type: "object", properties: { a: text }, [first]: values[first], [second]: values[second] };
+    const { compiled } = make({ "/a": { post: takes({ "application/json": { schema } }) } }, { writes: { "POST /a": { ...change, name: "a.add" } } });
+    expect(compiled.routes.routes[0]!.body!.schema.additionalProperties).toBe(false);
+  });
+
+  it("asks about a marked flag of a refusal, which its name does not hide", () => {
+    const refused = { type: "object", properties: { has_token: { type: ["boolean", "null"], "x-forge-sensitive": true } } };
+    const at = (more: object) => make({ "/a": { get: { responses: { ...answers(), 422: answers(refused)[200] } } } },
+      { ...more, reads: { "GET /a": { ...plain, name: "a.get", providerErrors: true } } }).problems;
+    expect(at({})).toContain("passes on what could be a credential: has_token");
+    expect(at({ redact: ["has_token"] })).toBe("");
+  });
+
+  it("takes a field that is a text or a flag for a credential", () => {
+    const schema = { type: "object", properties: { api_token: { anyOf: [text, { type: "boolean" }] } } };
+    const at = (rule: object) => make({ "/a": { get: { responses: answers(schema) } } }, { reads: { "GET /a": { ...plain, name: "a.get", ...rule } } }).problems;
+    expect(at({})).toContain("could be a credential: api_token");
+    expect(at({ waive: { api_token: "for a test" } })).toBe("");
+  });
+
+  it("types a hidden field described beside a $ref as one", () => {
+    const schema = { $ref: "#/components/schemas/Base", properties: { pin_code: { type: "number" } } };
+    const { types } = make({ "/a": { get: { responses: answers(schema) } } }, { redact: ["pin_code"], reads: { "GET /a": { ...plain, name: "a.get" } } },
+      { schemas: { Base: { type: "object", properties: { id: text } } } });
+    expect(types()).toMatch(/pin_code\?: number \| "\[hidden\]"/);
+  });
+
+  it("lets a header that looks like a credential be waived", () => {
+    const at = (waive: object) => make({ "/a": { get: { responses: answers() } } }, { reads: { "GET /a": { ...plain, name: "a.get", headers: ["X-Continuation-Token"], waive } } }).problems;
+    expect(at({ "x-continuation-token": "A page" })).toBe("");
+    expect(at({ "x-other-token": "A page" })).toContain("matches nothing");
+  });
+
+  it("asks for a base that is https", () => {
+    expect(make({ "/a": { get: { responses: answers() } } }, { baseUrl: "http://t.test", reads: { "GET /a": { ...plain, name: "a.get" } } }).problems).toContain("baseUrl has to be https");
+  });
+
+  it("offers no query that only an object or null can fill", () => {
+    const { compiled, types } = make({ "/a": { get: { parameters: [query("filter", { anyOf: [{ type: "object" }, { type: "null" }] })], responses: answers() } } }, { reads: { "GET /a": { ...plain, name: "a.get" } } });
+    expect(compiled.routes.routes[0]!.query).toEqual({});
+    expect(types()).not.toContain("filter");
+  });
+
+  it("says that a map can hold a hidden value, and leaves it out of what hooks get", () => {
+    const { types, policyTypes } = make({ "/a": { get: { responses: answers({ type: "object", additionalProperties: { type: "integer" } }) } } }, { reads: { "GET /a": { ...plain, name: "a.get" } } });
+    expect(types()).toContain('Record<string, number | "[hidden]">');
+    expect(policyTypes()).toContain("Record<string, number>");
+  });
+
+  it("refuses an optional source in everyRead, which would leave a read open to all", () => {
+    expect(make({ "/a": { get: { responses: answers() } } }, { everyRead: [{ account: "binding:account?" }], reads: { "GET /a": { ...plain, name: "a.get" } } }).problems)
+      .toContain("cannot be optional");
+  });
+
+  it.each([{ minProperties: 1 }, { maxProperties: 2 }, { allOf: [{ minProperties: 1 }] }])("refuses unsent fields where the API counts them: %j", more => {
+    expect(make({ "/a": { post: takes({ "application/json": { schema: { type: "object", properties: { a: text }, ...more } } }) } },
+      { writes: { "POST /a": { ...change, name: "a.add", unsent: { confirm: "Say yes" }, check: async () => undefined, subresources: [] } } }).problems).toContain("unsent needs a body");
+  });
+
+  it.each([[{ type: "object", properties: { id: text } }, false], [{ type: "array", items: text }, false], [{ type: "boolean" }, false],
+    [{ type: "integer" }, true], [{ type: ["object", "null"] }, false], [{ anyOf: [{ type: "object" }, text] }, true], [{}, true]])("takes %j for an ID: %s", (owner, fits) => {
+    const { problems } = make({ "/a": { get: { responses: answers({ type: "object", properties: { owner } }) } } }, { reads: { "GET /a": { ...plain, name: "a.get", subresources: [{ owner: "response:owner" }] } } });
+    if (fits) expect(problems).not.toContain("cannot be an ID"); else expect(problems).toContain("cannot be an ID");
+  });
+
+  it("lets additionalProperties decide beside alternatives as well", () => {
+    const schema = { type: "object", properties: { a: text }, additionalProperties: false, unevaluatedProperties: false, anyOf: [{ required: ["a"] }, { properties: { a: text } }] };
+    expect(make({ "/a": { post: takes({ "application/json": { schema } }) } }, { writes: { "POST /a": { ...change, name: "a.add" } } }).problems).not.toContain("unevaluatedProperties");
+  });
+
+  it("offers no object for a query whose named type text can also fill", () => {
+    const { types } = make({ "/a": { get: { parameters: [query("filter", { $ref: "#/components/schemas/Filter" })], responses: answers() } } }, { reads: { "GET /a": { ...plain, name: "a.get", query: ["filter"] } } },
+      { schemas: { Filter: { oneOf: [text, { type: "object", properties: { deep: text } }] } } });
+    expect(types()).toMatch(/filter\?: string;/);
+  });
+
+  it("offers no object for a query that text can also fill", () => {
+    const filter = { oneOf: [text, { type: "object", properties: { deep: text } }, { $ref: "#/components/schemas/Filter" }] };
+    const { types } = make({ "/a": { get: { parameters: [query("filter", filter)], responses: answers() } } }, { reads: { "GET /a": { ...plain, name: "a.get", query: ["filter"] } } },
+      { schemas: { Filter: { type: "object", properties: { deep: text } } } });
+    expect(types()).toMatch(/filter\?: string;/);
+  });
+
+  it("tells a hook that an optional body can be missing", () => {
+    type Api = { "/a": { post: [{ path: "/a"; body?: { note?: string }; response: unknown }]; put: [{ path: "/a"; body: { note?: string }; response: unknown }] } };
+    const write = { kind: { tag: "add", label: "Add" }, autoApprovable: false, retryPolicy: "never" as const, card: () => ({ title: "Add" }) };
+    definePolicy<Api["/a"]>()({ provider: "T", baseUrl: "https://t.test", everyRead: [{ account: "binding:account" }], reads: {}, writes: {
+      // @ts-expect-error -- `body` can be undefined here.
+      "POST /a": { ...write, check: async ({ body }) => { void body.note; } },
+      "PUT /a": { ...write, check: async ({ body }) => { void body.note; } },
+    } });
+  });
+
+  it("lets a refusal be about no item only where the request names none", () => {
+    const over = (path: string, rule: object) => make({ [path]: { get: { parameters: [...path.matchAll(/\{(\w+)\}/g)].map(([, name]) => ({ name, in: "path", required: true, schema: text })), responses: answers({ type: "object", properties: { id: text } }) } } },
+      { bind: ["account"], reads: { [`GET ${path}`]: { ...plain, name: "a.get", providerErrors: "everyRead", ...rule } } }).problems;
+    const at = (rule: object) => over("/a", { unbound: { account: "x" }, ...rule });
+    expect(at({ subresources: [{ item: "query:q", more: "response:id" }] })).toContain("a refusal can be about it");
+    expect(at({ subresources: [{ account: "binding:account" }] })).toBe("");
+    expect(at({ subresources: [{ item: "response:id" }] })).toBe("");
+    expect(at({ subresources: [() => []] })).toBe("");
+    expect(over("/a/{id}", { subresources: [{ item: "path:id" }] })).toContain("a refusal can be about it");
+    expect(over("/a/{id}", { subresources: [{ item: "response:id" }] })).toContain("takes id from the request");
+    expect(over("/a/{account}", { subresources: [{ item: "response:id" }] })).toBe("");
+    expect(over("/a/{account}", { subresources: [{ account: "path:account", item: "response:id" }] })).toBe("");
+    const wide = { bind: ["account", "project"], reads: { "GET /a/{project}": { ...plain, name: "a.get", providerErrors: "everyRead", unbound: { account: "x" } } } };
+    expect(make({ "/a/{project}": { get: { parameters: [{ ...id, name: "project" }], responses: answers() } } }, wide).problems).toContain("takes project from the request");
+    expect(at({ bind: { account: { read: "GET /a", from: "response:id" } } })).toContain("has to ask whose item");
+    expect(at({ subresources: [{ item: "response:id" }], providerErrors: true })).toContain("cannot pass on providerErrors");
+    expect(at({ subresources: [{ item: "response:id" }], bind: { project: "response:id" } })).toContain("cannot pass on providerErrors");
   });
 
   it("refuses unevaluatedProperties that a nested alternative decides", () => {

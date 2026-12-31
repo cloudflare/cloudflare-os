@@ -79,7 +79,10 @@ export class Types {
         // An index covers the named fields as well, so it has to allow what they hold.
         const held = [...new Set([type.extra, ...type.fields.filter(field => side === "response" || !field.readOnly).map(field => field.type)]
           .map(one => this.print(one, side, indent)))];
-        const extra = `Record<string, ${held.length > 1 && held.some(one => /[{&]/.test(one)) ? "unknown" : held.join(" | ")}>`;
+        const known = held.length === 1 || !held.some(one => /[{&]/.test(one));
+        // A key can be any name, so also one that the gate hides by.
+        if (known && this.#hidden && side === "response" && !held.includes("unknown")) held.push('"[hidden]"');
+        const extra = `Record<string, ${known ? held.join(" | ") : "unknown"}>`;
         return fields === "" ? extra : `${object} & ${extra}`;
       }
     }
@@ -126,7 +129,7 @@ export class Types {
       case "union": case "intersection": return type.members.some(member => this.#differs(member, seen));
       case "object": return type.fields.some(field =>
         field.readOnly || (this.#hidden && field.sensitive) || this.#differs(field.type, seen))
-        || (type.extra !== undefined && this.#differs(type.extra, seen));
+        || (type.extra !== undefined && (this.#hidden || this.#differs(type.extra, seen)));
       case "model": {
         if (seen.has(type.model)) return false;
         seen.add(type.model);

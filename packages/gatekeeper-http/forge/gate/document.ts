@@ -93,7 +93,6 @@ export function describe(doc: Node, policy: AnyPolicy, compiled: Compiled, sessi
         schemas[name] = {};
         schemas[name] = copy(pointee(value.$ref, doc));
       }
-      return { ...value };
     }
     const made = Object.fromEntries(Object.entries(value).map(([key, inner]) =>
       [key, ["example", "examples", "default", "enum", "const"].includes(key) ? inner

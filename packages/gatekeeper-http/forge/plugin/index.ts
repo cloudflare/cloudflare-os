@@ -91,11 +91,16 @@ function interfaceNames(groups: readonly Group[], session: string): (group: Grou
   }
   return group => names.get(group)!;
 }
-/** What a path or a query can hold. Neither has a way to write `null`. */
+const isObject = (type: Type): boolean => type.kind === "object" || (type.kind === "model" && isObject(type.model.type))
+  || (type.kind === "intersection" && type.members.some(isObject));
+
+/** What a path or a query can hold. Neither has a way to write `null`, or an object. */
 function sendable(type: Type): Type {
   if (type.kind === "array") return { ...type, elem: sendable(type.elem) };
+  // Its name stands for the whole of it.
+  if (type.kind === "model" && type.model.type.kind === "union") return sendable(type.model.type);
   if (type.kind !== "union") return type;
-  const members = type.members.filter(member => !(member.kind === "scalar" && member.scalar === "null")).map(sendable);
+  const members = type.members.filter(member => !(member.kind === "scalar" && member.scalar === "null") && !isObject(member)).map(sendable);
   return members.length === 1 ? members[0]! : { ...type, members };
 }
 
