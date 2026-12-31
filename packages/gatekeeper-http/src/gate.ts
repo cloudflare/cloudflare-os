@@ -210,12 +210,12 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
   /** Those a rule passes on, by the same names that hide a field of the body. */
   const shownHeaders = (headers: Headers, { waive = {} }: ReadRule<unknown, unknown>, names?: readonly string[]) =>
     redact(passedHeaders(headers, names), (policy.redact ?? []).map(name => name.toLowerCase()), Object.keys(waive).map(name => name.toLowerCase())) as Record<string, string>;
-  /** The header `route`, or a read that places what it names, needs and the connection lacks. */
+  /** The header `route`, or a read that places what this binding limits, needs and the connection lacks. */
   const absentHeader = (route: string, connection: Connection): string | undefined => {
     const supplied = new Headers(connection.headers);
     const rule = own(policy.reads, route) ?? own(policy.writes ?? {}, route);
-    const asked = new Set([route, ...bindSources(rule?.bind).flatMap(([, source]) => typeof source === "string" ? [] : [source.read]),
-      ...Object.values(policy.pin ?? {}).map(({ read }) => read)]);
+    const asked = new Set([route, ...bindSources(rule?.bind).flatMap(([name, source]) => typeof source === "string" || binding[name] === undefined ? [] : [source.read]),
+      ...Object.entries(policy.pin ?? {}).flatMap(([name, { read }]) => binding[name] === undefined ? [] : [read])]);
     return routes.routes.filter(one => asked.has(one.route)).flatMap(({ headers = [] }) => headers).find(name => !supplied.get(name));
   };
   const parsed = async (request: Request, connection: Connection, limits = deps.limits): Promise<Parsed | { refuse: string; status?: number }> => {
@@ -291,10 +291,13 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
       return refusal(why);
     }
 
+    const idsOf = (write: SavedWrite): string[] =>
+      (writes.ruleOf(write.route).subresources ?? []).flatMap(rule => subresourceIds(rule, writes.valuesOf(write)));
+
     /**
-     * Whether a waiting change could still be sent, as far as its `state` tells: approving one whose
-     * state has moved sends nothing, so no read shows it as if it would happen. The changes of one
-     * answer share their reads, which begin with that answer. One that cannot be checked does not stand.
+     * Whether a waiting change could still be sent, as far as its `check` and `state` tell:
+     * approving one they stop sends nothing, so no read shows it as if it would happen. The changes of
+     * one answer share their reads, which begin with that answer. One that cannot be checked does not stand.
      * `ids` gets whose those reads were: a change shown or left out tells what they found.
      */
     function standing(
@@ -303,6 +306,7 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
       const live = new Map<string, Promise<unknown>>(target === undefined ? [] : [[target, Promise.resolve(answer)]]);
       let left = MAX_STATE_READS;
       let denied = 0;
+      const unnamed = new Set<string>();
       const reported = async (path: string): Promise<unknown> => {
         const base = baseOf(connection, policy.baseUrl);
         const parsed = (one: string) => parseRequest(new Request(base + one), base, routes, queryRule, { maxBodyBytes: 0, maxFiles: 0 });
@@ -310,7 +314,9 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
         // A hook may give a query that no caller can. It is still of that item.
         if ("refuse" in made && path.includes("?")) made = await parsed(path.slice(0, path.indexOf("?")));
         const rule = "refuse" in made ? undefined : own(policy.reads, made.compiled.route);
-        // Only the change's own `subresources` can speak for a read the policy does not offer.
+        // Only the change's own `subresources` can speak for a read the policy does not offer, or
+        // for one with another query than a caller's would have.
+        if ("refuse" in made || !rule || made.target !== path) unnamed.add(path);
         if ("refuse" in made || !rule) return read(path);
         const values = { input: made.input, binding };
         ids.push(...requestIds(rule.subresources, values) ?? []);
@@ -327,12 +333,16 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
         return structuredClone(await found);
       };
       return async write => {
-        const { state } = writes.ruleOf(write.route);
-        if (!state) return write.state === undefined;
+        const rule = writes.ruleOf(write.route);
         const before = denied;
+        const told = (async (path: string) => {
+          try { return await once(path); } finally { if (unnamed.has(path)) ids.push(...idsOf(write)); }
+        }) as Read;
         try {
+          if (refusalOf(await rule.check?.(lent(write.input), told, binding)) !== undefined) return false;
+          const state = await rule.state?.(lent(write.input), told, binding);
           // A hook can take the refused read for an item that is not there.
-          return canonical(await state(lent(write.input), once as Read, binding)) === write.state && denied === before;
+          return (rule.state && canonical(state)) === write.state && denied === before;
         } catch { return false; }
       };
     }
@@ -460,19 +470,23 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
           const { payload } = action;
           // An answer without a body has nothing to change, and its status allows none.
           if (data === undefined) break;
+          // Before the overlay, which knows only what today's rules let a caller ask for.
+          // One that was sent meanwhile has let go of its files, so it is told from one that cannot be.
+          if (!await writes.stillSends(action, connection) && writes.progress(id) !== "left") continue;
           const copy = structuredClone(data);
           const next = overlayOf(payload)!(copy, structuredClone(asPending(id, payload)), structuredClone(parsed.input)) ?? copy;
           // Reported anyway, an edit of a private item would keep people from every list it is not in.
           if (canonical(next) === canonical(data)) continue;
-          // One that was sent meanwhile has let go of its files, so it is told from one that cannot be.
-          if (!await writes.stillSends(action, connection) && writes.progress(id) !== "left") continue;
-          ids.push(...(writes.ruleOf(payload.route).subresources ?? []).flatMap(rule => subresourceIds(rule, writes.valuesOf(payload))));
           // Asked last, as it can cost a request: only of a change this answer would show.
           const stood = await stands(payload);
           // One sent since then moved its own state, and this answer is from before it. One that was
           // refused or withdrawn since then changes nothing.
           const progress = writes.progress(id);
-          if (progress === "left" || (progress === "waiting" && stood)) data = next;
+          if (progress === "left" || (progress === "waiting" && stood)) {
+            data = next;
+            // One left out names its item only through what the check read: nobody saw the change.
+            ids.push(...idsOf(payload));
+          }
         }
         shown = redact(data, policy.redact ?? [], Object.keys(rule.waive ?? {}));
       }

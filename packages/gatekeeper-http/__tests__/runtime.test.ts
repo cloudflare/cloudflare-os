@@ -2167,6 +2167,132 @@ describe("a waiting change whose state has moved", () => {
   });
 });
 
+describe("a waiting change that approving would not send", () => {
+  const path = (name: string) => ({ path: { [name]: { schema: text } } });
+
+  // A list by name, where the change that waits is about an item with an ID of its own.
+  it.each([
+    ["shown", "v1", true, "GET /workers/{id}", true], ["left out, as its item changed", "v2", false, "GET /workers/{id}", true],
+    ["left out, as its item is gone", undefined, false, "GET /workers/{id}", false],
+    ["left out, by a read the policy does not offer", "v2", false, "GET /other/{id}", true],
+  ] as const)("reports the item of one that is %s", async (_name, later, shown, offered, reported) => {
+    let live: string | undefined = "v1", holder = "w1";
+    const { session, queue } = await over({
+      reads: {
+        [offered]: { title: "Worker", subresources: [{ worker: "response:id" }], unbound: everything.unbound },
+        "GET /names/{name}/runs": { title: "Runs", subresources: [{ worker: "response:id" }], unbound: everything.unbound },
+      },
+      writes: { "POST /workers/{id}/runs": {
+        ...change, subresources: [{ worker: "path:id" }], state: async (input: any, get: any) => (await get(`/workers/${input.path.id}`)).live,
+        overlay: { "GET /names/{name}/runs": (seen: any) => ({ ...seen, waiting: true }) },
+      } },
+    } as any, { [offered]: path("id"), "GET /names/{name}/runs": path("name"), "POST /workers/{id}/runs": path("id") }, {
+      fetch: async request => request.url.endsWith("/runs") ? Response.json({ id: holder })
+        : live ? Response.json({ id: "w1", live }) : new Response("{}", { status: 404 }),
+    });
+    await session.request({ route: "POST /workers/{id}/runs", path: { id: "w1" } });
+    live = later;
+    holder = "w2";
+    const { data } = await session.request({ route: "GET /names/{name}/runs", path: { name: "site" } });
+    expect(data).toEqual({ id: "w2", ...(shown && { waiting: true }) });
+    expect(queue.observations.at(-1)!.subresources!.includes("worker/w1")).toBe(reported);
+  });
+
+  it.each([
+    ["has no `state`", undefined], ["reads its state with another query than a caller's", async (_: unknown, get: any) => (await get("/status")).live],
+  ])("reports its own item when it is shown and %s", async (_name, state) => {
+    const { session, queue } = await over({
+      reads: { "GET /a": everything, "GET /status": { ...everything, fixedQuery: { view: "short" } } },
+      writes: { "POST /b/{id}": { ...change, subresources: [{ item: "path:id" }], state, overlay: { "GET /a": () => ({ waiting: true }) } } },
+    } as any, { "GET /a": {}, "GET /status": { query: { view: { schema: text } } } as any, "POST /b/{id}": path("id") }, {
+      fetch: async () => Response.json({ live: "v1" }),
+    });
+    await session.request({ route: "POST /b/{id}", path: { id: "1" } });
+    expect((await session.request({ route: "GET /a" })).data).toEqual({ waiting: true });
+    expect(queue.observations.at(-1)!.subresources).toContain("item/1");
+  });
+
+  it("reports its item when its state came from another query than a caller's, and it is left out", async () => {
+    let live = "v1";
+    const { session, queue } = await over({
+      reads: { "GET /a": everything, "GET /status": { ...everything, fixedQuery: { view: "short" } } },
+      writes: { "POST /b/{id}": { ...change, subresources: [{ item: "path:id" }], state: async (_: unknown, get: any) => (await get("/status")).live, overlay: { "GET /a": () => ({ waiting: true }) } } },
+    } as any, { "GET /a": {}, "GET /status": { query: { view: { schema: text } } } as any, "POST /b/{id}": path("id") }, {
+      fetch: async () => Response.json({ live }),
+    });
+    await session.request({ route: "POST /b/{id}", path: { id: "1" } });
+    live = "v2";
+    expect((await session.request({ route: "GET /a" })).data).toEqual({ live: "v2" });
+    expect(queue.observations.at(-1)!.subresources).toContain("item/1");
+  });
+
+  it("is left out once its `check` refuses it, and what that read is reported", async () => {
+    let archived = false;
+    const { session, queue } = await over({
+      reads: { "GET /a": everything, "GET /status": { ...everything, subresources: [{ status: "response:id" }] } },
+      writes: { "POST /a": {
+        ...change, check: async (_: unknown, get: any) => (await get("/status")).archived ? { refuse: "archived" } : undefined,
+        overlay: { "GET /a": () => ({ waiting: true }) },
+      } },
+    } as any, { "GET /a": {}, "GET /status": {}, "POST /a": {} }, {
+      fetch: async request => Response.json(request.url.endsWith("/status") ? { id: "s", archived } : {}),
+    });
+    await session.request({ route: "POST /a" });
+    expect((await session.request({ route: "GET /a" })).data).toEqual({ waiting: true });
+    archived = true;
+    expect((await session.request({ route: "GET /a" })).data).toEqual({});
+    expect(queue.observations.at(-1)!.subresources).toContain("status/s");
+  });
+
+  it("is not handed to an overlay when today's rules would not take it", async () => {
+    const storage = memoryStorage();
+    const at = (overlay: object, required: string[]) => over({ reads: { "GET /a": everything }, writes: { "POST /a": { ...change, overlay } } } as any, {
+      "GET /a": {}, "POST /a": { body: { required: true, schema: { type: "object", required, properties: { note: text, draft: { type: "object", properties: { note: text } } } } } } as any,
+    }, { storage });
+    await (await at({}, [])).session.request({ route: "POST /a", body: { note: "x" } });
+    const now = await at({ "GET /a": (_: unknown, { input }: any) => ({ note: input.body.draft.note }) }, ["draft"]);
+    expect((await now.session.request({ route: "GET /a" })).data).toEqual({});
+  });
+
+  it("stops the turn when only a read of text would show it", async () => {
+    const at = async (shown: boolean) => {
+      const { session, queue } = await over({
+        reads: { "GET /a": everything, "GET /log": { ...everything, text: true } },
+        writes: { "POST /a": { ...change, overlay: { "GET /log": () => "new", ...(shown && { "GET /a": () => ({}) }) } } },
+      } as any, { "GET /a": {}, "GET /log": {}, "POST /a": {} });
+      await session.request({ route: "POST /a" });
+      return queue.submitted[0]!.description.awaitDecision;
+    };
+    expect([await at(false), await at(true)]).toEqual([true, undefined]);
+  });
+});
+
+it.each([
+  ["pin", { pin: { project: { read: "GET /projects/{project}", from: "response:id" } } }, everything],
+  ["lookup", { bind: ["project"] }, { ...everything, unbound: undefined, bind: { project: { read: "GET /projects/{project}", from: "response:id", with: { project: "query:p" } } }, query: ["p"] }],
+])("needs no header for the %s of a name that this binding does not limit", async (_name, rules, rule) => {
+  const at = (project: string | undefined) => over({ bind: [], everyRead: [], ...rules, reads: { "GET /a": rule, "GET /projects/{project}": everything } } as any,
+    { "GET /a": { query: { p: { schema: text } } } as any, "GET /projects/{project}": { path: { project: { schema: text } }, headers: ["API-Version"] } as any }, { binding: { project } } as any);
+  expect((await (await at(undefined)).session.request({ route: "GET /a" })).status).toBe(200);
+  await expect((await at("one")).session.request({ route: "GET /a" })).rejects.toThrow("API-Version");
+});
+
+it("does not undo again after a request that the hook had not heard from", async () => {
+  const slow = Promise.withResolvers<Response>();
+  const revert = vi.fn(async (_payload: unknown, host: any) => {
+    void host.request({ route: "POST /a" }).then(() => {});
+    setTimeout(() => slow.resolve(Response.json({})), 5);
+    return { message: "Try again", canRetry: true };
+  });
+  const actions = { edit: { kind: { tag: "edit", label: "Edit" }, autoApprovable: false, delivery: "await-decision", describe: () => ({ title: "Edit", description: "", implementsRevert: true }), apply: async () => {}, revert } };
+  const { session, gate } = await over({ writes: { "POST /a": change } } as any, { "POST /a": {} }, { actions, fetch: () => slow.promise } as any);
+  await session.submit((() => ({ kind: "edit", payload: {} })) as never);
+  await gate.applyActions(MAIN, [1]);
+  expect(await gate.revertAction(1)).toMatchObject({ canRetry: false });
+  expect(await gate.revertAction(1)).toMatchObject({ canRetry: false });
+  expect(revert).toHaveBeenCalledTimes(1);
+});
+
 describe("why a change that needed no approval failed, which the Workshop logs", () => {
   it("names its route and not its title, which can hold live data", async () => {
     const { session, gate } = await over({ writes: { "POST /a": { ...change, autoApprovable: true, card: () => ({ title: "Close SECRET" }) } } } as any,

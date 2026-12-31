@@ -464,7 +464,8 @@ export function createWrites(
     [true, false].map(auto => [definitionName(route, auto), {
       kind: rule.kind,
       autoApprovable: auto && rule.autoApprovable !== false,
-      delivery: rule.overlay && Object.keys(rule.overlay).length > 0 ? "continue-with-simulation" : "await-decision",
+      // Only JSON can be changed, so a read of text goes on without what it was promised.
+      delivery: Object.keys(rule.overlay ?? {}).some(shown => !policy.reads[shown]?.text) ? "continue-with-simulation" : "await-decision",
       // Marked as sent before it is, so a crash in between reports it as unknown, never sends it twice.
       claimBeforeApply: true,
       describe,
@@ -643,6 +644,7 @@ export function createWrites(
       if (!record || !revert) return { message: "This change cannot be undone automatically.", canRetry: false };
       const run = newRun();
       let outcome: RevertOutcome;
+      let known = 0;
       try {
         const connection = await connect();
         const { fence } = record;
@@ -652,7 +654,11 @@ export function createWrites(
         }
         // Before the hook, as a claim is for an apply: cut short, it must not simply run again.
         storage.kv.put(key, "started");
-        outcome = await whole(run, () => revert(record.action.payload, hostFor(fence, run), { id, fence }));
+        outcome = await whole(run, async () => {
+          const said = await revert(record.action.payload, hostFor(fence, run), { id, fence });
+          known = run.landed;
+          return said;
+        });
       } catch (error) {
         const unknown = !(error instanceof Retry) && (run.landed > 0 || error instanceof ActionOutcomeUnknownError
           || (error instanceof SendFailed && error.outcome === "unknown"));
@@ -668,6 +674,9 @@ export function createWrites(
       if (outcome?.message === undefined) {
         storage.kv.put(key, true);
         journal.retire(id);
+      } else if (outcome.canRetry && run.landed > known) {
+        // It said that all of it can run again without having heard about this one.
+        return { message: "This may have been undone in part. Check what is live.", canRetry: false };
       } else if (outcome.canRetry || !run.landed) storage.kv.delete(key);
       return outcome;
     }),
