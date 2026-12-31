@@ -359,13 +359,15 @@ test("a change from before a reconnect is not shown as waiting", async () => {
   expect(await deployments()).not.toContain("waiting-for-approval-1");
 });
 
-test("a change from before a reconnect is asked for anew, and only the new one can be sent", async () => {
+test("a change from before a reconnect has to be denied before it is asked for anew", async () => {
   const w = world();
-  const { ask, approve } = w.start();
+  const { gate, ask, approve } = w.start();
   await ask(deploy());
   w.signIn = "two";
-  expect(await ask(deploy())).toContain("Queued for approval as action 2");
+  expect(await ask(deploy())).toContain("Ask the user to deny it, then run this again");
   expect((await approve(1)).failed).toMatchObject({ retryable: false });
+  await gate.rejectAction(1);
+  expect(await ask(deploy())).toContain("Queued for approval as action 2");
   expect(await approve(2)).toEqual({ applied: [2] });
   expect(w.changes()).toBe(1);
 });

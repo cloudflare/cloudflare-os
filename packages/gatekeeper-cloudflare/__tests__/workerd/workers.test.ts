@@ -631,13 +631,15 @@ test.each([
   expect(versionRead).toBe(readsVersion);
 });
 
-test("asking again after a reconnect queues a change that can be approved", async () => {
+test("a change asked for again after a reconnect can be approved once the old one is denied", async () => {
   await connect();
   await workshop().run(ACCOUNT_URL, ROLLBACK);
   await reconnect();
-  const again = await workshop().run(ACCOUNT_URL, ROLLBACK);
-  expect(again.stderr).toContain("Queued for approval as action 2");
+  const ask = async () => (await workshop().run(ACCOUNT_URL, ROLLBACK)).stderr;
+  expect(await ask()).toContain("Ask the user to deny it, then run this again");
   expect((await workshop().approve(ACCOUNT_URL, 1)).failed).toMatchObject({ retryable: false });
+  await workshop().reject(ACCOUNT_URL, 1);
+  expect(await ask()).toContain("Queued for approval as action 2");
   expect(await workshop().approve(ACCOUNT_URL, 2)).toEqual({ applied: [2] });
 });
 

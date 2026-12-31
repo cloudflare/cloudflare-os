@@ -67,8 +67,6 @@ export const MAX_REQUESTS = 300;
 /** An upload's files are sent as base64, which is a third longer. */
 const MAX_SENT_BYTES = 8 * 1024 * 1024;
 
-/** Says which sign-in a request is for, from the gate to `fetchAs`. Never sent. */
-const SIGN_IN = "x-gadgets-sign-in";
 
 const ERROR_HEADERS = ["retry-after", "ratelimit", "ratelimit-policy"];
 
@@ -134,11 +132,7 @@ function otherWorkers(data: unknown, oneWorker: boolean): string[] {
 function explained(error: unknown): Response | undefined {
   if (error instanceof Refused) return notDone(error.status, error.message);
   if (error instanceof RangeError) return refused(TOO_DEEP);
-  // Something it asked for is not there, which callers put in their own words.
-  if (!(error instanceof Error) || error.name === "NoSuchItem") return undefined;
-  if (error instanceof NotSent) return refused(`${error.message}.`);
-  // The gate's own `request()` passes on why it has no sign-in as a plain error, in these words.
-  return error.message.startsWith("Not sent: ") ? notDone(REFUSED, error.message) : undefined;
+  return error instanceof NotSent ? refused(`${error.message}.`) : undefined;
 }
 
 /** Checking walks the body, and one nested deeply enough overflows the stack. */
@@ -166,7 +160,7 @@ export function createWorkersGate(options: WorkersGateOptions) {
   const { storage, binding, connect, fetchAs } = options;
   const { accountId, worker, workerId } = binding;
 
-  async function send(request: Request): Promise<Response> {
+  async function send(request: Request, { generation }: GateConnection): Promise<Response> {
     const budget = budgets.getStore();
     if (budget) {
       if (budget.left === 0) {
@@ -174,8 +168,6 @@ export function createWorkersGate(options: WorkersGateOptions) {
       }
       budget.left -= 1;
     }
-    const generation = request.headers.get(SIGN_IN)!;
-    request.headers.delete(SIGN_IN);
     return sent(await fetchAs(generation, request));
   }
 
@@ -194,7 +186,7 @@ export function createWorkersGate(options: WorkersGateOptions) {
         return { generation: "disconnected", headers: {}, secrets: [] };
       }
       const { token, generation } = signIn;
-      return { generation, headers: { authorization: `Bearer ${token}`, [SIGN_IN]: generation }, secrets: [token] };
+      return { generation, headers: { authorization: `Bearer ${token}` }, secrets: [token] };
     },
     fetch: send,
     limits: { maxBodyBytes: MAX_SENT_BYTES, maxFiles: MAX_UPLOAD_FILES },
