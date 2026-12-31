@@ -1327,6 +1327,51 @@ describe("what a session, a check and a preview may reach", () => {
   });
 });
 
+describe("an outcome that is known", () => {
+  it("is a refused sign-in, though the notice of it never ends", async () => {
+    vi.useFakeTimers();
+    try {
+      const { gate, session } = await setup({
+        connect: async () => ({ ...connection, rejected: () => new Promise<void>(() => {}) }),
+        fetch: async () => new Response(null, { status: 401 }),
+      });
+      await session.request(write);
+      const result = gate.applyActions(MAIN, [1]);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect((await result).failed).toMatchObject({
+        retryable: true, message: expect.stringContaining("did not accept the sign-in"),
+      });
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("is a refusal, where a later card cannot read the request", async () => {
+    const fetch = vi.fn(async () => Response.json({}));
+    const storage = memoryStorage();
+    const old = await over({ writes: { "POST /a": change } }, { "POST /a": {} }, { storage, fetch });
+    await old.session.request({ route: "POST /a" });
+    const card = () => { throw new Error("no owner"); };
+    const { gate } = await over(
+      { writes: { "POST /a": { ...change, card, query: ["q"] } } },
+      { "POST /a": { query: { q: { schema: text, required: true } } } },
+      { storage, fetch },
+    );
+    expect((await gate.applyActions(MAIN, [1])).failed)
+      .toMatchObject({ retryable: false, message: expect.stringContaining("rules for it have changed") });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it.each([204, 205])("is left to `refusedBy` when a %i has no body", async status => {
+    const refusedBy = vi.fn(() => undefined);
+    const { gate, session } = await over(
+      { writes: { "POST /a": { ...change, refusedBy } } }, { "POST /a": {} },
+      { fetch: async () => new Response(null, { status }) },
+    );
+    await session.request({ route: "POST /a" });
+    expect(await gate.applyActions(MAIN, [1])).toEqual({ applied: [1] });
+    expect(refusedBy).toHaveBeenCalledWith(undefined);
+  });
+});
+
 describe("a refusal that is about no item", () => {
   const hits = { title: "Search", unbound: { project: "for a test" }, subresources: [{ item: "response:items[].id" }] } as any;
   const refused = async (rule: object, status: number, more: object = {}) => {
@@ -1403,7 +1448,20 @@ describe("a refusal that is about no item", () => {
       expect(missing.seen).toEqual([["project/one"]]);
     });
 
-    it("says nothing where only the answer tells whose it is", async () => {
+    it("is reported under the policy's own scope alone when it says so", async () => {
+    const { session, queue } = await over(
+      { reads: { "GET /i/{i}": {
+        ...everything, unbound: { project: "for a test" },
+        subresources: [{ item: "path:i" }], providerErrors: "everyRead",
+      } } } as any,
+      { "GET /i/{i}": { path: { i: { schema: { type: "string" } } } } },
+      { fetch: async () => Response.json({ message: "No item" }, { status: 404 }) },
+    );
+    await expect(session.request({ route: "GET /i/{i}", path: { i: "7" } })).rejects.toThrow("No item");
+    expect(queue.observations.map(({ subresources }) => subresources)).toEqual([["project/one"]]);
+  });
+
+  it("says nothing where only the answer tells whose it is", async () => {
       const { reply, seen } = await ask(404, [LOG], { unbound: undefined, bind: { project: "response:project" } });
       expect(reply.message).not.toContain("Logs are off");
       expect(seen.flat()).not.toContain("log/one/eu");

@@ -60,17 +60,22 @@ export const isJsonType = (type: string | null): boolean => /^[^;]*[/+]json\s*(?
 export async function send(out: Outgoing, connection: Connection, fetch: Fetch): Promise<Answer> {
   let timer!: ReturnType<typeof setTimeout>;
   // Raced, not aborted: a `fetch` that is a call to another Durable Object cannot carry a signal.
+  // Each step on its own, since what an earlier one found stands: a status that came is an answer,
+  // though its body or the notice of a 401 never ends.
   const late = new Promise<never>((_, reject) => {
     timer = setTimeout(() => reject(new Unanswered("The provider did not answer in time.")), ANSWER_MS);
   });
+  late.catch(() => {});
   try {
-    return await Promise.race([exchange(out, connection, fetch), late]);
+    return await exchange(out, connection, fetch, step => Promise.race([step, late]));
   } finally {
     clearTimeout(timer);
   }
 }
 
-async function exchange(out: Outgoing, connection: Connection, fetch: Fetch): Promise<Answer> {
+async function exchange(
+  out: Outgoing, connection: Connection, fetch: Fetch, inTime: <T>(step: Promise<T>) => Promise<T>,
+): Promise<Answer> {
   // Built here rather than copied from the caller, whose own headers could override the method or
   // name another tenant.
   const headers = new Headers({ accept: out.accept ?? "application/json, */*;q=0.1" });
@@ -79,17 +84,16 @@ async function exchange(out: Outgoing, connection: Connection, fetch: Fetch): Pr
   if (out.body !== undefined) headers.delete("content-type");
   if (out.contentType) headers.set("content-type", out.contentType);
   // Following a redirect would send the credentials wherever it points.
-  const response = await fetch(new Request(out.url, {
+  const response = await inTime(fetch(new Request(out.url, {
     method: out.method, headers, body: out.body, redirect: "manual",
-  }));
-  // The answer stands whether or not the account could be told: a change that got a 401 was refused.
-  if (response.status === 401) await connection.rejected?.().catch(() => {});
+  })));
+  if (response.status === 401 && connection.rejected) await inTime(connection.rejected()).catch(() => {});
   const safeHeaders = new Headers(response.headers);
   for (const [name, value] of response.headers) {
     if (holdsSecret(value, connection.secrets)) safeHeaders.delete(name);
   }
   try {
-    const bytes = await readBytesCapped(response, MAX_RESPONSE_BYTES);
+    const bytes = await inTime(readBytesCapped(response, MAX_RESPONSE_BYTES));
     const plain = new TextDecoder().decode(bytes);
     const text = clean(plain, connection.secrets);
     // As they came unless a credential was taken out, since text cannot hold every file's bytes.

@@ -523,10 +523,25 @@ export function createHttpGate<M extends Record<string, unknown> = {}>(options: 
         const collect: Report = async ({ subresources }) => { live(); reads++; subresources?.forEach(id => ids.add(id)); };
         const report = ({ subresources = [], ...rest }: ObservationDescription): Promise<void> =>
           authorize({ ...rest, subresources: [...everyRead, ...ids, ...subresources] });
+        // The answer can hold a read that is still under way, whose IDs the report would lack.
+        const open = new Set<Promise<unknown>>();
+        let over = false;
+        const settle = async (): Promise<void> => {
+          for (let seen = -1; seen !== open.size;) { seen = open.size; await Promise.allSettled(open); }
+          over = true;
+        };
+        const request = (call: GateCall): Promise<GateReply> => {
+          if (over) return Promise.reject(new NotSent("reads made together cannot go on once they are answered"));
+          const read = requestWith(call, collect);
+          open.add(read);
+          return read;
+        };
         let made: Awaited<ReturnType<typeof run>>;
         try {
-          made = await run({ binding, request: call => requestWith(call, collect) });
+          made = await run({ binding, request });
+          await settle();
         } catch (error) {
+          await settle();
           // The error can tell what the reads before it found, so it waits for the same permission.
           if (reads > 0) await report({ title: "What is live, for an answer that failed", description: "This only reads. Nothing was changed." });
           throw error;
@@ -643,7 +658,7 @@ const fillTitle = (title: string, { path }: Input): string =>
 function refusalIds(
   { providerErrors }: ReadRule<unknown, unknown>, values: Values, ofRequest: string[] | undefined, missing: boolean,
 ): string[] | undefined {
-  if (providerErrors === "everyRead") return ofRequest ?? [];
+  if (providerErrors === "everyRead") return [];
   if (providerErrors === true) return missing && ofRequest?.length ? undefined : ofRequest;
   if (!providerErrors) return undefined;
   try {

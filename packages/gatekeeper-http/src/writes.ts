@@ -89,6 +89,9 @@ export function createWrites(
     maxFileBytes: limits.maxBodyBytes, maxTotalBytes: 10 * limits.maxBodyBytes,
   });
   const lane = new SerialTaskQueue();
+  // The sign-in of the custom action being submitted. `lane` takes one at a time,
+  // and its card has to be read as that account, not one connected just then.
+  let describing: ActionFence | undefined;
   const compiledFor = new Map(routes.routes.map(compiled => [compiled.route, compiled]));
 
   /** The files a change still needs, including one whose submission got no answer. */
@@ -119,7 +122,11 @@ export function createWrites(
   const sentValuesOf = (write: SavedWrite): Values => ({ input: { ...write.input, body: sentBody(write) }, binding });
   const nameOf = (write: SavedWrite, id: number): string =>
     `Request ${id}, "${titleOf(write)}" (${write.queuedAt.slice(0, 16).replace("T", " ")} UTC),`;
-  const titleOf = (write: SavedWrite): string => sanitizeTitle(ruleOf(write.route).card(lent(write.input)).title);
+  /** A later release's card may not read an earlier one's request, which is then refused by name. */
+  const titleOf = (write: SavedWrite): string => {
+    const { card } = ruleOf(write.route);
+    try { return sanitizeTitle(card(lent(write.input)).title); } catch { return write.route; }
+  };
 
   async function describe(write: SavedWrite): Promise<ActionPresentation> {
     const rule = ruleOf(write.route);
@@ -258,7 +265,8 @@ export function createWrites(
       if (!rule.refusedBy) return { status, data, response };
       let refused: unknown;
       try {
-        if (data === undefined) throw new Error("No JSON.");
+        // These statuses have no body to read a refusal from. Any other has lost its own.
+        if (data === undefined && status !== 204 && status !== 205) throw new Error("No JSON.");
         refused = rule.refusedBy(data as never);
       } catch {
         throw unknown("gave an answer that could not be read");
@@ -394,7 +402,7 @@ export function createWrites(
   for (const name of Object.keys(custom)) if (name.includes(" ")) throw new Error(`The action "${name}" has a space in its name, as only routes do.`);
   const customDefinitions = Object.fromEntries(Object.entries(custom).map(([name, { revert: _, identity: __, recover, reject, ...action }]) => [name, {
     ...action, claimBeforeApply: true,
-    describe: payload => action.describe(payload, hostFor(undefined)),
+    describe: payload => action.describe(payload, hostFor(describing)),
     apply: async (payload, _host, ctx) => {
       const run = newRun();
       try {
@@ -535,6 +543,7 @@ export function createWrites(
       if (!(connection instanceof Error)) return actions.applyList(branch, ids, { generation: connection.generation, ...cache });
       // Only what still waits was not sent. The journal knows what became of the rest, and an apply
       // the Workshop never heard of has to be acknowledged, connected or not.
+      await actions.acknowledgeList(ids);
       const applied: number[] = [];
       for (const id of ids) {
         const record = journal.get(id);
@@ -576,7 +585,9 @@ export function createWrites(
           try { return canonical(identify!(payload)) === known; } catch { return true; }
         });
       }
-      return session.submit(made.kind, made.payload as SavedWrite, { fence });
+      describing = fence;
+        try { return await session.submit(made.kind, made.payload as SavedWrite, { fence }); }
+        finally { describing = undefined; }
     });
     },
     /**
