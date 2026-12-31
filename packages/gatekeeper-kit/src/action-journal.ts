@@ -54,6 +54,8 @@ export type ActionFence = {
   generation: string;
   /** Where the staged action would be sent, for a gatekeeper whose connection can change its server. Kept for the handler to compare. */
   origin?: string;
+  /** Whether it was submitted as fit for automatic approval. Kept for the handler to compare. */
+  autoApprovable?: boolean;
 };
 
 /**
@@ -61,8 +63,8 @@ export type ActionFence = {
  * @param fence Fence to copy.
  * @returns The copy.
  */
-export const copyFence = ({ generation, origin }: ActionFence): ActionFence =>
-  ({ generation, ...(origin !== undefined && { origin }) });
+export const copyFence = ({ generation, origin, autoApprovable }: ActionFence): ActionFence =>
+  ({ generation, ...(origin !== undefined && { origin }), ...(autoApprovable !== undefined && { autoApprovable }) });
 
 /**
  * A stored action. Failed records always include a reason, and classify whether the provider
