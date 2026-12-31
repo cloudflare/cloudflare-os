@@ -17,6 +17,7 @@ import { formatSubresourceId } from "@gadgets/gatekeeper-kit/subresource-ids";
 
 /** The compiler's `routes.testing.json`. */
 export type TestingRoutes = {
+  /** Those of the answers. One that is the same in `routes` is left out. */
   definitions: Record<string, JsonSchema>;
   responses: Record<string, JsonSchema>;
   denied: string[];
@@ -199,7 +200,8 @@ function altered(doc: unknown): unknown {
 
 /** Makes the tests. Give each one to the runner: `for (const { name, run } of cases) test(name, run)`. */
 export function createGateSecurityTests(options: GateSecurityOptions): GateCase[] {
-  const { policy, routes, testing, binding, samples = {}, respond, reports = {}, outside = {} } = options;
+  const { policy, routes, binding, samples = {}, respond, reports = {}, outside = {} } = options;
+  const testing = { ...options.testing, definitions: { ...routes.definitions, ...options.testing.definitions } };
   const { definitions } = routes;
   // The connection's to supply, such as an API version. Without one the gate sends nothing.
   const needed = Object.fromEntries(routes.routes.flatMap(({ headers = [] }) => headers.map(name => [name, "sample"])));
