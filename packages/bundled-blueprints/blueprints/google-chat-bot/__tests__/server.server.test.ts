@@ -2,6 +2,7 @@
 import { restore } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Gadget, type ChatDelivery, type GadgetEnv } from "../files/server.ts";
+import { setupPhase } from "../files/lib/bot.ts";
 import type { GadgetState, GadgetSubscriber } from "../files/lib/protocol.ts";
 
 // The bot's Durable Object over in-memory storage and fake bindings. `cloudflare:workers` is the
@@ -200,6 +201,56 @@ describe("ensureHook", () => {
     expect((await gadget.getState()).setup.hookRegisteredAt).toBeNull();
     await gadget.ensureHook();
     expect((await gadget.getState()).setup.hookRegisteredAt).not.toBeNull();
+  });
+});
+
+/** Registers a hook whose final storage write fails, then returns the restarted gadget. */
+async function restartedAfterInterruptedRegistration(): Promise<Gadget> {
+  const failing = vi.spyOn(kv, "put");
+  chat.subscribeNewMessages.mockImplementationOnce(async () => void failing.mockImplementation(() => { throw new Error("Storage is down"); }));
+  await expect(wake().ensureHook()).rejects.toThrow("Storage is down");
+  failing.mockRestore();
+  const gadget = await settled();
+  expect((await gadget.getState()).setup.hookRegisteredAt).toBeNull();
+  return gadget;
+}
+
+describe("a registration cut short once Google Chat has the hook", () => {
+  it("is completed by the first message through that hook, which is answered", async () => {
+    const gadget = await restartedAfterInterruptedRegistration();
+    await receive(gadget, { prompt: "hi" });
+    expect(reply).toHaveBeenCalledTimes(1);
+    const { setup } = await (await settled()).getState();
+    expect(setup.hookRegisteredAt).not.toBeNull();
+    expect(setupPhase(setup)).toBe("active");
+    await gadget.ensureHook();
+    expect(chat.subscribeNewMessages).toHaveBeenCalledTimes(1);
+  });
+
+  it("is tried again by ensureHook() with the same id, so that either hook works", async () => {
+    const gadget = await restartedAfterInterruptedRegistration();
+    const first = registration();
+    await gadget.ensureHook();
+    expect(chat.subscribeNewMessages).toHaveBeenCalledTimes(2);
+    expect(registration()).toEqual(first);
+    expect((await gadget.getState()).setup.hookRegisteredAt).not.toBeNull();
+  });
+
+  it("stays completed by a message that arrives while it is tried again", async () => {
+    const gadget = await restartedAfterInterruptedRegistration();
+    const subscribing = Promise.withResolvers<void>();
+    chat.subscribeNewMessages.mockReturnValueOnce(subscribing.promise);
+    const retry = gadget.ensureHook();
+    await vi.waitFor(() => expect(chat.subscribeNewMessages).toHaveBeenCalledTimes(2));
+    await receive(gadget, { prompt: "hi" });
+    vi.setSystemTime(Date.now() + 1000);
+    subscribing.resolve();
+    await retry;
+    expect(setupPhase((await gadget.getState()).setup)).toBe("active");
+
+    // One that is asked for still waits for a message of its own.
+    await gadget.setupHook();
+    expect(setupPhase((await gadget.getState()).setup)).toBe("registered");
   });
 });
 

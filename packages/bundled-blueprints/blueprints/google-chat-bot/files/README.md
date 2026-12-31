@@ -20,8 +20,9 @@ messages logged since it was last open.
   @mention or Always listening is chosen there, when it is connected, not in this gadget.
   `getMetadata()` describes the connection as `bot`: `connectionId`, which another connection never
   shares, even one to the same conversation; `appName`, the Google Chat app people @mention;
-  `botName`, which signs the replies; `slug`, which addresses this bot when written `slug:` after
-  the @mention; and `listenAll`, left out for a direct message.
+  `botName`, which signs the replies; `slug`, which addresses this bot when written `slug:`, after
+  the @mention in a room or directly in a direct message; and `listenAll`, left out for a direct
+  message.
 - `LLM`: a language model, `run({ systemPrompt, prompt })`. It writes the replies and runs the
   optional AI check on overheard messages.
 
@@ -52,9 +53,10 @@ the result with `getState()`.
   marked as seen, with no call to the model, and is not answered later either. A reply still being
   written is dropped, even if the model fails or the bot is resumed meanwhile. One already queued is
   not taken back, and Google Chat may still show "Thinking..." for an @mention or a direct message,
-  as the connection posts that before the bot hears of it. If the conversation cannot be checked
-  while paused, the message is dropped unlogged, as a retry might be answered. `testMessage()` still
-  works.
+  as the connection posts that before the bot hears of it. A send already started is not canceled,
+  and if it fails after the pause, it is logged as an error and not retried. If the conversation
+  cannot be checked while paused, the message is dropped unlogged, as a retry might be answered.
+  `testMessage()` still works.
 - `knowledge` (`""`, up to 8,000 characters): the Team notes, which go into the prompt of every
   reply apart from the instructions. Replies are posted to the linked conversation, so put in only
   what is safe to share with everyone who can read it, not just those who may prompt the bot.

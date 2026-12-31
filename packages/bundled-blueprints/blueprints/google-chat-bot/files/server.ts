@@ -111,7 +111,8 @@ type Room = {
 type Registration = {
   /** Given back to [restore]() for each delivery: only those with this id count. */
   id: string;
-  registeredAt: number;
+  /** Null until subscribeNewMessages() has finished, or a delivery shows that it did. */
+  registeredAt: number | null;
   lastDeliveryAt: number | null;
 };
 
@@ -229,19 +230,25 @@ export class Gadget extends DurableObject<GadgetEnv> {
   /** Registers the bot as setupHook() does, unless it is registered: every page that opens may ask. */
   async ensureHook(): Promise<void> {
     await this.#verifySpace();
-    if (!this.#hook) await this.setupHook();
+    if (!this.#hook?.registeredAt) await this.setupHook();
   }
 
   async #registerHook(): Promise<void> {
     await this.#verifySpace();
     const id = this.#hook?.id ?? crypto.randomUUID();
+    const reRegistering = this.#hook?.registeredAt != null;
+    // Saved before subscribing so a restart after subscribeNewMessages() still accepts that hook and reuses its id.
+    if (!this.#hook) this.#save({ hook: { id, registeredAt: null, lastDeliveryAt: null } });
     const target: unknown = await this.ctx.restore({ type: "chat-hook", registrationId: id });
     try {
       await this.#chat().subscribeNewMessages(target);
     } finally {
       release(target);
     }
-    this.#save({ hook: { id, registeredAt: Date.now(), lastDeliveryAt: this.#hook?.lastDeliveryAt ?? null } });
+    // A delivery meanwhile, through a hook of an attempt cut short, has completed the registration: a later time would make it look older than the hook.
+    if (reRegistering || this.#hook?.registeredAt === null) {
+      this.#save({ hook: { id, registeredAt: Date.now(), lastDeliveryAt: this.#hook?.lastDeliveryAt ?? null } });
+    }
   }
 
   /** Reads the conversation's details again. */
@@ -360,7 +367,8 @@ export class Gadget extends DurableObject<GadgetEnv> {
     const hook = this.#hook;
     if (!hook || registrationId !== hook.id) return;
     // Any delivery shows that the hook is on, whatever comes of the message.
-    this.#save({ hook: { ...hook, lastDeliveryAt: Date.now() } });
+    const now = Date.now();
+    this.#save({ hook: { ...hook, registeredAt: hook.registeredAt ?? now, lastDeliveryAt: now } });
 
     if (this.#room.seenIds.includes(id)) return;
     let running = this.#inFlight.get(id);

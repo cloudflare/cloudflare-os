@@ -248,9 +248,10 @@ describe("setup", () => {
     ["a room of @mentions", { ...SPACE, listenAll: false }, "@Cloudflare OS release-bot: what can you help me with?"],
     ["a room whose app has its own name", { ...SPACE, appName: "Acme Bot", listenAll: false }, "@Acme Bot release-bot: what can you help me with?"],
     ["an Always listening room", { ...SPACE, listenAll: true }, "@Cloudflare OS release-bot: what can you help me with?"],
-    ["a direct message", DIRECT, "What can you help me with?"],
-  ])("puts the bot's slug in the message to send in a room, and leaves it out in a direct message (%s)", async (_where, space, message) => {
-    await open(fakeGadget({ hookRegisteredAt: 1, space: { ...space, slug: "release-bot" } }));
+    ["a direct message", DIRECT, "release-bot: what can you help me with?"],
+    ["a direct message whose connection gives no slug", { ...DIRECT, slug: undefined }, "What can you help me with?"],
+  ])("puts the bot's slug in the message to send, after the mention if it takes one (%s)", async (_where, space, message) => {
+    await open(fakeGadget({ hookRegisteredAt: 1, space: { slug: "release-bot", ...space } }));
     expect($(".copy-row code").textContent).toBe(message);
   });
 

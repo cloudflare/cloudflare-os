@@ -208,9 +208,9 @@ export function createSetup(onRegister: () => Promise<void>, onEnsure: () => Pro
       else outlook.replaceChildren("The last message arrived ", timeAgo(setup.lastDeliveryAt), ", before this hook was registered.");
       mentioning.hidden = direct;
       mention.textContent = appName ? `@${appName}` : "the app";
-      // A room may have other bots, which the slug tells it from.
-      const slug = setup.space?.slug ? `${setup.space.slug}: ` : "";
-      testMessage.textContent = direct || !appName ? "What can you help me with?" : `@${appName} ${slug}what can you help me with?`;
+      // A conversation may have other bots, which the slug tells this one from.
+      const parts = [!direct && appName ? `@${appName}` : "", setup.space?.slug ? `${setup.space.slug}:` : ""].filter(Boolean);
+      testMessage.textContent = parts.length > 0 ? `${parts.join(" ")} what can you help me with?` : "What can you help me with?";
       const url = chatUrl(setup.space);
       if (url) chatLink.href = url;
       setHidden(chatLink, !url, enableTitle);
