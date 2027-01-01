@@ -173,3 +173,19 @@ describe("UserAccount.getAccessToken", () => {
     expect(fetch).toHaveBeenCalledTimes(2);
   });
 });
+
+it("forgets a token Cloudflare refused even if the answer's body cannot be cancelled", async () => {
+  const cancel = vi.fn(() => Promise.reject(new Error("The connection was lost.")));
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => new Response(new ReadableStream({ cancel }), { status: 401 })),
+  );
+  await inAccount(Date.now() + 3_600_000, async (account, state) => {
+    const request = new Request("https://api.cloudflare.com/client/v4/accounts", {
+      headers: { authorization: "Bearer access-1" },
+    });
+    expect(await account.fetchAs(account.getSignIn(), request)).toBe("lapsed");
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(state.storage.kv.get("accessToken")).toBeUndefined();
+  });
+});

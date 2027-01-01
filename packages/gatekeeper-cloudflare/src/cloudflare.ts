@@ -11,6 +11,7 @@ import { KvTtlCache } from "@gadgets/gatekeeper-kit/cache";
 import { connectHandoffPageHtml, htmlResponse } from "@gadgets/gatekeeper-kit/connect-pages";
 import { commitStagedCredentials, stageCredentials } from "@gadgets/gatekeeper-kit/credential-stage";
 import { observerAccessVerifier } from "@gadgets/gatekeeper-kit/observers";
+import { SerialTaskQueue } from "@gadgets/gatekeeper-kit/serial-queue";
 import { CloudflareGatekeeperUser } from "@gadgets/workshop-shared/cloudflare-gatekeeper";
 import {
   getOAuthConfig, buildAuthorizeUrl, generatePkce, exchangeCode, refreshTokens, isGrantDeath,
@@ -71,6 +72,8 @@ const INITIATION_NONCE_LIFETIME_MS = 10 * 60 * 1000;
 const OAUTH_NONCE_LIFETIME_MS = 10 * 60 * 1000;
 const ACCESS_TOKEN_EXPIRY_SAFETY_MS = 60 * 1000;
 
+/** How long Cloudflare may take over one request of a Workers connection. */
+const WORKERS_TIMEOUT_MS = 60 * 1000;
 // How long an observer's account reuses its answer about reading an account's telemetry, counted
 // from when it asked Cloudflare. Cloudflare doesn't say when access changes: a revoked role is
 // noticed only once the answer that allowed it expires, while a denial is kept briefly so that a
@@ -228,6 +231,9 @@ export class GatekeeperVendor extends WorkerEntrypoint<Env> implements Gatekeepe
   }
 }
 
+/** A deployment that was started, by an ID that says nothing about it, and has no known outcome. */
+type OpenDeployment = { id: string; startedAt: string };
+
 export class UserAccount extends DurableObject<Env> {
   #refreshing: { generation: number; token: Promise<string | null> } | undefined;
   // Bumped by every grant write. It keys and fences refreshes, so a replaced grant is detected even
@@ -371,9 +377,83 @@ export class UserAccount extends DurableObject<Env> {
   #writeGrant(grant: StoredGrant) {
     this.#grantGeneration++;
     this.ctx.storage.kv.put<string>("refreshToken", grant.refreshToken);
+    this.ctx.storage.kv.put<string>("signIn", crypto.randomUUID());
     this.ctx.storage.kv.put<StoredAccessToken>("accessToken", grant.accessToken);
     this.ctx.storage.kv.put<string[]>("grantedScopes", grant.grantedScopes);
     this.#access.invalidateAll();
+  }
+
+  /**
+   * A usable token and the sign-in it came from, or null when the connection is gone. Queued changes
+   * are pinned to the sign-in, so reconnecting as someone else cannot send them. Refreshes keep it.
+   */
+  async getConnection(): Promise<{ token: string; generation: string } | null> {
+    const token = await this.getAccessToken();
+    return token ? { token, generation: this.getSignIn() } : null;
+  }
+
+  /**
+   * Sends one request that carries a token of the sign-in `signIn`. "replaced" means the user has
+   * since disconnected or signed in again, so it was not sent, and "lapsed" that Cloudflare turned
+   * the token away.
+   */
+  async fetchAs(signIn: string, request: Request): Promise<Response | "replaced" | "lapsed"> {
+    // Nothing may be awaited between this and `fetch()`. This object also handles disconnecting and
+    // reconnecting, so neither can come between the check and the request.
+    if (!this.hasRefreshToken() || this.getSignIn() !== signIn) return "replaced";
+    const response = await fetch(new Request(request, { signal: AbortSignal.timeout(WORKERS_TIMEOUT_MS) }));
+    if (response.status !== 401) return response;
+    // Revoked before its hour was up. Forgetting it makes the next call renew the
+    // sign-in, or find it dead and tell the Workshop to offer a reconnect.
+    this.dropAccessToken(request.headers.get("authorization")?.replace("Bearer ", "") ?? "");
+    // Only frees the connection. The sign-in has lapsed whether or not that works.
+    await response.body?.cancel().catch(() => undefined);
+    return "lapsed";
+  }
+
+  readonly #turns = new SerialTaskQueue();
+
+  /**
+   * Runs one caller at a time. Approved changes are sent this way: two that both looked at what is
+   * live first would both send, and the second would undo a change it never saw. Called only on an
+   * instance named after a Worker, which holds no sign-in. The queue is in memory, so a restart
+   * ends the turn of a change still being sent. `startDeployment` is what then stops the next.
+   */
+  async inTurn(run: () => Promise<void>): Promise<void> {
+    await this.#turns.run(async () => run());
+  }
+
+  /**
+   * Marks the Worker this instance is named after as being deployed to by `attempt`, until
+   * `settleDeployment`. Gives the time of any deployment already marked instead, as what became of
+   * that one is not known: it may still take effect, and would undo this one. Stored, so a restart
+   * does not forget it.
+   */
+  startDeployment(attempt: string): string | undefined {
+    const open = this.ctx.storage.kv.get<OpenDeployment>("openDeployment");
+    if (open) return open.startedAt;
+    const started: OpenDeployment = { id: attempt, startedAt: new Date().toISOString() };
+    this.ctx.storage.kv.put("openDeployment", started);
+    return undefined;
+  }
+
+  /** Removes the mark of that attempt only, once it is known to have happened, or never to. */
+  settleDeployment(attempt: string): void {
+    if (this.ctx.storage.kv.get<OpenDeployment>("openDeployment")?.id === attempt)
+      this.ctx.storage.kv.delete("openDeployment");
+  }
+
+  /** Names the current sign-in, whether or not it still works. */
+  getSignIn(): string {
+    // Accounts connected before this key existed have none until they next sign in.
+    return this.ctx.storage.kv.get<string>("signIn") ?? "first";
+  }
+
+  /** Forgets an access token Cloudflare refused before it expired, unless it was replaced since. */
+  dropAccessToken(token: string) {
+    if (this.ctx.storage.kv.get<StoredAccessToken>("accessToken")?.token === token) {
+      this.ctx.storage.kv.delete("accessToken");
+    }
   }
 
   hasRefreshToken() {

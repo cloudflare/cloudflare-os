@@ -11,9 +11,40 @@ const SENSITIVE_NAME = /secret|token|key|password|passwd|credential/i;
 /** Values of variables, which often hold a key, and in logs the headers of a request. */
 const SENSITIVE_FIELDS = ["json", "text", "key_base64", "key_jwk", "jwt", "headers"];
 
+/**
+ * The query of a URL once it is taken apart. Tracing calls it `url.query`, and Cloudflare keeps that
+ * of a logged request under `$workers`. A Worker's own `query` or `search` can be anything.
+ */
+const QUERY_FIELD =
+  /(^|\.)(url\.(query|search)|(query|search)[_-]?params|query[_-]?string|\$(workers|metadata)\.(.+\.)?(query|search))(\.|$)/i;
+/** The URL of a logged request. An answer shows it without its query. */
+const REQUEST_URL = /(^|\.)\$(workers|metadata)\.(.+\.)?url(\.|$)/;
+/**
+ * A text up to where a URL in it must end. An apostrophe can be part of one. So can a backslash where
+ * the text is JSON, as in `\u0026`, but not one that escapes a quote or a line break.
+ */
+const UNBROKEN = /(?:[^\s"<>\\]+|\\(?!\\{0,3}["nrt]))+/g;
+
+/**
+ * Takes the query out of each URL in a text, whether or not it names a host. Signed links carry a
+ * credential there under a name that tells nothing, and a log's message repeats the URL.
+ */
+const withoutQueries = (text: string) =>
+  text.replace(UNBROKEN, (part) => {
+    const at = part.indexOf("?");
+    if (at === -1 || at === part.length - 1) return part;
+    // Not every question mark starts a query: `a?.b is not a function`.
+    return part.includes("/") || part.includes("=", at) ? part.slice(0, at + 1) + HIDDEN : part;
+  });
+
+/** Whether a field is part of a URL's query. Its name can hold a parameter, which can be a value. */
+export const isQueryField = (field: string): boolean => QUERY_FIELD.test(field);
+
 /** Whether a field is hidden in a log entry, by its own name or that of one it is under. */
 export const isHiddenInLogs = (field: string): boolean =>
   SENSITIVE_NAME.test(field) ||
+  QUERY_FIELD.test(field) ||
+  REQUEST_URL.test(field) ||
   field.split(/[^\w-]+/).some((name) => SENSITIVE_FIELDS.includes(name));
 
 /**
@@ -43,6 +74,7 @@ const LOG_FIELD_NAMES = new Set(
  */
 export function hide(value: unknown, isLogs: boolean, path: readonly string[] = []): unknown {
   if (Array.isArray(value)) return value.map((item) => hide(item, isLogs, path));
+  if (isLogs && typeof value === "string") return withoutQueries(value);
   if (!isJson(value)) return value;
   return Object.fromEntries(
     Object.entries(value).map(([name, inner]) => {
@@ -51,8 +83,12 @@ export function hide(value: unknown, isLogs: boolean, path: readonly string[] = 
       const isName = isLogs ? LOG_FIELD_NAMES.has(JSON.stringify(here)) : name === "secret_name";
       const isHidden =
         SENSITIVE_FIELDS.includes(name) ||
+        (isLogs && QUERY_FIELD.test(here.join("."))) ||
         (SENSITIVE_NAME.test(name) && !isName && typeof inner !== "boolean");
-      return [name, isHidden && inner !== null ? HIDDEN : hide(inner, isLogs, here)];
+      return [
+        isLogs ? withoutQueries(name) : name,
+        isHidden && inner !== null ? HIDDEN : hide(inner, isLogs, here),
+      ];
     }),
   );
 }
