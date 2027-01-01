@@ -26,6 +26,12 @@ it.each([
   "packages/integration-tests/fixtures/gatekeeper-test/src/test-gatekeeper.ts",
   "packages/gatekeeper-context/src/library-read.ts",
   "packages/gatekeeper-context/cloudflare.config.ts",
+  "packages/gatekeeper-cloudflare/src/workers/changes.ts",
+  "packages/gatekeeper-cloudflare/scripts/bundle-isolate.ts",
+  "packages/gatekeeper-cloudflare/wrangler.jsonc",
+  // Bundled into that gatekeeper.
+  "packages/forge-hono/src/runtime.ts",
+  "packages/forge-hono/package.json",
   // Generates the admin binding's declarations the Worker serves.
   "packages/api-schema/scripts/generate.ts",
   "packages/api-schema/src/emit/dts.ts",
@@ -43,6 +49,9 @@ it.each([
   "packages/gatekeeper-context/.wrangler/validate/src/index.ts",
   "packages/gatekeeper-context/src/generated/app.txt",
   "packages/gatekeeper-context/dist-app/app/index.html",
+  "packages/gatekeeper-cloudflare/.wrangler/validate/src/cloudflare.ts",
+  "packages/gatekeeper-cloudflare/src/generated/isolate.txt",
+  "packages/gatekeeper-cloudflare/.conformance/last-run/ours.json",
   "packages/api-schema/generated/admin-api.schema.json",
   "packages/workshop-backend/node_modules/capnweb/index.js",
   "packages/typed-storage/node_modules/.bin/tsc",

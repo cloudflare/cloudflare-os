@@ -1,8 +1,8 @@
 # Cloudflare gatekeeper
 
-Cloudflare OAuth, serving three unrelated purposes from one connected account — sign-in
-(`AUTH_GATEKEEPERS`), AI Gateway billing, and **Workers Observability** read-only telemetry
-resources. Both observability resource types request `workers-observability.read` and
+Cloudflare OAuth, serving four unrelated purposes from one connected account: sign-in
+(`AUTH_GATEKEEPERS`), AI Gateway billing, **Workers Observability** read-only telemetry resources, and
+Worker code and deployments through the `cf` command line. Both observability resource types request `workers-observability.read` and
 `workers-scripts.metadata_read`. The metadata scope includes `com.cloudflare.edge.worker.script.analytics.read`,
 which Cloudflare uses for per-Worker IAM, without granting script source access. The binding still
 sets the read boundary (a whole account or one Worker).
@@ -11,10 +11,26 @@ sets the read boundary (a whole account or one Worker).
   validates every response (no blind casts); `observability-session.ts` is the agent-facing session,
   where every read funnels through one `#observe` so no path returns data unaudited;
   `observability-discovery.ts` derives field names/values from a sampled events query.
-- Scopes fail closed to `BILLING_SCOPES`, and an omitted `resourceUrlPatterns` ("all resource types")
-  is distinct from `[]` ("none"). Billing-only connections request neither observability scope.
+- Scopes fail closed to `BILLING_SCOPES`, and an omitted `resourceUrlPatterns` (nothing picked yet, as
+  in onboarding) is distinct from `[]` ("none"). Omitted asks for observability but never for
+  `workers-scripts.edit`, which waits until someone picks a Workers resource. Billing-only
+  connections request neither observability scope.
   Legacy `workers-observability.read`-only grants still cover account observability;
   `ensureResources` prompts for fresh consent for Worker observability.
+- A chat has at most one undecided Workers change per connection (`openIn` in
+  `src/workers/changes.ts`). Do not relax it to one per Worker or per kind: the Workshop applies a
+  chat's earlier changes along with the one approved, so a second card would not say all it sends.
+- Approved changes to one Worker take turns across every sign-in (`inTurn` in
+  `src/workers/gatekeeper.ts`), and the live check belongs inside the turn with the send. This does
+  not cover changes made outside this deployment.
+- A deployment marks its Worker before the live check (`deploying` in `src/workers/changes.ts`), and
+  only a known outcome removes the mark. Do not remove it for a denial, a timeout or a matching live
+  version: none of them shows that a request without an answer cannot still land. Any mark blocks, and
+  an attempt removes only its own, by a random ID. Do not make that ID from `ctx.id` or the action
+  number: all connections in a workspace share the first, and each counts its actions from 1.
+- A one-Worker `cf` log search leaves out logs of an earlier Worker with the same name, and nothing in
+  its answer may tell that it did (`inspectQuery` in `src/workers/telemetry.ts`). Do not say that it
+  stopped at `MAX_LOG_PAGES`, or why a page is short: the note is the same for every such search.
 - Three provider behaviours return wrong-but-plausible data with no error, so none is trusted (all
   verified against a live account):
   - `telemetry/keys`/`values` **ignore** the `filters` they accept, so a constrained discovery call is
@@ -68,3 +84,32 @@ sets the read boundary (a whole account or one Worker).
   drives `render` against a mocked runtime — the runtime's `clearFields` only drops an
   autocomplete's typed query, so a dependent field must *also* be nulled through `setValues` or the
   stale value silently survives into the resource URL.
+
+- `pnpm dev-server` bundles the shell once, at startup: restart it after editing `src/workers/isolate.ts` or what it imports.
+
+## Updating `cf`
+
+First run `pnpm generate:operations`, which rebuilds `src/workers/generated` from the OpenAPI document
+that this `cf` was built from. Nothing else runs it: builds and tests use the committed files.
+
+- `--check` compares without writing.
+- `--document <absolute path>` reads a copy instead of downloading 33 MB. A clone of
+  `cloudflare/api-schemas` can write one: `git show <cf.config.openApiVersion>:openapi.json`.
+- `source.ts` keeps the document's SHA-256, and any other file for that version is refused. A new
+  version has none yet, so after using `--document` for one, run `--check` without it.
+
+It stops if an operation is gone, if the document uses a keyword that
+`forge-hono` does not check, or if Cloudflare marks a field of an answer as sensitive that `hide.ts`
+would show. It also stops if the text behind one of its three corrections to the document changed;
+each says when to delete it. Read its diff for new query fields and, in the two changes, new body fields.
+
+One correction lets a Worker's name in a path hold capitals: Cloudflare's pattern is for new names and
+allows only lowercase letters, digits, `_` and `-`, but older Workers have capitals. Nothing else is let
+through, so a name with a dot or a space, or one that starts with `-`, is refused before anything is sent.
+
+To offer another operation, follow [Add an operation](README.md#add-an-operation).
+
+The shell has to run the published `cf` unchanged, so do not add commands or flags of our own, rewrite
+arguments or filter its help. What a Worker lacks is supplied below `cf`: its files
+(`shared-files.ts`), undici's connections (`undici-transport.ts`), and the current folder and home
+(`bundle-isolate.ts`). Limits belong in the gate.

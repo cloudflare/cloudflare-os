@@ -1,5 +1,5 @@
-import { afterEach, expect, it, vi } from "vitest";
-import { listAccounts } from "../src/cloudflare-api";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { listAccounts, listWorkers } from "../src/cloudflare-api";
 
 const TOKEN = "test-token";
 
@@ -97,4 +97,19 @@ it("returns no accounts when the first page fails", async () => {
   vi.stubGlobal("fetch", vi.fn(async () => new Response("denied", { status: 403 })));
 
   expect(await listAccounts(TOKEN)).toEqual([]);
+});
+
+describe("listWorkers", () => {
+  const ACCOUNT = "0123456789abcdef0123456789abcdef";
+  const answers = (body: object, status = 200) =>
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json(body, { status })));
+
+  it("tells an account without Workers from one whose Workers could not be listed", async () => {
+    answers({ success: true, result: [] });
+    expect(await listWorkers(TOKEN, ACCOUNT)).toEqual([]);
+    for (const status of [403, 429, 500]) {
+      answers({ success: false, errors: [] }, status);
+      await expect(listWorkers(TOKEN, ACCOUNT)).rejects.toThrow("did not list");
+    }
+  });
 });

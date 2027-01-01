@@ -1,9 +1,13 @@
 import type { SupportedResource } from "@gadgets/workshop-shared/gatekeeper";
+import { WORKERS_RESOURCES } from "./workers/resources.js";
 import { formatSubresourceId, parseSubresourceId } from "@gadgets/gatekeeper-kit/subresource-ids";
 
 const OBSERVABILITY_SCOPE = "workers-observability.read";
 // Includes the script analytics permission used by per-Worker IAM, without script source access.
 const WORKERS_METADATA_READ_SCOPE = "workers-scripts.metadata_read";
+// Reads a Worker's code, uploads versions and deploys them. No narrower scope can deploy, so it is
+// asked for only with a Workers type, never for observability alone.
+const WORKERS_EDIT_SCOPE = "workers-scripts.edit";
 const DASHBOARD_ORIGIN = "https://dash.cloudflare.com";
 const ACCOUNT_ID_PATTERN = /^[a-f\d]{32}$/i;
 // How assertCloudflareAccountId spells an account ID, the only spelling a subresource ID may use.
@@ -32,7 +36,12 @@ export const OBSERVABILITY_RESOURCES = [
   WORKER_OBSERVABILITY_RESOURCE,
 ];
 
-const RESOURCE_PATTERNS = new Set(OBSERVABILITY_RESOURCES.map(resource => resource.urlPattern));
+/** Every resource type a Cloudflare account can grant. */
+export const RESOURCES = [...OBSERVABILITY_RESOURCES, ...WORKERS_RESOURCES];
+
+const patternsOf = (resources: SupportedResource[]) => resources.map(({ urlPattern }) => urlPattern);
+const OBSERVABILITY_PATTERNS = patternsOf(OBSERVABILITY_RESOURCES);
+const WORKERS_PATTERNS = patternsOf(WORKERS_RESOURCES);
 
 /** Validate and normalize a Cloudflare account ID at an external input boundary. */
 export function assertCloudflareAccountId(accountId: string): string {
@@ -96,19 +105,33 @@ export function parseObservabilityResourceUrl(url: string): {
   throw new Error(`Unsupported Cloudflare observability URL: ${url}`);
 }
 
-export function observabilityScopesForResources(resourceUrlPatterns?: string[]): string[] {
-  if (resourceUrlPatterns?.some(pattern => !RESOURCE_PATTERNS.has(pattern))) {
+/**
+ * With no resource picked, as when a user connects during onboarding, this leaves out the scope that
+ * can change Workers. It is asked for once they pick a resource that needs it.
+ */
+export function scopesForResources(
+  resourceUrlPatterns: string[] = OBSERVABILITY_PATTERNS,
+): string[] {
+  const known = new Set(patternsOf(RESOURCES));
+  if (resourceUrlPatterns.some(pattern => !known.has(pattern))) {
     throw new Error("Unsupported Cloudflare resource type.");
   }
-  return resourceUrlPatterns === undefined || resourceUrlPatterns.length > 0
-    ? [OBSERVABILITY_SCOPE, WORKERS_METADATA_READ_SCOPE]
-    : [];
+  if (resourceUrlPatterns.length === 0) return [];
+  const canEdit = resourceUrlPatterns.some(pattern => WORKERS_PATTERNS.includes(pattern));
+  return [
+    OBSERVABILITY_SCOPE,
+    WORKERS_METADATA_READ_SCOPE,
+    ...(canEdit ? [WORKERS_EDIT_SCOPE] : []),
+  ];
 }
 
-export function grantedObservabilityResourcePatterns(scopes: string[]): string[] {
+export function grantedResourcePatterns(scopes: string[]): string[] {
   if (!scopes.includes(OBSERVABILITY_SCOPE)) return [];
   // Legacy grants still cover account observability; Worker bindings need fresh consent.
-  return scopes.includes(WORKERS_METADATA_READ_SCOPE)
-    ? [...RESOURCE_PATTERNS]
-    : [ACCOUNT_OBSERVABILITY_RESOURCE.urlPattern];
+  if (!scopes.includes(WORKERS_METADATA_READ_SCOPE)) {
+    return [ACCOUNT_OBSERVABILITY_RESOURCE.urlPattern];
+  }
+  return scopes.includes(WORKERS_EDIT_SCOPE)
+    ? [...OBSERVABILITY_PATTERNS, ...WORKERS_PATTERNS]
+    : OBSERVABILITY_PATTERNS;
 }
