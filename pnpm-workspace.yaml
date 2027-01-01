@@ -26,7 +26,7 @@ catalog:
   # transpilers that need the JS compiler API (scripts/build-gatekeeper-configurator.ts)
   # use the "typescript6" npm alias below instead; capnweb-validate
   # ships its own JS-based compiler dependency since 0.2.4.
-  typescript: 7.0.2
+  typescript: 7.1.2
   # Exact: the JS compiler API ("typescript" 7 no longer ships it), aliased so it can sit beside tsgo.
   typescript6: npm:typescript@6.0.3
   # Exact, not ranged: the test transform has to stay on esbuild. Vite 8's Oxc does not lower the
@@ -37,7 +37,7 @@ catalog:
   # differ from the Stage-3 lowering wrangler deploys, so it only works while capnweb-validate's
   # decorators ignore their `context` argument.
   vite: 7.3.6
-  vite-plus: ^1.9.0
+  vite-plus: ^1.12.0
   # Also a root devDependency. vite-plus pins this same vitest version for its own `vp test` (on its
   # bundled vite core) and has `@vitest/browser-playwright` as a peer, so with no vitest at the root
   # that peer is auto-installed against vite-plus's vitest. pnpm then shares that browser provider
