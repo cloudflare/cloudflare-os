@@ -32,6 +32,7 @@ export {
   type JournalKeys,
   type JournalRecord,
   type RetainedActionPage,
+  visibleIn,
 } from "./action-journal";
 
 /** The queue surface staging needs; a session's own approval-queue stub satisfies it. */

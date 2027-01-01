@@ -21,6 +21,8 @@
 import { escapeHtml } from "./html-escape";
 import { byteLength, escapeDisplayableText, truncateToBytes } from "./text-budget";
 
+export { escapeDisplayableText };
+
 const SAFE_HTML_TOKEN = Symbol("SafeHtml");
 
 /**
