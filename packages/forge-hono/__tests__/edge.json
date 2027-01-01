@@ -1,0 +1,14 @@
+{"openapi":"3.0.3","info":{"title":"edge","version":"1"},"paths":{
+"/items/{item_id}":{"parameters":[{"name":"item_id","in":"path","required":true,"schema":{"type":"string","pattern":"^[a-z0-9]+$","maxLength":8}}],
+ "get":{"operationId":"getItem","parameters":[{"name":"limit","in":"query","schema":{"type":"integer","minimum":1,"maximum":50}},{"name":"deep","in":"query","schema":{"type":"boolean"}},{"name":"tag","in":"query","schema":{"type":"array","items":{"type":"string"}}},{"name":"X-Trace","in":"header","schema":{"type":"string","maxLength":4}}],"responses":{"200":{"description":"ok","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Item"}}}},"404":{"description":"no","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Problem"}}}}}},
+ "post":{"operationId":"createItem","requestBody":{"required":true,"content":{"application/json":{"schema":{"$ref":"#/components/schemas/NewItem"}}}},"responses":{"201":{"description":"made","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Item"}}}}}},
+ "patch":{"operationId":"patchItem","requestBody":{"required":false,"content":{"application/merge-patch+json":{"schema":{"type":"object","properties":{"name":{"type":"string"}}}}}},"responses":{"204":{"description":"done"}}}},
+"/items/{item_id}/file":{"parameters":[{"name":"item_id","in":"path","required":true,"schema":{"type":"string"}}],
+ "put":{"operationId":"putFile","requestBody":{"required":true,"content":{"application/octet-stream":{"schema":{"type":"string","format":"binary"}}}},"responses":{"204":{"description":"done"}}},
+ "get":{"operationId":"getFile","responses":{"200":{"description":"bytes","content":{"application/octet-stream":{"schema":{"type":"string","format":"binary"}}}}}}},
+"/items/{item_id}/upload":{"parameters":[{"name":"item_id","in":"path","required":true,"schema":{"type":"string"}}],
+ "post":{"operationId":"uploadItem","requestBody":{"required":true,"content":{"multipart/form-data":{"schema":{"type":"object","required":["metadata"],"properties":{"metadata":{"type":"object","required":["main"],"properties":{"main":{"type":"string"}}},"files":{"type":"array","items":{"type":"string","format":"binary"}}}}}}},"responses":{"200":{"description":"ok","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Item"}}}}}}}},
+"components":{"schemas":{
+"Item":{"type":"object","required":["id","name"],"properties":{"id":{"type":"string"},"name":{"type":"string"}}},
+"Problem":{"type":"object","required":["error"],"properties":{"error":{"type":"string"}}},
+"NewItem":{"type":"object","required":["name"],"properties":{"name":{"type":"string","minLength":1,"maxLength":5},"size":{"type":"integer","default":3},"kind":{"type":"string","enum":["a","b"]},"parent":{"$ref":"#/components/schemas/NewItem"}}}}}}
