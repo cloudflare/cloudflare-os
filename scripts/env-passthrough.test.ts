@@ -72,6 +72,13 @@ const EXPECTED: Record<string, ExpectedArea> = {
   "packages/gatekeeper-microsoft": {
     external: ["MICROSOFT_CONTRACT_BASE_URL", "MICROSOFT_CONTRACT_TOKENS"],
   },
+  // `scripts/conformance/` runs by hand as a package.json script, never as a vp task.
+  "packages/gatekeeper-cloudflare": {
+    external: [
+      "CLOUDFLARE_ACCOUNT_ID", "CONFORMANCE_FAILURES", "CONFORMANCE_OUT", "CONFORMANCE_RUNS",
+      "CONFORMANCE_SIDE", "CONFORMANCE_TESTS", "HOME", "XDG_CONFIG_HOME",
+    ],
+  },
   // `build/runtime.ts` defines `process.env.NODE_ENV` as "production" for the libraries it bundles
   // into the configurator runtime; the ambient value is never read.
   "packages/configurator-ui": {

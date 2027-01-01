@@ -140,7 +140,7 @@ For a change, do step 1, then:
 
 `apply` sends only a `POST` about one existing Worker. A change of another shape needs work there first.
 
-Then run `pnpm test:run`.
+Then run `pnpm test:run` and `pnpm conformance`, which compares the shell with the published `cf`.
 
 ### An upload: `cf workers versions create --prebuilt`
 

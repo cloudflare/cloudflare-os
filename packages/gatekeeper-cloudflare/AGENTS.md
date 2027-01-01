@@ -113,3 +113,22 @@ The shell has to run the published `cf` unchanged, so do not add commands or fla
 arguments or filter its help. What a Worker lacks is supplied below `cf`: its files
 (`shared-files.ts`), undici's connections (`undici-transport.ts`), and the current folder and home
 (`bundle-isolate.ts`). Limits belong in the gate.
+
+Then run the conformance check.
+`pnpm conformance` runs `cf`'s own command tests (`packages/wrangler-tests` in `cloudflare/cf`, from
+the tag of the version in `package.json`) twice, with the published `cf` and with our shell, and
+compares every command's output, exit code and requests. It uses fake APIs only. Our side runs with
+the gate's rules off, since those refuse and hold things on purpose. What the gate does to a request is
+tested in `__tests__/workers`, with the real `cf` in front of it.
+
+- It is not part of `pnpm test` or CI, because it downloads those tests and their packages. **Run
+  it whenever you change the `cf` version, the shell or its adapters.**
+- No command may differ. `OUT_OF_SCOPE` in `scripts/conformance/suites.ts` names the one upstream test
+  that may end differently, for a feature that a connection does not offer, and how. Any other
+  difference in it still fails, and so does the entry once the test passes.
+- A test that fails with the published `cf` too has to fail the same way in our shell.
+- `scripts/conformance/failures-reporter.ts` tells of failures outside a test, such as in a hook. Any of
+  those fails the run, on either side.
+- `scripts/conformance/cases.test.ts` holds commands no upstream test covers.
+- To cover another product, add its test files to `SUITES`. The runner has no product code.
+- `.conformance/last-run/*.jsonl` has every command each side ran, with its output and requests.
