@@ -8,6 +8,8 @@ import {
 import { createWorkshopLogger } from "./observability";
 
 const logger = createWorkshopLogger("workshop.feature-flags");
+// Without a binding every request resolves the same way, so one warning per isolate says it all.
+let warnedBindingMissing = false;
 
 type FeatureFlagEnv = {
   DEV?: boolean;
@@ -26,10 +28,13 @@ export async function resolveUiFeatureFlags(
 
   const flags = env.FLAGS;
   if (!flags) {
-    logger.warn("Flagship binding missing; using default values", {
-      event: "feature-flags.binding.missing",
-      operation: "feature-flags.resolve",
-    });
+    if (!warnedBindingMissing) {
+      warnedBindingMissing = true;
+      logger.warn("Flagship binding missing; using default values", {
+        event: "feature-flags.binding.missing",
+        operation: "feature-flags.resolve",
+      });
+    }
     return { ...DEFAULT_UI_FEATURE_FLAGS };
   }
 
