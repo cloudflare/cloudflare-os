@@ -1,8 +1,9 @@
 import { cn } from '@cloudflare/kumo/utils'
-import { LinkButton } from '@gadgets/ui'
+import { LinkButton, Tooltip } from '@gadgets/ui'
 import { WorkspaceIcon } from '@/components/WorkspaceIcon'
 import type { WorkspaceLook } from '@/prefs/preferenceFields'
 import { FOCUS_RING } from '@/components/focusRing'
+import { useCutShortTooltip } from '@/hooks/useCutShortTooltip'
 import { ChatsPausedMark } from './ChatsPausedMark'
 import { UnreadDot } from './UnreadDot'
 
@@ -36,7 +37,8 @@ export type WorkspaceListItemProps = {
 
 /**
  * One workspace in the sidebar: its icon, title, subtitle and unread dot, or what waits on the user
- * in it, and a mark while its chats are not kept up to date.
+ * in it, and a mark while its chats are not kept up to date. A title cut short is said in full
+ * beside the row while it is pointed at or focused.
  */
 export const WorkspaceListItem = ({
   id,
@@ -51,30 +53,35 @@ export const WorkspaceListItem = ({
   menuOpen,
   href,
   onSelect,
-}: WorkspaceListItemProps) => (
-  <LinkButton
-    href={href}
-    data-workspace-id={id}
-    data-menu-open={menuOpen || undefined}
-    onClick={onSelect}
-    aria-current={selected || undefined}
-    className={cn(
-      // A rectangular hit area keeps hover stable at the rounded corners as the underlay grows.
-      "relative after:absolute after:inset-0 after:content-['']",
-      'flex w-full items-center gap-3 rounded-2xl px-3 py-3 pr-4 text-left text-base not-data-underlay:hover:bg-kumo-fill', FOCUS_RING,
-      selected && 'not-data-underlay:bg-kumo-fill',
-    )}
-  >
-    <span data-pin-icon className="flex shrink-0"><WorkspaceIcon label={workspaceLabel} {...workspaceLook} /></span>
-    <span className="min-w-0 flex-1 leading-snug">
-      <span className="block truncate font-medium text-kumo-default">{title}</span>
-      {attention
-        ? <span className="block truncate text-kumo-warning">{attention}</span>
-        : subtitle && <span className="block truncate text-kumo-subtle">{subtitle}</span>}
-    </span>
-    {chatsPaused && <ChatsPausedMark />}
-    {attention
-      ? <span aria-hidden="true" className="size-2 shrink-0 rounded-full bg-kumo-warning" />
-      : unread && <UnreadDot />}
-  </LinkButton>
-)
+}: WorkspaceListItemProps) => {
+  const name = useCutShortTooltip()
+  return (
+    <Tooltip side="right" content={title} {...name.tooltip}>
+      <LinkButton
+        href={href}
+        data-workspace-id={id}
+        data-menu-open={menuOpen || undefined}
+        onClick={onSelect}
+        aria-current={selected || undefined}
+        className={cn(
+          // A rectangular hit area keeps hover stable at the rounded corners as the underlay grows.
+          "relative after:absolute after:inset-0 after:content-['']",
+          'flex w-full items-center gap-3 rounded-2xl px-3 py-3 pr-4 text-left text-base not-data-underlay:hover:bg-kumo-fill', FOCUS_RING,
+          selected && 'not-data-underlay:bg-kumo-fill',
+        )}
+      >
+        <span data-pin-icon className="flex shrink-0"><WorkspaceIcon label={workspaceLabel} {...workspaceLook} /></span>
+        <span className="min-w-0 flex-1 leading-snug">
+          <span ref={name.text} className="block truncate font-medium text-kumo-default">{title}</span>
+          {attention
+            ? <span className="block truncate text-kumo-warning">{attention}</span>
+            : subtitle && <span className="block truncate text-kumo-subtle">{subtitle}</span>}
+        </span>
+        {chatsPaused && <ChatsPausedMark />}
+        {attention
+          ? <span aria-hidden="true" className="size-2 shrink-0 rounded-full bg-kumo-warning" />
+          : unread && <UnreadDot />}
+      </LinkButton>
+    </Tooltip>
+  )
+}

@@ -19,8 +19,8 @@ export type WorkspaceRailItemProps = WorkspaceListItemProps & {
 /**
  * One workspace on the collapsed sidebar's rail: its icon alone, with the unread dot on its
  * corner, or the dot of what waits on the user in it, which goes to the workspace. Pointed at, one
- * with recent chats opens a card of them beside it, each going to its chat; one with none has its
- * title and subtitle, or what waits, in a tooltip at once.
+ * with recent chats opens a card of them beside it, under the workspace's name, each going to its
+ * chat; one with none has its title and subtitle, or what waits, in a tooltip at once.
  */
 export const WorkspaceRailItem = ({
   id,
@@ -86,6 +86,8 @@ export const WorkspaceRailItem = ({
     <HoverCard trigger={button} nativeButton={!href} aria-label={`Recent chats in ${title}`}>
       {(close) => (
         <div className="flex flex-col gap-0.5">
+          {/* The icon alone does not say which workspace these are in. */}
+          <p className="px-2 pt-1.5 pb-1 text-xs font-medium wrap-anywhere text-kumo-subtle">{title}</p>
           {chats.map((chat) => (
             <SidebarChatItem
               key={chat.id}

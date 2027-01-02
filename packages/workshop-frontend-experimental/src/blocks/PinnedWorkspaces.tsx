@@ -1,12 +1,13 @@
-import { useLayoutEffect, useRef, useState, type CSSProperties, type Ref } from 'react'
+import { useId, useLayoutEffect, useRef, useState, type CSSProperties, type Ref } from 'react'
 import { animate, motion, useMotionValue } from 'motion/react'
 import { cn } from '@cloudflare/kumo/utils'
-import { LinkButton, motionTransition } from '@gadgets/ui'
+import { LinkButton, Tooltip, motionTransition } from '@gadgets/ui'
 import { nearestSlot } from '@/components/cardGridLayout'
 import { CardGridMotion } from '@/components/cardGridMotion'
 import type { FormatIconName } from '@/components/FormatIcon'
 import { WorkspaceIcon } from '@/components/WorkspaceIcon'
 import { FOCUS_RING } from '@/components/focusRing'
+import { useCutShortTooltip } from '@/hooks/useCutShortTooltip'
 import { AppPinIcon } from './AppPinIcon'
 import { ChatsPausedMark } from './ChatsPausedMark'
 import { isAppPinKey, workspacePinKey } from '@/prefs/pinKeys'
@@ -84,47 +85,58 @@ const TILE_TITLE = 'line-clamp-2 w-full text-center text-xs/tight font-medium wr
 
 type TileState = { selected: boolean; menuOpen: boolean; landing: boolean; ghost: boolean; onSelect: () => void }
 
-const Tile = ({ id, workspaceLabel, workspaceLook, title, unread, attention, chatsPaused, href, selected, menuOpen, landing, ghost, onSelect }: PinnedWorkspace & TileState) => (
-  <LinkButton
-    href={href}
-    data-workspace-id={id}
-    data-pin-key={workspacePinKey(id)}
-    data-menu-open={menuOpen || undefined}
-    onClick={onSelect}
-    aria-current={selected || undefined}
-    aria-label={workspaceName({ title, attention, unread, chatsPaused })}
-    className={cn(
-      // Its hover and selection are the surfaces the tiles share (`useWorkspaceUnderlay`).
-      TILE, 'transition-opacity duration-150', ghost && 'opacity-45', FOCUS_RING,
-    )}
-  >
-    {/* Out of sight while the icon dragged here flies into its place. */}
-    <span data-pin-icon className={cn('relative flex', landing && 'invisible')}>
-      <WorkspaceIcon label={workspaceLabel} {...workspaceLook} large />
-      {chatsPaused && <ChatsPausedMark unnamed className="absolute -top-1 -right-1 rounded-full bg-kumo-canvas" />}
-      {(attention || unread) && <span aria-hidden="true" className={cn('absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full ring-2 ring-kumo-canvas', attention ? 'bg-kumo-warning' : 'bg-kumo-brand')} />}
-    </span>
-    <span className={TILE_TITLE}>{title}</span>
-  </LinkButton>
-)
+// A tile's title is cut after two lines: pointed at or focused, one that is cut says it in full.
+const Tile = ({ id, workspaceLabel, workspaceLook, title, unread, attention, chatsPaused, href, selected, menuOpen, landing, ghost, onSelect }: PinnedWorkspace & TileState) => {
+  const name = useCutShortTooltip()
+  return (
+    <Tooltip content={title} {...name.tooltip}>
+      <LinkButton
+        href={href}
+        data-workspace-id={id}
+        data-pin-key={workspacePinKey(id)}
+        data-menu-open={menuOpen || undefined}
+        onClick={onSelect}
+        aria-current={selected || undefined}
+        aria-label={workspaceName({ title, attention, unread, chatsPaused })}
+        className={cn(
+          // Its hover and selection are the surfaces the tiles share (`useWorkspaceUnderlay`).
+          TILE, 'transition-opacity duration-150', ghost && 'opacity-45', FOCUS_RING,
+        )}
+      >
+        {/* Out of sight while the icon dragged here flies into its place. */}
+        <span data-pin-icon className={cn('relative flex', landing && 'invisible')}>
+          <WorkspaceIcon label={workspaceLabel} {...workspaceLook} large />
+          {chatsPaused && <ChatsPausedMark unnamed className="absolute -top-1 -right-1 rounded-full bg-kumo-canvas" />}
+          {(attention || unread) && <span aria-hidden="true" className={cn('absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full ring-2 ring-kumo-canvas', attention ? 'bg-kumo-warning' : 'bg-kumo-brand')} />}
+        </span>
+        <span ref={name.text} className={TILE_TITLE}>{title}</span>
+      </LinkButton>
+    </Tooltip>
+  )
+}
 
-const AppTile = ({ id, title, icon, look, href, selected, menuOpen, landing, ghost, onSelect }: PinnedApp & TileState) => (
-  <LinkButton
-    href={href}
-    data-app-id={id}
-    data-pin-key={id}
-    data-menu-open={menuOpen || undefined}
-    onClick={onSelect}
-    aria-current={selected || undefined}
-    aria-label={title}
-    className={cn(TILE, 'transition-opacity duration-150', ghost && 'opacity-45', FOCUS_RING)}
-  >
-    <span data-pin-icon className={cn('relative flex', landing && 'invisible')}>
-      <AppPinIcon icon={icon} look={look} />
-    </span>
-    <span className={TILE_TITLE}>{title}</span>
-  </LinkButton>
-)
+const AppTile = ({ id, title, icon, look, href, selected, menuOpen, landing, ghost, onSelect }: PinnedApp & TileState) => {
+  const name = useCutShortTooltip()
+  return (
+    <Tooltip content={title} {...name.tooltip}>
+      <LinkButton
+        href={href}
+        data-app-id={id}
+        data-pin-key={id}
+        data-menu-open={menuOpen || undefined}
+        onClick={onSelect}
+        aria-current={selected || undefined}
+        aria-label={title}
+        className={cn(TILE, 'transition-opacity duration-150', ghost && 'opacity-45', FOCUS_RING)}
+      >
+        <span data-pin-icon className={cn('relative flex', landing && 'invisible')}>
+          <AppPinIcon icon={icon} look={look} />
+        </span>
+        <span ref={name.text} className={TILE_TITLE}>{title}</span>
+      </LinkButton>
+    </Tooltip>
+  )
+}
 
 const TileCell = ({ tile, ghost, ...state }: { tile: PinnedTile } & TileState) => (
   <div
@@ -143,7 +155,8 @@ const TileCell = ({ tile, ghost, ...state }: { tile: PinnedTile } & TileState) =
  * is dragged to be pinned (`drag`), the area is tinted and opens out of nothing if it was empty,
  * saying "Pin workspace" or "Pin gadget"; over it, the others make way for the place it would take
  * (`CardGridMotion`, as the Library's cards do), and a tile being dragged leaves its own place.
- * Its height springs to what it holds.
+ * Its height springs to what it holds. A quiet heading over them says what they are, Pinned, and
+ * names them as a group.
  */
 export const PinnedWorkspaces = ({ tiles, selectedKey, menuOpenKey, onSelect, onReorder, drag, dropRef }: PinnedWorkspacesProps) => {
   // One hover, gliding from tile to tile along a line as it does from row to row in the list.
@@ -151,6 +164,7 @@ export const PinnedWorkspaces = ({ tiles, selectedKey, menuOpenKey, onSelect, on
   const innerRef = useRef<HTMLDivElement>(null)
   const motionRef = useRef<CardGridMotion>(undefined)
   const [announcement, setAnnouncement] = useState('')
+  const headingId = useId()
 
   useLayoutEffect(() => {
     // The pointer's drags are `PinDragProvider`'s: this slides the tiles, and moves them by the keyboard.
@@ -212,9 +226,12 @@ export const PinnedWorkspaces = ({ tiles, selectedKey, menuOpenKey, onSelect, on
   return (
     <motion.div style={{ height }} className={cn('shrink-0', clipped && 'overflow-hidden')}>
       <div ref={innerRef} className="pb-2">
+        {cells.length > 0 && <h2 id={headingId} className="px-3 pb-1.5 text-xs font-medium text-kumo-subtle">Pinned</h2>}
         <div
           ref={dropRef}
           data-pin-drop
+          role={cells.length > 0 ? 'group' : undefined}
+          aria-labelledby={cells.length > 0 ? headingId : undefined}
           className={cn('@container relative rounded-2xl transition-colors duration-200', held && 'bg-kumo-contrast/4')}
         >
           {/* Up to three to a line, four where the area is wide enough, as wide as they can be, a last line of fewer in its middle. */}

@@ -697,8 +697,9 @@ const AppFrame = () => {
       selectedAppId={selectedAppId}
       onSelectApp={openPinnedApp}
       workspaces={workspaces}
-      // The chat open is marked where it is listed, and its workspace only on the rail, or where it is not.
-      selectedWorkspaceId={collapsed || selectedChatId === undefined || !sidebarChats.some(({ id }) => id === selectedChatId) ? workspaceId : undefined}
+      // The workspace open is marked wherever it is (its tile, or its icon on the rail), and the chat
+      // open in it where that is listed too: which workspace this is should not be left to be worked out.
+      selectedWorkspaceId={workspaceId}
       // Each puts the sidebar away on a narrow screen, even where it goes to the page it is over.
       onSelectWorkspace={openWorkspace}
       chats={sidebarChats}

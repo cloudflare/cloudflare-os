@@ -1,11 +1,12 @@
 import { motion, useTransform } from 'motion/react'
 import { cn } from '@cloudflare/kumo/utils'
-import { LinkButton } from '@gadgets/ui'
+import { LinkButton, Tooltip } from '@gadgets/ui'
 import { PinIcon, PinOffIcon } from '@/components/icons'
 import { ShimmerText } from '@/components/ShimmerText'
 import { WorkspaceIcon } from '@/components/WorkspaceIcon'
 import type { WorkspaceLook } from '@/prefs/preferenceFields'
 import { FOCUS_RING } from '@/components/focusRing'
+import { useCutShortTooltip } from '@/hooks/useCutShortTooltip'
 import { TypingDots } from './TypingDots'
 import { UnreadDot } from './UnreadDot'
 import { useSwipeAction } from './useSwipeAction'
@@ -101,7 +102,9 @@ const SwipeAction = ({ x, armed, pinned }: { x: ReturnType<typeof useSwipeAction
  * else the dot while anything is unread, unless it is muted; a pinned one has a pin at its end.
  * With `onTogglePinned` it is swiped leftward to pin or unpin it, as a notification is swiped on a
  * phone (`useSwipeAction`). `compact`, with no icon, it is its title over its latest message, which
- * is "Typing…", shimmering, while it works, and the unread dot is at its end.
+ * is "Typing…", shimmering, while it works, and the unread dot is at its end. Where its
+ * workspace's name or its title is cut short, both are said in full beside the row while it is
+ * pointed at or focused.
  */
 export const SidebarChatItem = ({
   id,
@@ -129,7 +132,8 @@ export const SidebarChatItem = ({
   const said = preview && (speaker ? `${speaker}: ${preview}` : preview)
   const swipe = useSwipeAction(compact ? undefined : onTogglePinned)
   const swiped = swipe.state !== 'idle'
-  return (
+  const names = useCutShortTooltip()
+  const row = (
     <LinkButton
       href={href}
       data-chat-key={id}
@@ -191,9 +195,10 @@ export const SidebarChatItem = ({
             )
           : (
               <span className="flex min-w-0 flex-1 flex-col leading-snug">
-                <span className="truncate text-kumo-subtle text-sm">{workspaceTitle}</span>
+                <span ref={names.text} className="truncate text-kumo-subtle text-sm">{workspaceTitle}</span>
                 {/* Medium while unread, easing to regular as it is read, along the variable font's weight. */}
                 <span
+                  ref={names.text}
                   className={cn(
                     'truncate text-kumo-default transition-[font-weight] duration-300 ease-out motion-reduce:transition-none',
                     unread && !quiet ? 'font-medium' : 'font-normal',
@@ -208,5 +213,21 @@ export const SidebarChatItem = ({
         {!compact && pinned && <PinIcon weight="fill" role="img" aria-label="Pinned" className="size-3.5 shrink-0 text-kumo-subtle" />}
       </motion.span>
     </LinkButton>
+  )
+  // A card of one workspace's chats is under its name already, and is itself what pointing shows.
+  if (compact) return row
+  return (
+    <Tooltip
+      side="right"
+      content={(
+        <>
+          <span className="block text-kumo-subtle">{workspaceTitle}</span>
+          <span className="block font-medium">{title}</span>
+        </>
+      )}
+      {...names.tooltip}
+    >
+      {row}
+    </Tooltip>
   )
 }
