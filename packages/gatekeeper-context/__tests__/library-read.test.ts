@@ -94,8 +94,7 @@ function makeSession({ publicDiscoveryFails = false, publicAccessFails = false, 
   } as unknown as Pick<Cloudflare.Env, "CONTEXT_COLLECTIONS">;
   let session = new LibraryReadSession(
     env, collections, userLibraries, DOMAIN, "owner",
-    new ObservationGate(
-      authorizer as unknown as ConstructorParameters<typeof ObservationGate>[0], strategy));
+    new ObservationGate(authorizer as unknown as ConstructorParameters<typeof ObservationGate>[0]));
   return { session, strategy, authorized };
 }
 
@@ -121,7 +120,6 @@ describe("LibraryReadSession observations", () => {
       await reveal(session);
 
       expect(authorized).toEqual([expect.objectContaining({ subresources: ["private"] })]);
-      expect(authorized[0].excludeObservers).toBeUndefined();
       // The binding refuses nobody for it: the Workshop checks the collection where it was read.
       await strategy.addObserver("later", verifier(["public"]));
     }

@@ -73,11 +73,10 @@ export interface McpSessionHost {
   /**
    * What every observation through this binding reports as `ObservationDescription.subresources`,
    * for the Workshop to check collaborators against through the facet's `verifyObserverAccess()`;
-   * `undefined` reports none, leaving every read to the facet's own `addObserver()`, as before
-   * subresources existed. Required rather than defaulted, so each connector states which protocol
-   * its reads use instead of a read path choosing one by omission.
+   * `[]` says nothing restricts the binding's reads. Required rather than defaulted, so each
+   * connector states what its reads depend on instead of a read path choosing by omission.
    */
-  readonly observationSubresources: readonly string[] | undefined;
+  readonly observationSubresources: readonly string[];
 
   /** Returns the bounded described catalog. */
   tools(): Promise<ClassifiedTool[]>;
@@ -124,12 +123,10 @@ export class McpSessionBase extends RpcTarget {
   }
 
   // Every observation this session makes goes through here, so each one reports the binding's
-  // subresources when its connector has any, and no read path can leave them out or supply others.
+  // subresources, and no read path can leave them out or supply others.
   #authorizeObservation(description: Omit<ObservationDescription, "subresources">): Promise<void> {
-    const subresources = this.#host.observationSubresources;
-    return this.#queue.authorizeObservation(subresources === undefined
-      ? description
-      : { ...description, subresources: [...subresources] });
+    return this.#queue.authorizeObservation(
+      { ...description, subresources: [...this.#host.observationSubresources] });
   }
 
   [Symbol.dispose](): void {

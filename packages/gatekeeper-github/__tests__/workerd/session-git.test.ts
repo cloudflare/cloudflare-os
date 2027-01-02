@@ -103,13 +103,13 @@ function commitSummary(id: string, parents: string[]): GitHubCommitSummary {
  * The session only calls what the test drives, so each test supplies just those methods.
  * `isSimulatedCommitId` -- consulted by every advertising callback -- defaults to "nothing is
  * simulated"; tests exercising the withholding override it. `authorizeRead`, through which every
- * read authorizes, passes the observation straight to the queue.
+ * read authorizes, passes the observation to the queue as a read of one fixed repository.
  */
 function fakeGatekeeper(methods: Partial<Record<string, unknown>>): GitHubGatekeeperImpl {
   return {
     isSimulatedCommitId: () => false,
-    authorizeRead: (queue: RpcStub<ApprovalQueue>, observation: { title: string; description: string }) =>
-      queue.authorizeObservation(observation),
+    authorizeRead: (...[queue, observation]: Parameters<GitHubGatekeeperImpl["authorizeRead"]>) =>
+      queue.authorizeObservation({ ...observation, subresources: ["repository/1"] }),
     ...methods,
   } as unknown as GitHubGatekeeperImpl;
 }

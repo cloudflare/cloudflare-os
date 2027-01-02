@@ -282,7 +282,7 @@ export class ContextGatekeeper
   #newReadSession(authorizer: NativeRpcStub<ObservationAuthorizer>): LibraryReadSession {
     // The read session uses this authorizer after startSession() returns, so its gate owns a
     // duplicate.
-    let gate = new ObservationGate(authorizer.dup(), this.#observers);
+    let gate = new ObservationGate(authorizer.dup());
     try {
       return new LibraryReadSession(
         this.env, this.#collections(), this.#userLibraries(),

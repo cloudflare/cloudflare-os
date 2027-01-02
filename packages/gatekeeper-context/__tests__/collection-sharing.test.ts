@@ -1,6 +1,6 @@
 import { createExecutionContext, env, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
-import { ObservationGate, privateObservers } from "@gadgets/gatekeeper-kit/observers";
+import { ObservationGate } from "@gadgets/gatekeeper-kit/observers";
 import type { GatekeeperUserSelectionExchange } from "@gadgets/workshop-shared/gatekeeper";
 import { ContextApiImpl } from "../src/context-api.js";
 import { canReadCollection, collectionPermissions } from "../src/collection-access.js";
@@ -76,7 +76,7 @@ function readSession(accountId: string): LibraryReadSession {
   } as unknown as ConstructorParameters<typeof ObservationGate>[0];
   return new LibraryReadSession(
     testEnv, testEnv.COLLECTIONS, testEnv.USER_LIBRARIES, domain, accountId,
-    new ObservationGate(authorizer, privateObservers("No observers in this access-check fixture.")));
+    new ObservationGate(authorizer));
 }
 
 /**

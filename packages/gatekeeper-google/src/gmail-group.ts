@@ -29,7 +29,7 @@ import {
 } from "./gmail-group-admission";
 import type {CloudIdentityGroup} from "./cloud-identity-api";
 import {CursorPager} from "./cursor";
-import {ApprovalQueueRpcTarget, RpcCursor, SharedApprovalQueue} from "./shared-approval-queue";
+import {ApprovalQueueRpcTarget, RpcCursor, type ScopedApprovalQueue} from "./shared-approval-queue";
 import type {GmailMessageHookTarget, GmailScreenedHookDelivery} from "./gmail-hooks";
 
 const MESSAGES_PER_PAGE = 20;
@@ -99,8 +99,8 @@ export type GmailGroupReadContext = {
 };
 
 export type GmailGroupContext = GmailGroupReadContext & {
-  /** Reports the group on every observation (see `SharedApprovalQueue`). */
-  approvalQueue: SharedApprovalQueue;
+  /** Reports the group on every observation (see `ScopedApprovalQueue`). */
+  approvalQueue: ScopedApprovalQueue;
   subscribe(hook: RpcStub<GmailMessageHookTarget>): Promise<void>;
   /**
    * The capability for one attachment of a message members may see, as a mailbox binding reads

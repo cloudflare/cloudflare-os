@@ -4,7 +4,6 @@
 
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { RpcStub } from "cloudflare:workers";
-import type { ObserverStrategy } from "@gadgets/gatekeeper-kit/observers";
 import type { ApprovalQueue, ObservationDescription } from "@gadgets/workshop-shared/gatekeeper";
 import { definitions, type CalendarAction, type CalendarActions } from "../src/calendar-actions";
 import type { CalendarAccessLevel, CalendarScope, RevealLevel } from "../src/calendar-scope";
@@ -177,14 +176,7 @@ function session(scope: CalendarScope, access: CalendarAccessLevel = "read", opt
     authorizeObservation: async (description: ObservationDescription) => { observations.push(description); reported.push(description.subresources); },
     [Symbol.dispose]() {},
   } as unknown as RpcStub<ApprovalQueue>;
-  const observers: ObserverStrategy = {
-    aclChecks: "per-read",
-    prepare: async () => ({ commit() {} }),
-    addObserver: async () => {},
-    removeObserver: async () => {},
-    prepareWithheld: () => ({ commit() {} }),
-  };
-  const ctx = new CalendarContext(host, queue, observers);
+  const ctx = new CalendarContext(host, queue);
   const reader = access === "read" ? new CalendarReaderImpl(ctx) : new CalendarSessionImpl(ctx);
   return { reader, writer: reader as CalendarSessionImpl, graph, observations, reported, submitted };
 }

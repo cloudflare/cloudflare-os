@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type {
   BranchView,
-  GatekeeperUserVerifier,
   GitCache,
   ObservationAuthorizer,
   ObservationDescription,
@@ -15,8 +14,7 @@ import {
   TokenCursor,
   type TokenPage,
 } from "../../src/cursors";
-import { ObservationGate, trackedCollectionObservers } from "../../src/observers";
-import { fakeKv } from "../fake-kv";
+import { ObservationGate } from "../../src/observers";
 
 type Issue = { id: number; open: boolean };
 
@@ -36,9 +34,6 @@ class TestAuthorizer extends RpcTarget implements ObservationAuthorizer {
   }
 
   async authorizeObservation(description: ObservationDescription): Promise<void> {
-    if (description.excludeObservers?.length) {
-      throw new Error(`cannot hide from ${description.excludeObservers.join(", ")}`);
-    }
     this.#seen.push(description.description);
   }
 
@@ -570,13 +565,10 @@ describe("TokenCursor", () => {
   });
 
   it("drives a real gate through every empty case the documented pattern must survive", async () => {
-    // The other tests stub `authorizePage`, so they cannot catch a scope the gate itself refuses.
-    // A spent window and an exhausted walk both arrive with no items, and `{ ids: [] }` is refused.
+    // The other tests stub `authorizePage`, so they cannot catch a page the gate itself refuses.
+    // A spent window and an exhausted walk both arrive with no items.
     const { authorizer, seen } = makeAuthorizer();
-    using gate = new ObservationGate(
-      authorizer,
-      // A `sets` scope needs the strategy that actually checks them.
-      trackedCollectionObservers({ kv: fakeKv(), hasCollectionAccess: async () => [] }));
+    using gate = new ObservationGate(authorizer);
     const cursor = new TokenCursor<Issue>({
       fetchPage: tokenApi([
         { items: [], nextToken: "w0" },
@@ -584,13 +576,14 @@ describe("TokenCursor", () => {
       ]),
       pageSize: 2,
       remotePageSize: 1,
-      authorizePage: (issues, { terminal }) => issues.length === 0
-        ? gate.authorize(
-          { title: "Issues", description: terminal ? "None left." : "None visible yet." },
-          { kind: "baseline" })
-        : gate.authorize(
-          { title: "Issues", description: `Read ${issues.length} issues.` },
-          { kind: "collections", ids: issues.map(issue => issue.id.toString()) }),
+      authorizePage: (issues, { terminal }) => gate.authorize(
+        {
+          title: "Issues",
+          description: issues.length > 0
+            ? `Read ${issues.length} issues.`
+            : terminal ? "None left." : "None visible yet.",
+        },
+        { kind: "subresources", ids: issues.map(issue => issue.id.toString()) }),
     });
 
     // A page, then exhaustion. Neither may throw out of the gate.
@@ -599,38 +592,12 @@ describe("TokenCursor", () => {
     expect(seen).toEqual(["Read 1 issues."]);
   });
 
-  it("refuses a gated page through a real read-only authorizer stub", async () => {
-    // The gate needs only `ObservationAuthorizer` -- exactly what a slash-command handler is given.
-    const { authorizer, seen } = makeAuthorizer();
-    const strategy = trackedCollectionObservers<string[]>({
-      kv: fakeKv(),
-      hasCollectionAccess: async (allowed, collectionIds) =>
-        collectionIds.map(id => allowed.includes(id)),
-    });
-    using gate = new ObservationGate(authorizer, strategy);
-    await strategy.addObserver("limited", ["s1"] as unknown as Fetcher<GatekeeperUserVerifier>);
-
-    using cursor = new TokenCursor<Issue>({
-      fetchPage: tokenApi([{ items: [{ id: 1, open: true }] }]),
-      pageSize: 1,
-      authorizePage: issues => gate.authorize(
-        { title: "Issues", description: `Read ${issues.length} issues.` },
-        { kind: "collections", ids: ["s2"] }),
-    });
-
-    // The collaborator cannot see s2, so the derived exclusion refuses the page before its rows
-    // reach the caller.
-    await expect(cursor.next()).rejects.toThrow("cannot hide from limited");
-    expect(seen).toEqual([]);
-  });
-
   it("keeps authorizing after the session that made it is gone", async () => {
     // A cursor is returned to the gadget and walked later, so it outlives the call that made it.
     // Real stubs, so the lease's refcount is workerd's rather than the test's: releasing the
     // session must not close the handle the walk still holds.
     const { authorizer, seen } = makeAuthorizer();
-    const session = new ObservationGate(
-      authorizer, trackedCollectionObservers({ kv: fakeKv(), hasCollectionAccess: async () => [] }));
+    const session = new ObservationGate(authorizer);
     const walk = session.lease();
     const cursor = new TokenCursor<Issue>({
       fetchPage: tokenApi([
@@ -642,7 +609,7 @@ describe("TokenCursor", () => {
       // The cursor takes its own lease and releases it when the walk is dropped.
       authorizePage: items => walk.authorize(
         { title: "Issues", description: `Read ${items.length} issues.` },
-        { kind: "collections", ids: items.map(issue => issue.id.toString()) }),
+        { kind: "subresources", ids: items.map(issue => issue.id.toString()) }),
       dispose: () => walk[Symbol.dispose](),
     });
 
@@ -657,13 +624,12 @@ describe("TokenCursor", () => {
 
   it("releases a lease without disturbing the session that opened it", async () => {
     const { authorizer, seen } = makeAuthorizer();
-    using session = new ObservationGate(
-      authorizer, trackedCollectionObservers({ kv: fakeKv(), hasCollectionAccess: async () => [] }));
+    using session = new ObservationGate(authorizer);
 
     session.lease()[Symbol.dispose]();
 
     // The session still holds its own handle, so the walk ending does not end the session.
-    await session.authorize({ title: "After", description: "Still open." }, { kind: "baseline" });
+    await session.authorize({ title: "After", description: "Still open." }, { kind: "subresources", ids: [] });
     expect(seen).toEqual(["Still open."]);
   });
 

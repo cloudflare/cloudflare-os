@@ -204,50 +204,33 @@ export function escapeObservationValue(value: string): string {
 }
 
 /**
- * Describes what a read discloses: the subresources the Workshop checks for it, or, for a binding
- * still on a legacy strategy, the admission baseline, the provider groupings whose ACLs govern it,
- * or nothing shareable at all. New gatekeepers use only `subresources`.
- *
- * A `collections` scope names provider-side access-controlled groupings — a space, a project, a
- * repo — not the individual rows returned. The gate refuses one under a strategy whose
- * `aclChecks` is `"unsupported"`, since ids nothing verifies would describe a check that never
- * ran; pick `trackedCollectionObservers` for a resource whose children carry their own ACLs, and
- * `baseline` where admission already covers the read. It also refuses a `collections` scope
- * naming none, so a read that returned nothing describes itself as `baseline`.
+ * Describes what a read discloses: the subresources the Workshop checks for it.
  *
  * A `subresources` scope reports the read's access dependencies as
  * `ObservationDescription.subresources`, and the Workshop checks collaborators against them
  * itself, through the gatekeeper's `verifyObserverAccess()` (see {@link observerAccessVerifier}).
- * The strategy takes no part, so the read adds nothing to the binding's tracked collections,
- * exclusions or fences, while the strategy's `addObserver()` keeps enforcing what earlier reads
- * recorded and every read still on another scope. Name every dependency the read has, including
- * any the admission baseline enforced (the bound resource's ACL, tenant membership), not only
- * those new to the binding, since the Workshop records them per chat or gadget; `[]` says nothing
- * restricts the read. An owner-only read stays on `withholdFromObservers` until the binding
- * reports an id its oracle grants only to the owner.
+ * Name every dependency the read has (the bound resource's ACL, tenant membership, each
+ * access-controlled grouping it returned rows from), since the Workshop records them per chat or
+ * gadget; `[]` says nothing restricts the read. An owner-only read reports an id the binding's
+ * oracle grants only to the owner.
  */
-export type ObservationScope =
-  | { kind: "baseline" }
-  | { kind: "collections"; ids: readonly string[] }
-  | { kind: "withholdFromObservers" }
-  | { kind: "subresources"; ids: readonly string[] };
+export type ObservationScope = { kind: "subresources"; ids: readonly string[] };
 
-/** Observation text, which the gate completes with derived exclusions or the scope's subresources. */
-export type ObservationInput = Omit<ObservationDescription, "excludeObservers" | "subresources">;
+/** Observation text, which the gate completes with the scope's subresources. */
+export type ObservationInput = Omit<ObservationDescription, "subresources">;
 
 /**
- * Authorizes observations for an existing binding: through its legacy observer strategy, or for a
- * `subresources` scope with the Workshop alone. New gatekeepers report subresources directly.
+ * Authorizes a session's observations with the Workshop, reporting each read's subresources.
  *
  * @example
  * ```ts
- * #observations = new ObservationGate(queue.dup(), observerStrategy);
+ * #observations = new ObservationGate(queue.dup());
  *
  * async listProjects() {
  *   const projects = await this.#api.listProjects();
  *   await this.#observations.authorize(
  *     describeProjects(projects),
- *     { kind: "collections", ids: projects.map(project => project.id) },
+ *     { kind: "subresources", ids: [workspaceId, ...projects.map(project => project.id)] },
  *   );
  *   return projects;
  * }
@@ -255,17 +238,14 @@ export type ObservationInput = Omit<ObservationDescription, "excludeObservers" |
  */
 export class ObservationGate implements Disposable {
   readonly #authorizer: RpcStub<ObservationAuthorizer>;
-  readonly #strategy: ObserverStrategy;
 
   /**
    * Creates an observation gate.
    * @param authorizer Duplicated authorizer stub owned by the gate. A session that also stages
    * actions keeps its own approval-queue stub; this one is the read-only surface.
-   * @param strategy Observer strategy for this binding.
    */
-  constructor(authorizer: RpcStub<ObservationAuthorizer>, strategy: ObserverStrategy) {
+  constructor(authorizer: RpcStub<ObservationAuthorizer>) {
     this.#authorizer = authorizer;
-    this.#strategy = strategy;
   }
 
   /**
@@ -287,8 +267,7 @@ export class ObservationGate implements Disposable {
    * Opens a second gate over its own duplicate of the authorizer, for a capability that outlives
    * the session that made it — a cursor handed to the gadget and walked later, most often.
    *
-   * Both gates share this binding's strategy, so exclusions and fences stay one decision; only the
-   * stub is duplicated. The lease is **caller-owned**: release it when the capability it
+   * Only the stub is duplicated. The lease is **caller-owned**: release it when the capability it
    * serves is released, typically from a cursor's `dispose`. Disposing the session gate does not
    * disturb a lease, and disposing a lease does not disturb the session.
    *
@@ -298,7 +277,7 @@ export class ObservationGate implements Disposable {
    * @returns A gate the caller disposes independently.
    */
   lease(): ObservationGate {
-    return new ObservationGate(this.#authorizer.dup(), this.#strategy);
+    return new ObservationGate(this.#authorizer.dup());
   }
 
   /**
@@ -310,61 +289,15 @@ export class ObservationGate implements Disposable {
   }
 
   /**
-   * Authorizes a read: through the strategy, committing its prepared observer state, or for a
-   * `subresources` scope with the Workshop alone.
-   * @param input Observation description without derived exclusions or subresources.
+   * Authorizes a read with the Workshop, which checks and records its subresources itself, so a
+   * failure propagates as it came.
+   * @param input Observation description without subresources.
    * @param scope Data scope disclosed by the read.
    * @returns A promise that resolves after authorization commits.
    */
   async authorize(input: ObservationInput, scope: ObservationScope): Promise<void> {
-    if (scope.kind === "subresources") {
-      // The Workshop checks and records these itself, so there is no observer state to prepare or
-      // settle, and a failure propagates as it came. Deduplicated here because the Workshop's
-      // limits count ids before it deduplicates them.
-      await this.#authorizer.authorizeObservation({ ...input, subresources: [...new Set(scope.ids)] });
-      return;
-    }
-    const check = await this.#prepare(scope);
-    const exclude = check.excludeObservers;
-    try {
-      await this.#authorizer.authorizeObservation(
-        exclude?.length ? { ...input, excludeObservers: exclude } : input);
-    } catch (error) {
-      // A marked refusal proves nothing was recorded, so prepared state is reclaimed; any other
-      // failure leaves the outcome unknown, and durable fences stay.
-      if (isObservationRefused(error)) check.discard?.();
-      else check.abandon?.();
-      throw error;
-    }
-    check.commit();
-  }
-
-  /**
-   * Prepares observer exclusions for a scope.
-   * @param scope Data scope disclosed by the read.
-   * @returns Prepared observer state.
-   */
-  async #prepare(scope: Exclude<ObservationScope, { kind: "subresources" }>): Promise<ObservationCheck> {
-    switch (scope.kind) {
-      case "baseline":
-        return NOTHING_TO_RESOLVE;
-      case "withholdFromObservers":
-        return this.#strategy.prepareWithheld();
-      case "collections":
-        if (scope.ids.length === 0) {
-          throw new Error(
-            'An observation scope of kind "collections" needs at least one collection id; use ' +
-            '{ kind: "baseline" } for a read the admission baseline covers.');
-        }
-        // Fail closed, as `prepareWithheld` already does for the mirror-image mismatch. Accepting
-        // ids this strategy cannot check would report a per-collection decision nothing made.
-        if (this.#strategy.aclChecks === "unsupported") {
-          throw new Error(
-            "This binding's strategy cannot enforce collection ACLs, so it must not be handed collection ids. " +
-            'Track observed collections to enforce them, or declare the read { kind: "baseline" }.');
-        }
-        return (await this.#strategy.prepare?.(scope.ids)) ?? NOTHING_TO_RESOLVE;
-    }
+    // Deduplicated here because the Workshop's limits count ids before it deduplicates them.
+    await this.#authorizer.authorizeObservation({ ...input, subresources: [...new Set(scope.ids)] });
   }
 }
 

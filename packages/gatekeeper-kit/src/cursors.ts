@@ -144,8 +144,7 @@ type CursorShape<T> = {
    * that case as the query it answered rather than the rows it returned, and still report whatever
    * restricts that answer (a containing workspace or tenant, say), since "none" is provider data
    * too. A mid-walk empty page (a spent fetch window that still says "ask again") arrives with
-   * `terminal: false`. A legacy gate refuses a `collections` scope naming none, so a binding still
-   * on one gives an empty page `{ kind: "baseline" }` or a synthetic collection id.
+   * `terminal: false`.
    * @param items The provider rows of the page, and its injected rows only under
    * `inject.authorize`. Empty when `terminal`.
    * @param context `terminal` when this ends the walk.

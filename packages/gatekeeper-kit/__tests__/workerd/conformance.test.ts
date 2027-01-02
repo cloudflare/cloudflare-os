@@ -268,32 +268,27 @@ describe("credentials and connect", () => {
 });
 
 describe("observations", () => {
-  it("excludes a collaborator from the spaces they cannot see", async () => {
+  it("reports every space a page disclosed", async () => {
     const { account, resource } = bind();
     await connect(account);
     await bindResource(resource, account);
-    provider.access.set("limited", new Set(["space-1"]));
-    await resource.addObserver("limited", "limited");
 
     using cursor = await resource.listProjects();
     expect((await cursor.next())?.length).toBe(2);
 
-    // Both spaces were disclosed and the collaborator holds only one, so they are excluded.
-    expect(observations[0]?.excludeObservers).toEqual(["limited"]);
+    expect(observations[0]?.subresources).toEqual(["space-1", "space-2"]);
   });
 
-  it("excludes a collaborator from a search that covered a space they cannot see", async () => {
+  it("reports every space a search covered, not only those that matched", async () => {
     const { account, resource } = bind();
     await connect(account);
     await bindResource(resource, account);
-    provider.access.set("limited", new Set(["space-1"]));
-    await resource.addObserver("limited", "limited");
 
     // Only the space-1 project matches, but the search read space-2 as well: the miss there is
     // disclosure too, so naming only the matched space would leak it.
     expect((await resource.searchProjects("Alpha")).map(project => project.id))
       .toEqual(["project-a"]);
-    expect(observations[0]?.excludeObservers).toEqual(["limited"]);
+    expect(observations[0]?.subresources).toEqual(["space-1", "space-2"]);
   });
 
   it("authorizes a zero-result search, which is an existence oracle", async () => {

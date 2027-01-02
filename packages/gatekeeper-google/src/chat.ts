@@ -64,7 +64,9 @@ import { chatHooksConfigured, type PushHooksEnv } from "./pubsub-push";
 import { getGoogleAccountProfile } from "./google-api";
 import { AccessTokenCache } from "./auth-retry";
 import { CursorPager, CursorPagerOptions } from "./cursor";
-import { ApprovalQueueRpcTarget, RpcCursor, SharedApprovalQueue } from "./shared-approval-queue";
+import {
+  ApprovalQueueRpcTarget, RpcCursor, ScopedApprovalQueue, SharedApprovalQueue,
+} from "./shared-approval-queue";
 import { verifyGoogleSubresourceAccess, type GoogleVerifierApi } from "./google-verifier-types";
 import CHAT_TYPES_CODE from "./chat-types.txt";
 import { describeConversation, needsDescription, participantNames } from "./chat-names";
@@ -1913,8 +1915,9 @@ export class GoogleChatGatekeeperImpl
     const boundSpace = this.#boundSpaceName();
     // A whole-account binding reaches what only the connected account may see (see addObserver),
     // so every read through it reports only the account, including nested capabilities and hooks.
-    const queue = new SharedApprovalQueue(approvalQueue.dup(),
-      boundSpace === undefined ? [chatAccountSubresource(self)] : undefined);
+    const queue: SharedApprovalQueue = boundSpace === undefined
+      ? new ScopedApprovalQueue(approvalQueue.dup(), [chatAccountSubresource(self)])
+      : new SharedApprovalQueue(approvalQueue.dup());
     return {
       api: this.#api(),
       queue,

@@ -59,7 +59,7 @@ export class MarkerSession extends RpcTarget {
   }
 
   async read(marker: string): Promise<boolean> {
-    await this.#queue.authorizeObservation({ title: "Markers", description: "Read the markers." });
+    await this.#queue.authorizeObservation({ title: "Markers", description: "Read the markers.", subresources: [] });
     const pending = this.#host.leaky ? this.#host.everyBranch() : this.#actions.pending();
     return this.#host.real().includes(marker)
       || pending.some(({ action }) => action.payload.marker === marker);

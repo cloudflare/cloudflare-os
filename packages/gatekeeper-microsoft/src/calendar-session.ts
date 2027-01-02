@@ -14,7 +14,7 @@ import { RpcTarget, type RpcStub } from "cloudflare:workers";
 import { validateRpc } from "capnweb-validate";
 import type { ActionSubmitter, JournalEntry } from "@gadgets/gatekeeper-kit/actions";
 import { TokenCursor } from "@gadgets/gatekeeper-kit/cursors";
-import { ObservationGate, escapeObservationValue, type ObserverStrategy } from "@gadgets/gatekeeper-kit/observers";
+import { ObservationGate, escapeObservationValue } from "@gadgets/gatekeeper-kit/observers";
 import type { ApprovalQueue, Cursor } from "@gadgets/workshop-shared/gatekeeper";
 import { authorizeRead, isProvisional, OutsideBindingError, type ReadAuthority } from "./binding";
 import type { GraphApi } from "./graph-api";
@@ -101,10 +101,10 @@ export class CalendarContext implements Disposable {
   readonly queue: RpcStub<ApprovalQueue>;
   readonly gate: ObservationGate;
 
-  constructor(host: CalendarSessionHost, queue: RpcStub<ApprovalQueue>, observers: ObserverStrategy) {
+  constructor(host: CalendarSessionHost, queue: RpcStub<ApprovalQueue>) {
     this.host = host;
     this.queue = queue;
-    this.gate = new ObservationGate(queue.dup(), observers);
+    this.gate = new ObservationGate(queue.dup());
   }
 
   [Symbol.dispose](): void {

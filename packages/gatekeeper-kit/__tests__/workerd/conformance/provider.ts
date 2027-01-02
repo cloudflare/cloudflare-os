@@ -44,8 +44,6 @@ export class FakeProvider {
   readonly activeAccessTokens = new Set<string>();
   /** Every project the provider holds, by id. */
   readonly projects = new Map<string, Project>();
-  /** Per-user visibility, so a collaborator can legitimately lack access to one space. */
-  readonly access = new Map<string, Set<string>>();
   /** Provider page fetches, so a test can prove a page came from the cursor's buffer. */
   listCalls = 0;
   /** The principal a fresh authorization belongs to; reassign it to reconnect as someone else. */
@@ -167,15 +165,5 @@ export class FakeProvider {
     const project = this.projects.get(id);
     if (!project) throw new Error(`no such project ${id}`);
     this.projects.set(id, { ...project, name });
-  }
-
-  /**
-   * Whether a collaborator may see a space.
-   * @param user Collaborator id.
-   * @param spaceId Space id.
-   * @returns Whether access is granted.
-   */
-  hasAccess(user: string, spaceId: string): boolean {
-    return this.access.get(user)?.has(spaceId) === true;
   }
 }

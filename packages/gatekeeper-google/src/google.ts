@@ -5268,7 +5268,7 @@ class BigQuerySessionImpl extends RpcTarget implements BigQuerySession {
   // reads that reveal none (e.g. echoing the scoped project id).
   async #authorizeDatasets(
     datasets: { projectId: string; datasetId: string }[],
-    description: ObservationDescription,
+    description: Omit<ObservationDescription, "subresources">,
   ): Promise<void> {
     await this.#approvalQueue.authorizeObservation({
       ...description,
