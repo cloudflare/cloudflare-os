@@ -294,8 +294,9 @@ export type ChatTimelineHead = {
   /** Sequence of the chat's latest visible message, or -1 if the chat has none. */
   latestSequence: number;
   /**
-   * Snippet of the latest visible message: its first line of text, cut off at 240 characters
-   * ("Attachment" if the message only has attachments). Empty if the chat has no visible messages.
+   * Snippet of the latest visible message: its first line of text, with each pasted resource
+   * (`CapsuleSpecifier`) written as its title, cut off at 240 characters ("Attachment" if the
+   * message only has attachments). Empty if the chat has no visible messages.
    * Absent when the server is older than this field.
    */
   latestMessagePreview?: string;

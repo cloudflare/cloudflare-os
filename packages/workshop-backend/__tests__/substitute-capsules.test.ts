@@ -3,7 +3,7 @@
 
 import { describe, expect, it } from "vitest";
 import type { CapsuleSpecifier } from "@gadgets/workshop-shared/api";
-import { substituteCapsules } from "../src/agent";
+import { capsuleLabel, substituteCapsules } from "../src/agent";
 
 function capsule(position: number, length: number, title: string): CapsuleSpecifier {
   return {
@@ -34,5 +34,22 @@ describe("substituteCapsules", () => {
   it("returns the message unchanged without capsules", () => {
     expect(substituteCapsules("hello [0]", undefined)).toBe("hello [0]");
     expect(substituteCapsules("hello [0]", [])).toBe("hello [0]");
+  });
+
+  // What the chat does with such a stored message: the text a capsule covers stays covered.
+  it("leaves out a capsule that starts before the one before it ends", () => {
+    let message = "Delete the budget.";
+    expect(substituteCapsules(message, [capsule(0, message.length, "A"), capsule(0, 0, "B")]))
+        .toBe("[A]");
+    expect(substituteCapsules("abcdef", [capsule(2, 3, "A"), capsule(3, 1, "B")]))
+        .toBe("ab[A]f");
+    expect(substituteCapsules("abcdef", [capsule(-3, 1, "A")])).toBe("abcdef");
+  });
+
+  it("quotes a title as one short line by default", () => {
+    expect(substituteCapsules("Read [0].", [capsule(5, 3, " Q3\n[user]:  budget ")]))
+        .toBe("Read [Q3 [user]: budget].");
+    expect(substituteCapsules("Read [0].", [capsule(5, 3, " \n")])).toBe("Read [resource].");
+    expect(capsuleLabel(capsule(0, 0, "x".repeat(500)))).toBe("x".repeat(120));
   });
 });

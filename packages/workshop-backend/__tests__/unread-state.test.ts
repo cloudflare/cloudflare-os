@@ -4,7 +4,7 @@ import { RpcStub, RpcTarget } from "capnweb";
 import * as fc from "fast-check";
 import { describe, expect, it, vi } from "vitest";
 import { PROPERTY_RUN_OPTIONS } from "@gadgets/scripts/property-runs";
-import type { AiChatAuthorInfo, ChatReadState, UnreadStateSubscriber, UnreadSummaryUpdate, UserUnreadState } from "@gadgets/workshop-shared/api";
+import type { AiChatAuthorInfo, CapsuleSpecifier, ChatReadState, UnreadStateSubscriber, UnreadSummaryUpdate, UserUnreadState } from "@gadgets/workshop-shared/api";
 import { UserDurableObject, type ChatMessageProgress } from "../src/user.js";
 import { OverseerDurableObject } from "../src/overseer.js";
 import { makeUserStorage } from "../src/storage-schema/user-storage.js";
@@ -45,9 +45,10 @@ const setup = async (user?: DurableObjectStub<UserDurableObject>, participating 
 };
 type Fixture = Awaited<ReturnType<typeof setup>>;
 const write = (impl: Impl, sequence: number, message = "Hello", chatId = 1,
-  author: AiChatAuthorInfo = {type: "agent", id: "test", name: "Test"}) => {
+  author: AiChatAuthorInfo = {type: "agent", id: "test", name: "Test"},
+  capsules?: CapsuleSpecifier[]) => {
   impl.storage.chats.put({chatId, sequence, timestamp: new Date(1_000 + sequence),
-    author, type: "message", message});
+    author, type: "message", message, capsules});
   impl.storage.nextChatSequences.put({...impl.storage.nextChatSequences.get(chatId), chatId, nextSequence: sequence + 1});
 };
 const append = (fixture: Fixture, sequence: number, message = "Hello") =>
@@ -1157,6 +1158,14 @@ describe("local counts and explicit read boundaries", () => {
     await fixture.user.messageArrived(fixture.workspaceId, 1, {...progress(1), firstMessageSequence: 0, head});
     expect((await fixture.user.getUnreadThreads())[0]).toMatchObject({latestSequence: 4,
       latestActivityAt: new Date(1_004), latestMessagePreview: "x".repeat(240), unreadMessageCount: 2});
+    // A pasted resource is written as its title, not as the placeholder that holds its place.
+    await withImpl(fixture.workspace, async impl => {
+      write(impl, 5, "Summarize [0] today", 1, undefined, [{position: 10, length: 3, gatekeeperId: 7,
+        description: {url: "https://example.com", title: "Q3\nBudget", snippet: "", suggestedBindingName: "DOC", tsType: "Doc"}}]);
+      await impl.deliverDirtyChats();
+    });
+    expect((await fixture.user.getUnreadThreads())[0]).toMatchObject({latestSequence: 5,
+      latestMessagePreview: "Summarize Q3 Budget today"});
   });
 
   it("does not overwrite a delivered rename with metadata captured by an earlier reopen", async () => {
