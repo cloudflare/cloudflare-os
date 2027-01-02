@@ -56,7 +56,7 @@
     "jose": "^6.3.1"
   },
   "devDependencies": {
-    "@cloudflare/forge": "0.4.0",
+    "@cloudflare/forge": "0.5.1",
     "@cloudflare/vitest-plugin": "catalog:",
     "@cloudflare/workers-types": "catalog:",
     "@gadgets/scripts": "workspace:*",
