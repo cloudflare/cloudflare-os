@@ -4,7 +4,9 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import ts from "typescript6";
+import { typescriptApi, typescriptApiOver } from "@gadgets/scripts/typescript-api";
+import * as ts from "typescript/ast";
+import { flattenDiagnosticMessage, ModuleKind, ModuleResolutionKind, ScriptTarget } from "typescript/sync";
 import { docTabToMarkdown } from "../src/markdown-converter";
 import { RENDER_LIMITS } from "@gadgets/pdf-renderer/api";
 import { READ_AHEAD } from "../src/pdf-read-ahead";
@@ -26,29 +28,31 @@ function source(name: string): string {
   return readFileSync(sourcePath(name), "utf8");
 }
 
+/** The agent's type sources being compiled, by path, over the real file system that holds the lib. */
+const agentSources = new Map<string, string>();
+let agentTypesApi: ReturnType<typeof typescriptApiOver> | undefined;
+
 function compileAgentTypes(sourceText: string): string[] {
-  const fileName = "/agent-types.ts";
-  const options: ts.CompilerOptions = {
-    module: ts.ModuleKind.ESNext,
-    moduleResolution: ts.ModuleResolutionKind.Bundler,
-    noEmit: true,
-    skipLibCheck: true,
-    strict: true,
-    target: ts.ScriptTarget.ESNext,
-  };
-  const baseHost = ts.createCompilerHost(options);
-  const host: ts.CompilerHost = {
-    ...baseHost,
-    fileExists: name => name === fileName || baseHost.fileExists(name),
-    getSourceFile: (name, languageVersion, onError, shouldCreateNewSourceFile) =>
-      name === fileName
-        ? ts.createSourceFile(name, sourceText, languageVersion, true)
-        : baseHost.getSourceFile(name, languageVersion, onError, shouldCreateNewSourceFile),
-    readFile: name => name === fileName ? sourceText : baseHost.readFile(name),
-  };
-  const program = ts.createProgram([fileName], options, host);
-  return ts.getPreEmitDiagnostics(program).map(diagnostic =>
-    ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n"));
+  const fileName = "/virtual/agent-types.ts";
+  agentSources.set(fileName, sourceText);
+  try {
+    agentTypesApi ??= typescriptApiOver(agentSources);
+    using program = agentTypesApi.createProgram([fileName], {
+      module: ModuleKind.ESNext,
+      moduleResolution: ModuleResolutionKind.Bundler,
+      noEmit: true,
+      skipLibCheck: true,
+      strict: true,
+      target: ScriptTarget.ESNext,
+    });
+    return [
+      ...program.getConfigFileParsingDiagnostics(), ...program.getProgramDiagnostics(),
+      ...program.getSyntacticDiagnostics(), ...program.getGlobalDiagnostics(),
+      ...program.getSemanticDiagnostics(),
+    ].map(diagnostic => flattenDiagnosticMessage(diagnostic, "\n"));
+  } finally {
+    agentSources.delete(fileName);
+  }
 }
 
 /** Guidance the agent must still be reading when it picks a tab to act on. */
@@ -77,8 +81,8 @@ const tabKeysAreExact: Mutual<keyof GoogleDocTab, keyof ExpectedGoogleDocTab> = 
 
 /** The names a declaration declares at top level, which share one scope in a flat bundle. */
 function topLevelNames(sourceText: string): string[] {
-  const file = ts.createSourceFile("/names.ts", sourceText, ts.ScriptTarget.ESNext);
-  return file.statements.flatMap(statement =>
+  using retained = typescriptApi().createSourceFile("/names.ts", sourceText);
+  return retained.sourceFile.statements.flatMap(statement =>
     (ts.isTypeAliasDeclaration(statement) || ts.isInterfaceDeclaration(statement) ||
       ts.isClassDeclaration(statement) || ts.isFunctionDeclaration(statement) ||
       ts.isEnumDeclaration(statement)) && statement.name

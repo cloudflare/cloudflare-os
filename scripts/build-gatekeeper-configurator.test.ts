@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { access, mkdtemp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { SourceMap } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { runInNewContext } from "node:vm";
 import { after, before, describe, it } from "node:test";
-import ts from "typescript6"; // JS compiler API (decodeMappings); see configurator-ui/build/module.ts
 import googleViteConfig from "../packages/gatekeeper-google/vite.config.ts";
 
 // The builder's own concerns: which env it reads, what it writes beside the generated HTML for
@@ -65,48 +65,16 @@ async function assertNoReportingArtifacts(directory: string): Promise<void> {
   }
 }
 
-/** The source map the builder writes beside each configurator artifact. */
-interface RawSourceMap {
-  /** The original file names the mappings index into. */
-  sources: string[];
-  /** The VLQ-encoded mappings. */
-  mappings: string;
-}
-
-/**
- * One mapping as `ts.decodeMappings` yields it. The three source fields are present together or
- * not at all — a mapping with no source describes generated-only output — which is what the
- * predicate in {@link originalPositionFor} narrows on.
- */
-interface DecodedMapping {
-  generatedLine: number;
-  generatedCharacter: number;
-  sourceIndex?: number;
-  sourceLine?: number;
-  sourceCharacter?: number;
-}
-
-// `decodeMappings` is part of TypeScript's internal API, so it is absent from the public types.
-const decodeMappings = (ts as unknown as {
-  decodeMappings(mappings: string): Iterable<DecodedMapping>;
-}).decodeMappings;
-
-function originalPositionFor(sourceMap: RawSourceMap, line: number, column: number): {
+/** Where 1-based `line`:`column` of the generated module came from, by its source map's text. */
+function originalPositionFor(sourceMap: string, line: number, column: number): {
   source: string;
   line: number;
   column: number;
 } {
-  const mapping = [...decodeMappings(sourceMap.mappings)]
-    .findLast((candidate): candidate is Required<DecodedMapping> =>
-      candidate.sourceIndex !== undefined &&
-      candidate.generatedLine === line - 1 &&
-      candidate.generatedCharacter <= column - 1);
-  assert.ok(mapping, "reported position should have a source-map mapping");
-  return {
-    source: sourceMap.sources[mapping.sourceIndex],
-    line: mapping.sourceLine + 1,
-    column: mapping.sourceCharacter + 1,
-  };
+  const entry = new SourceMap(JSON.parse(sourceMap)).findEntry(line - 1, column - 1);
+  assert.ok("originalSource" in entry && entry.generatedLine === line - 1,
+    "reported position should have a source-map mapping");
+  return { source: entry.originalSource, line: entry.originalLine + 1, column: entry.originalColumn + 1 };
 }
 
 before(async () => {
@@ -142,8 +110,7 @@ describe("generated configurator error reporting", () => {
     assert.ok(stack, "configurator fixture should throw");
     const frame = stack.match(/app:\/\/\/gatekeeper\/[^/]+\/configurator\/test-ui\.js:(\d+):(\d+)/);
     assert.ok(frame, "stack should contain the configurator virtual source URL");
-    const sourceMap: RawSourceMap = JSON.parse(
-      await readFile(join(fixtureDir, "src", "generated", "test-ui.js.map"), "utf8"));
+    const sourceMap = await readFile(join(fixtureDir, "src", "generated", "test-ui.js.map"), "utf8");
     const originalPosition = originalPositionFor(sourceMap, Number(frame[1]), Number(frame[2]));
     const errorOffset = configuratorSource.indexOf("new Error");
     const sourceBeforeError = configuratorSource.slice(0, errorOffset);
@@ -199,7 +166,7 @@ describe("generated configurator error reporting", () => {
 // the generated HTML that ships in the Worker.
 //
 // Deliberately an exact match rather than a `VITE_*` wildcard on the task. The builder is not vite:
-// it transpiles with `ts.transpileModule` and bundles its runtime with a fixed `define`, so no
+// it transpiles with TypeScript's `transpileModule` and bundles its runtime with a fixed `define`, so no
 // configurator or runtime source can read `import.meta.env` and the set of variables that can affect
 // its output is closed -- exactly what this assertion pins. A wildcard would instead invalidate every
 // configurator build whenever any unrelated `VITE_` var moves (measured on workshop-frontend, whose

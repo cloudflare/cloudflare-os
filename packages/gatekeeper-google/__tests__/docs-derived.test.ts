@@ -3,7 +3,12 @@
 
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
-import ts from "typescript6";
+import { typescriptApi } from "@gadgets/scripts/typescript-api";
+import {
+  isExportDeclaration, isImportDeclaration, isNamedExports, isNamedImports, isStringLiteral,
+  SyntaxKind,
+} from "typescript/ast";
+import { ModuleKind, ScriptTarget } from "typescript/sync";
 import { describe, expect, it } from "vitest";
 import { DOC_DERIVED } from "../src/docs-derived";
 import { runId } from "../src/docs-store";
@@ -43,32 +48,34 @@ const read = (name: string) => readFileSync(path.join(SRC, name), "utf8");
 
 /** The JavaScript the compiler emits for `source`, without its comments and its types. */
 function emitted(source: string): string {
-  return ts.transpileModule(source, {
+  return typescriptApi().transpileModule(source, {
     compilerOptions: {
-      target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, removeComments: true,
+      target: ScriptTarget.ES2022, module: ModuleKind.ESNext, removeComments: true,
     },
   }).outputText;
 }
 
 /** The modules of `src/` that `name` imports or re-exports a value from. */
 function valueImports(name: string): string[] {
-  let source = ts.createSourceFile(name, read(name), ts.ScriptTarget.ES2022, true);
+  using retained = typescriptApi().createSourceFile(name, read(name));
   let found: string[] = [];
-  for (let statement of source.statements) {
+  for (let statement of retained.sourceFile.statements) {
     let typeOnly: boolean;
-    if (ts.isImportDeclaration(statement)) {
+    if (isImportDeclaration(statement)) {
       let clause = statement.importClause;
       let named = clause?.namedBindings;
-      typeOnly = clause !== undefined && (clause.isTypeOnly || (
-        clause.name === undefined && named !== undefined && ts.isNamedImports(named) &&
+      typeOnly = clause !== undefined && (clause.phaseModifier === SyntaxKind.TypeKeyword || (
+        clause.name === undefined && named !== undefined && isNamedImports(named) &&
         named.elements.length > 0 && named.elements.every(element => element.isTypeOnly)));
-    } else if (ts.isExportDeclaration(statement) && statement.moduleSpecifier) {
+    } else if (isExportDeclaration(statement) && statement.moduleSpecifier) {
       let named = statement.exportClause;
-      typeOnly = statement.isTypeOnly || (named !== undefined && ts.isNamedExports(named) &&
+      typeOnly = statement.isTypeOnly || (named !== undefined && isNamedExports(named) &&
         named.elements.length > 0 && named.elements.every(element => element.isTypeOnly));
     } else continue;
-    let specifier = (statement.moduleSpecifier as ts.StringLiteral).text;
-    if (typeOnly || !specifier.startsWith(".")) continue;
+    let moduleSpecifier = statement.moduleSpecifier;
+    if (typeOnly || !moduleSpecifier || !isStringLiteral(moduleSpecifier)) continue;
+    let specifier = moduleSpecifier.text;
+    if (!specifier.startsWith(".")) continue;
     let file = `${path.normalize(specifier)}.ts`;
     if (existsSync(path.join(SRC, file))) found.push(file);
   }
@@ -81,11 +88,11 @@ describe("DOC_DERIVED", () => {
 
     expect(
       DOC_DERIVED,
-      "The code that derives what the Doc store keeps changed (or typescript6, which emits it, " +
+      "The code that derives what the Doc store keeps changed (or TypeScript, which emits it, " +
       `did). Set DOC_DERIVED in src/docs-derived.ts to "${digest}". Nothing else is to be ` +
       "changed: stored results and renderings made by the earlier code are then served to no " +
       "one, each document folds its pending edits once more from its stored copy, and nothing " +
-      "is fetched. A bump of typescript6 in the workspace catalog alone can move the digest; it " +
+      "is fetched. A bump of TypeScript in the workspace catalog alone can move the digest; it " +
       "is recorded again the same way, with no version bumped.",
     ).toBe(digest);
   });

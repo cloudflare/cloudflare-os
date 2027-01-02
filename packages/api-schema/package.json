@@ -21,7 +21,6 @@
     "@types/node": "^26.1.0",
     "capnweb": "catalog:",
     "typescript": "catalog:",
-    "typescript6": "catalog:",
     "vitest": "catalog:"
   }
 }

@@ -76,10 +76,10 @@ export default defineConfig({
         },
       ],
 
-      // TypeScript 7 (tsgo) type-checks only; it currently ships no JS compiler API. The build-time
-      // transpilers that need one import the `typescript6` alias instead. Bare `typescript`
-      // resolves to 7.x, where the missing API is a runtime failure on whichever code path
-      // reaches it rather than anything the type check or the build would catch.
+      // The `typescript` package's bare entry holds only its version: the compiler API is
+      // `typescript/sync` and the syntax tree `typescript/ast`. A bare import type-checks and fails
+      // at runtime on whichever code path reaches it, which neither the type check nor the build
+      // would catch.
       'no-restricted-imports': [
         'error',
         {
@@ -87,8 +87,7 @@ export default defineConfig({
             {
               name: 'typescript',
               message:
-                'TypeScript 7 (tsgo) currently ships no JS compiler API. Import the `typescript6` alias for transpileModule/createProgram. `import type` is fine.',
-              allowTypeImports: true,
+                'The `typescript` package exports only its version. Import the compiler API from `typescript/sync` and the syntax tree from `typescript/ast`.',
             },
           ],
         },
@@ -141,7 +140,7 @@ export default defineConfig({
           'no-restricted-imports': [
             'error',
             {
-              paths: [{ name: 'typescript', allowTypeImports: true, message: 'Import `typescript6` instead.' }],
+              paths: [{ name: 'typescript', message: 'Import `typescript/sync` or `typescript/ast` instead.' }],
               patterns: [
                 {
                   group: appFolders('blocks', 'layouts', 'routes'),
@@ -160,7 +159,7 @@ export default defineConfig({
           'no-restricted-imports': [
             'error',
             {
-              paths: [{ name: 'typescript', allowTypeImports: true, message: 'Import `typescript6` instead.' }],
+              paths: [{ name: 'typescript', message: 'Import `typescript/sync` or `typescript/ast` instead.' }],
               patterns: [
                 {
                   group: appFolders('layouts', 'routes'),
@@ -179,7 +178,7 @@ export default defineConfig({
           'no-restricted-imports': [
             'error',
             {
-              paths: [{ name: 'typescript', allowTypeImports: true, message: 'Import `typescript6` instead.' }],
+              paths: [{ name: 'typescript', message: 'Import `typescript/sync` or `typescript/ast` instead.' }],
               patterns: [
                 { group: appFolders('routes'), message: 'Layouts are composed by routes, not the reverse.' },
                 { group: DATA_LAYERS, message: DATA_LAYERS_MESSAGE },
@@ -196,7 +195,7 @@ export default defineConfig({
           'no-restricted-imports': [
             'error',
             {
-              paths: [{ name: 'typescript', allowTypeImports: true, message: 'Import `typescript6` instead.' }],
+              paths: [{ name: 'typescript', message: 'Import `typescript/sync` or `typescript/ast` instead.' }],
               patterns: [{ group: appFolders('routes'), message: 'Data code cannot import routes.' }, GALLERY],
             },
           ],
@@ -210,7 +209,7 @@ export default defineConfig({
           'no-restricted-imports': [
             'error',
             {
-              paths: [{ name: 'typescript', allowTypeImports: true, message: 'Import `typescript6` instead.' }],
+              paths: [{ name: 'typescript', message: 'Import `typescript/sync` or `typescript/ast` instead.' }],
               patterns: [
                 {
                   group: appFolders('components', 'hooks', 'blocks', 'layouts', 'routes', 'gallery'),
@@ -344,8 +343,7 @@ export default defineConfig({
                 {
                   name: 'typescript',
                   message:
-                    'TypeScript 7 (tsgo) currently ships no JS compiler API. Import the `typescript6` alias for transpileModule/createProgram. `import type` is fine.',
-                  allowTypeImports: true,
+                    'The `typescript` package exports only its version. Import the compiler API from `typescript/sync` and the syntax tree from `typescript/ast`.',
                 },
               ],
             },

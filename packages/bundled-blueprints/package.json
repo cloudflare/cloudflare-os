@@ -25,7 +25,6 @@
     "esbuild": "^0.28.2",
     "jsdom": "^31.0.1",
     "typescript": "catalog:",
-    "typescript6": "catalog:",
     "vitest": "catalog:"
   }
 }

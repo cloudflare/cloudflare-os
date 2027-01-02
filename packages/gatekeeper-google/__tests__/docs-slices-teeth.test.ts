@@ -4,7 +4,8 @@
 
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import ts from "typescript6";
+import { typescriptApi } from "@gadgets/scripts/typescript-api";
+import * as ts from "typescript/ast";
 import { describe, expect, it } from "vitest";
 import type { GoogleDocsRequest, GoogleDocsTab } from "../src/docs-api";
 import type { ModelOptions } from "../src/docs-model";
@@ -228,8 +229,11 @@ describe("each part of the guard is needed", () => {
 
 const MODEL_TEXT = readFileSync(path.resolve(import.meta.dirname, "../src/docs-model.ts"), "utf8");
 
-const parsed = (text: string): ts.SourceFile =>
-  ts.createSourceFile("docs-model.ts", text, ts.ScriptTarget.ES2022, true);
+/** `text` parsed as the model. The tree outlives the parser's copy, which is let go at once. */
+function parsed(text: string): ts.SourceFile {
+  using retained = typescriptApi().createSourceFile("docs-model.ts", text);
+  return retained.sourceFile;
+}
 
 /** Every node under `root`, itself included. */
 function nodesOf(root: ts.Node): ts.Node[] {
@@ -290,7 +294,7 @@ function containerUses(text: string): string[] {
     if (ts.isIdentifier(node)) {
       // The name of a member read is the read's, and a declared name is no use.
       if (ts.isPropertyAccessExpression(parent) && parent.name === node) continue;
-      if (ts.isParameter(parent) || ts.isPropertySignature(parent)) continue;
+      if (ts.isParameterDeclaration(parent) || ts.isPropertySignatureDeclaration(parent)) continue;
       if (ts.isShorthandPropertyAssignment(parent) ||
         (ts.isPropertyAssignment(parent) && parent.name === node)) {
         uses.push(`${enclosing(node)}: place`);
@@ -353,7 +357,7 @@ function otherNames(text: string): string[] {
     }
   };
   for (let node of nodes) {
-    if (ts.isParameter(node) && /^(readonly )?StructuralElement\[\]$/.test(node.type?.getText() ?? "") &&
+    if (ts.isParameterDeclaration(node) && /^(readonly )?StructuralElement\[\]$/.test(node.type?.getText() ?? "") &&
       node.name.getText() !== "container") {
       faults.push(`${enclosing(node)} holds a list of elements as ${node.name.getText()}`);
     }
@@ -374,7 +378,7 @@ function otherNames(text: string): string[] {
       faults.push(`${enclosing(node)} holds a list as ${node.name.getText()}`);
     }
     if (ts.isBindingElement(node) && node.propertyName?.getText() === "container") {
-      faults.push(`${enclosing(node)} holds a list as ${node.name.getText()}`);
+      faults.push(`${enclosing(node)} holds a list as ${node.name?.getText()}`);
     }
   }
   return faults;
@@ -505,7 +509,7 @@ describe("the census of the model's source", () => {
   it("holds a list of elements under one name", () => {
     expect(otherNames(MODEL_TEXT)).toEqual([]);
 
-    let holders = nodes.filter(ts.isParameter)
+    let holders = nodes.filter(ts.isParameterDeclaration)
       .filter(parameter => parameter.name.getText() === "container").map(enclosing);
     expect(holders).toEqual([
       "SliceBody.is", "lower", "allParagraphs", "settledEndingAfter", "cellHolding", "paragraphIn",

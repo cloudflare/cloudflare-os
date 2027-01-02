@@ -33,7 +33,6 @@
     "pdfjs-dist": "^6.5.438",
     "playwright": "catalog:",
     "typescript": "catalog:",
-    "typescript6": "catalog:",
     "vite": "catalog:",
     "vitest": "catalog:",
     "wrangler": "catalog:"

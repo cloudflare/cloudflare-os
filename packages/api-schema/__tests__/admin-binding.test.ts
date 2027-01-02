@@ -9,6 +9,8 @@ import {
 } from "../scripts/generate.ts";
 
 const schema: Schema = extractSchema(ADMIN_BINDING_SOURCE);
+/** The whole API, which the binding is checked against. */
+const full: Schema = extractSchema(API_SOURCE);
 
 /** The shapes directly inside `shape`: a ref's target is not one of them. */
 function parts(shape: ApiShape): ApiShape[] {
@@ -71,7 +73,7 @@ describe("AdminBinding", () => {
   });
 
   test("keeps each read's signature and doc as AdminApi declares it", () => {
-    const api = extractSchema(API_SOURCE).services.AdminApi!;
+    const api = full.services.AdminApi!;
     for (const method of schema.services.AdminBinding!.methods) {
       if (QUEUED.includes(method.name) || method.name === "watchFeedbackReports") continue;
       expect(method, method.name).toEqual(api.methods.find((candidate) => candidate.name === method.name));
@@ -79,7 +81,7 @@ describe("AdminBinding", () => {
   });
 
   test("takes each queued call's parameters as AdminApi does, and returns nothing", () => {
-    const api = extractSchema(API_SOURCE).services.AdminApi!;
+    const api = full.services.AdminApi!;
     for (const name of QUEUED) {
       const method = schema.services.AdminBinding!.methods.find((candidate) => candidate.name === name)!;
       const declared = api.methods.find((candidate) => candidate.name === name)!;
@@ -121,13 +123,13 @@ describe("AdminBinding", () => {
   });
 
   test("is written for the backend as its declarations, its doc first", () => {
-    const files = renderApiSchema(extractSchema(API_SOURCE), [], schema);
+    const files = renderApiSchema(full, [], schema);
     const written = files.find((file) => file.path === ADMIN_BINDING_PATH)!.contents;
     expect(written).toMatch(/^\/\*\*\n \* This deployment's Admin API as the admin connection serves it/);
     expect(written).toMatch(/^export interface AdminBinding \{$/m);
     expect(written).not.toMatch(/^export interface AdminApi \{$/m);
     expect(written).not.toMatch(/^\s+(setSiteName|approveContentAccess)\(/m);
     expect(written).toMatch(/^\s+writeWorkspace\(/m);
-    expect(renderApiSchema(extractSchema(API_SOURCE)).map((file) => file.path)).not.toContain(ADMIN_BINDING_PATH);
+    expect(renderApiSchema(full).map((file) => file.path)).not.toContain(ADMIN_BINDING_PATH);
   });
 });

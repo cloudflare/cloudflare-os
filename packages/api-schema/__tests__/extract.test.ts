@@ -6,8 +6,10 @@
 
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import ts from "typescript6";
+import { isAbsolute, join, relative } from "node:path";
+import { typescriptApi } from "@gadgets/scripts/typescript-api";
+import { isInterfaceDeclaration, isMethodSignatureDeclaration } from "typescript/ast";
+import { ModuleKind, ModuleResolutionKind, type RawCompilerOptions } from "typescript/sync";
 import { afterAll, describe, expect, test } from "vitest";
 import { type ExtractOptions, extractSchema, extractSchemaAndSources, normalizeDoc } from "../src/extract.ts";
 import { type ApiShape, FORMAT, type Schema, type SchemaService } from "../src/schema.ts";
@@ -22,7 +24,7 @@ const FIXTURE: ExtractOptions = {
 };
 const EXPECTED_SCHEMA = join(FIXTURES, "schema.json");
 /** Options for a one-file API, skipping library checks as the root tsconfig the generator loads does. */
-const STRICT: ts.CompilerOptions = { strict: true, skipLibCheck: true };
+const STRICT: RawCompilerOptions = { strict: true, skipLibCheck: true };
 
 const SHARED = join(PACKAGE, "..", "workshop-shared");
 const WORKSHOP_API: ExtractOptions = {
@@ -209,9 +211,65 @@ test("reports the files it read: the tsconfig, the configs it extends, and every
     writeFileSync(join(dir, "names.ts"), "export type Name = string;\n");
     writeFileSync(join(dir, "api.ts"), 'import type { Name } from "./names";\nexport interface Api { name(): Promise<Name | null>; }\n');
     const { sources } = extractSchemaAndSources({ entry: join(dir, "api.ts"), tsconfig: join(dir, "tsconfig.json"), entryName: "Api" });
-    const own = sources.filter((path) => path.startsWith(dir)).map((path) => path.slice(dir.length + 1));
+    // Relative, as the compiler writes a path with forward slashes on every platform.
+    const own = sources.map((path) => relative(dir, path)).filter((path) => !path.startsWith("..") && !isAbsolute(path));
     expect(own.toSorted()).toEqual(["api.ts", "base.json", "names.ts", "tsconfig.json"]);
     expect(sources.some((path) => /[\\/]lib\.[\w.]*\.d\.ts$/.test(path))).toBe(true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// A config extends a package's as tsc resolves it, here by the `tsconfig` field of its package.json, and
+// what the resolution read is reported too.
+test("reads a config extending a package's, by tsc's resolution", () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "api-schema-extends-")));
+  try {
+    const shared = join(dir, "node_modules", "shared-config");
+    mkdirSync(shared, { recursive: true });
+    writeFileSync(join(shared, "package.json"), JSON.stringify({ name: "shared-config", tsconfig: "strict.json" }));
+    writeFileSync(join(shared, "strict.json"), JSON.stringify({ compilerOptions: { strict: true, skipLibCheck: true } }));
+    writeFileSync(join(dir, "tsconfig.json"), JSON.stringify({ extends: "shared-config", compilerOptions: { types: [] } }));
+    writeFileSync(join(dir, "api.ts"), "export interface Api { name(): Promise<string | null>; }\n");
+    const { schema, sources } = extractSchemaAndSources({ entry: join(dir, "api.ts"), tsconfig: join(dir, "tsconfig.json"), entryName: "Api" });
+    // `strict` came from the package's config: without it, the result's `null` is dropped.
+    expect(schema.services.Api!.methods[0]!.returns).toEqual({ kind: "union", branches: [{ kind: "null" }, { kind: "string" }] });
+    expect(sources.map((path) => relative(dir, path))).toEqual(expect.arrayContaining([
+      "tsconfig.json", relative(dir, join(shared, "package.json")), relative(dir, join(shared, "strict.json")),
+    ]));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// The entry is a path from the caller's directory, wherever the tsconfig is.
+test("reads a relative entry from the caller's directory", () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "api-schema-relative-")));
+  try {
+    mkdirSync(join(dir, "pkg"));
+    writeFileSync(join(dir, "pkg", "tsconfig.json"), JSON.stringify({ compilerOptions: { strict: true, skipLibCheck: true, types: [] } }));
+    writeFileSync(join(dir, "pkg", "api.ts"), "export interface Api { name(): Promise<string>; }\n");
+    const entry = relative(process.cwd(), join(dir, "pkg", "api.ts"));
+    const schema = extractSchema({ entry, tsconfig: join(dir, "pkg", "tsconfig.json"), entryName: "Api" });
+    expect(schema.entry).toBe("Api");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// Only the global type of a built-in's name is the built-in: not a namespace's that is itself named
+// `global`, while `declare global` adds to the global one.
+test("takes only the global Date for the built-in", () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "api-schema-global-")));
+  try {
+    writeFileSync(join(dir, "api.ts"), `declare global { interface Date { readonly extra?: string } }
+export namespace global { export interface Date { at: string } }
+export interface Api { theirs(): Promise<global.Date>; builtin(): Promise<Date>; }
+`);
+    const schema = extractSchema({ entry: join(dir, "api.ts"), compilerOptions: STRICT, entryName: "Api" });
+    const returns = Object.fromEntries(schema.services.Api!.methods.map((m) => [m.name, m.returns]));
+    expect(returns.builtin).toEqual({ kind: "date" });
+    expect(returns.theirs).toMatchObject({ kind: "ref" });
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -261,6 +319,630 @@ describe("members, tags and streams", () => {
     writeFileSync(entry, source);
     return extractSchema({ entry, compilerOptions: STRICT, entryName: "Api", constants: [] });
   };
+
+  // As tsc's language service gives them: the checker inherits only a comment, and only through `extends`.
+  test("a member without a comment or tags of its own, or tagged @inheritDoc, takes its base member's", () => {
+    const { services, shapes } = extract(`interface Base {
+  /**
+   * Replaces it.
+   * @mutates
+   */
+  replace(): void;
+  /** Reads. @deprecated use other */
+  read(): void;
+  /** Base tagged. @mutates */
+  tagged(): void;
+  /** Base inherit. @secret */
+  inherit(): void;
+}
+interface Other {
+  /** From other. @secret */
+  replace(): void;
+  /** Only other. @mutates */
+  other(): void;
+}
+interface Mid extends Base { replace(): void; }
+interface Overloaded {
+  /** One way. @mutates */
+  pick(by: string): void;
+  /** Another. */
+  pick(by: number): void;
+}
+interface Single {
+  /** Single pick. @secret */
+  pick(by: string | number): void;
+}
+interface Named {
+  /** The name. @secret */
+  name: string;
+}
+interface Label {
+  /** The label. @secret */
+  label: string;
+}
+interface Labelled extends Label { label: string; }
+interface Labelled extends Label { label: string; }
+export interface Api extends Mid, Other, Overloaded, Single {
+  replace(): void;
+  read(): void;
+  /** Mine. */
+  tagged(): void;
+  /** Mine, and more. @inheritDoc */
+  inherit(): void;
+  other(): void;
+  pick(by: string | number): void;
+  impl(): Impl;
+  named(): NamedValue;
+  labelled(): Labelled;
+}
+class NamedValue implements Named {
+  constructor(public name: string) {}
+}
+class Root {
+  /** Static root. @mutates */
+  static make(): void {}
+  /** Instance root. */
+  make(): void {}
+}
+export class Impl extends Root implements Base {
+  /** Static. */
+  static make(): void {}
+  make(): void {}
+  replace(): void {}
+  read() {}
+  tagged() {}
+  inherit() {}
+}
+`);
+    const docs = (name: string) => Object.fromEntries(services[name]!.methods.map((method) => [method.name, method.doc]));
+    expect(docs("Api")).toEqual({
+      impl: "",
+      inherit: "Base inherit.\nMine, and more.\n@secret\n@inheritDoc",
+      labelled: "",
+      named: "",
+      other: "Only other.\n@mutates",
+      // The comment of the first base that has the member; the tags of the first that declares it once.
+      pick: "One way.\nAnother.\n@secret",
+      read: "Reads.\n@deprecated use other",
+      replace: "Replaces it.\n@mutates",
+      tagged: "Mine.\n@mutates",
+    });
+    expect(services.Api!.methods.find((method) => method.name === "replace")!.mutates).toBe(true);
+    expect(services.Api!.methods.find((method) => method.name === "read")!.deprecated).toBe("use other");
+    expect(docs("Impl")).toEqual({
+      inherit: "Base inherit.\n@secret",
+      make: "Instance root.",
+      read: "Reads.\n@deprecated use other",
+      replace: "Replaces it.\n@mutates",
+      tagged: "Base tagged.\n@mutates",
+    });
+    // A constructor's parameter declares its class's property, which takes the property it implements.
+    expect(shapes.NamedValue).toMatchObject({ propertyDocs: { name: { doc: "The name.\n@secret" } } });
+    // Declared twice, by a merged interface, but inherited once.
+    expect(shapes.Labelled).toMatchObject({ propertyDocs: { label: { doc: "The label.\n@secret" } } });
+  });
+
+  test("an accessor takes its base member's accessors' of its kind, or the whole member's when they have none", () => {
+    const { shapes } = extract(`interface Base {
+  /** The token. @secret */
+  get token(): string;
+  /** Sets the token. @mutates */
+  set token(value: string);
+  get key(): string;
+  /** Writes the key. @secret */
+  set key(value: string);
+}
+export interface Config extends Base { get token(): string; get key(): string; }
+export interface Plain extends Base { token: string; }
+export interface Api { config(): Config; plain(): Plain; }
+`);
+    // Its tags mark where a CLI argument holds a secret.
+    expect(shapes.Config).toMatchObject({
+      propertyDocs: {
+        key: { doc: "Writes the key.\n@secret", tags: { secret: "" } },
+        token: { doc: "The token.\n@secret", tags: { secret: "" } },
+      },
+    });
+    // A property is no accessor: it takes the comment of both, and the tags of neither, as it is declared twice.
+    expect(shapes.Plain).toMatchObject({ propertyDocs: { token: { doc: "The token.\nSets the token." } } });
+  });
+
+  test("a @param tag's nested property tags follow it, as deep as they go", () => {
+    const { services } = extract(`export interface Api {
+  /**
+   * Looks up.
+   * @param {object} options Lookup options.
+   * @param {string} options.key The record key.
+   * @param {object} options.deep Deeper.
+   * @param {number} options.deep.n The n.
+   * @param {Object[]} rows The rows.
+   * @param {string} rows[].id A row's id.
+   * @returns The record.
+   */
+  find(options: { key: string; deep: { n: number } }, rows: { id: string }[]): string;
+}
+`);
+    // As tsc's language service lists them, each nested tag after the one whose object type holds it.
+    expect(services.Api!.methods[0]!.doc).toBe(["Looks up.", "@param options Lookup options.", "@param options.key The record key.",
+      "@param options.deep Deeper.", "@param options.deep.n The n.", "@param rows The rows.", "@param rows[].id A row's id.",
+      "@returns The record."].join("\n"));
+    expect(services.Api!.methods[0]!.params.map((param) => param.doc)).toEqual(["Lookup options.", "The rows."]);
+  });
+
+  test("a block that defines a type and documents no parameter or return is no member's comment", () => {
+    const { services, shapes } = extract(`interface Base {
+  /** Rotates the current credential. @mutates */
+  rotate(): void;
+  /** Base keeps. */
+  keep(x: string): void;
+}
+interface Shape {
+  /** Base alias. */
+  alias: string;
+}
+interface Named extends Shape {
+  /** A type alias. @typedef {string} Alias */
+  alias: string;
+}
+export interface Api extends Base {
+  /** Arguments accepted by the notification callback. @callback OnRotation */
+  rotate(): void;
+  /** A local type. @typedef {string} Local @param x The x. */
+  keep(x: string): void;
+  named(): Named;
+}
+`);
+    // As tsc's language service gives each: the block describes the type it defines, so the member
+    // inherits, unless the block documents the member's parameters too.
+    expect(Object.fromEntries(services.Api!.methods.map((method) => [method.name, method.doc]))).toEqual({
+      rotate: "Rotates the current credential.\n@mutates",
+      keep: "A local type.\n@typedef Local\n@param x The x.",
+      named: "",
+    });
+    expect(shapes.Named).toMatchObject({ propertyDocs: { alias: { doc: "Base alias." } } });
+  });
+
+  test("a JavaScript @typedef is documented by its tag's text, then its block's, and has no tags", () => {
+    writeFileSync(join(dir, "typedefs.js"), `/**
+ * Block prose.
+ * @typedef {object} Config Configuration settings.
+ * @property {string} name The name.
+ * @deprecated use Other
+ */
+
+/**
+ * Shared prose.
+ * @typedef {object} First The first.
+ * @property {string} a The a.
+ * @typedef {object} Second The second.
+ * @property {number} b The b. @secret
+ */
+
+/**
+ * @typedef {object} Bare
+ * @property {string} id The id.
+ */
+
+/** Same. @typedef {object} Dup Same. @property {string} q The q. */
+
+/** Mixed prose. @typedef {object} Mixed The mixed. @property {string} m The m. @param x The x. */
+
+export {};
+`);
+    const entry = join(dir, `api-${files++}.ts`);
+    writeFileSync(entry, `import type { Config, First, Second, Bare, Dup, Mixed } from "./typedefs.js";
+export interface Api { configure(config: Config, first: First, second: Second, bare: Bare, dup: Dup, mixed: Mixed): void; }
+`);
+    const { shapes } = extractSchema({ entry, compilerOptions: { ...STRICT, allowJs: true }, entryName: "Api", constants: [] });
+    // As tsc's language service gives each.
+    expect(Object.fromEntries(Object.entries(shapes).map(([name, shape]) => [name, (shape as { doc?: string }).doc])))
+      .toEqual({
+        Config: "Configuration settings.\nBlock prose.",
+        First: "The first.\nShared prose.",
+        Second: "The second.\nShared prose.",
+        Bare: undefined,
+        Dup: "Same.",
+        Mixed: "The mixed.\nMixed prose.",
+      });
+    expect(shapes.Config).not.toHaveProperty("deprecated");
+    expect(shapes.Second).toMatchObject({ propertyDocs: { b: { doc: "The b." } } });
+    expect(shapes.Second).not.toHaveProperty("tags");
+    expect(shapes.Mixed).not.toHaveProperty("tags");
+  });
+
+  test("a declaration's JSDoc is found where tsc's language service finds it", () => {
+    writeFileSync(join(dir, "placed.ts"), `/** The answer. */
+export const answer = 42;
+/** @overload */
+/** Overloaded. */
+export const lone = 1;
+/** Pair. */
+export const p1 = 1, p2 = 2;
+export const owned = /** Owned doc. @secret @type {{ x: number }} */ ({ x: 1 });
+/** Typed. @type {number} */
+export const typed = 1;
+export function make() {
+  /** The maker's product. */
+  return { run(): void {} };
+}
+export class H {
+  /** Inner doc. */
+  inner = { go(): void {} };
+}
+`);
+    writeFileSync(join(dir, "placed-default.ts"), `/** The default's doc. */
+export default { act(): void {} };
+`);
+    const entry = join(dir, `api-${files++}.ts`);
+    writeFileSync(entry, `import * as Placed from "./placed.js";
+import Default from "./placed-default.js";
+export interface Api {
+  placed(): typeof Placed;
+  made(): ReturnType<typeof Placed.make>;
+  inner(): Placed.H["inner"];
+  default(): typeof Default;
+}
+`);
+    const { services, shapes } = extractSchema({ entry, compilerOptions: STRICT, entryName: "Api", constants: [] });
+    // As tsc's language service gives each: a variable's from its statement, but only the first's; a
+    // value's from what holds it (a return, a field, a default export); an earlier block's
+    // `@overload` tag; and of a block before a parenthesized value, only the tags that are not the
+    // value's `@type`, while a variable's own `@type` stays.
+    expect(Object.fromEntries(Object.entries(services).map(([name, service]) => [name, service.doc]))).toEqual({
+      Api: "",
+      "{ act(): void; }": "The default's doc.",
+      "{ go(): void; }": "Inner doc.",
+      "{ run(): void; }": "The maker's product.",
+    });
+    const placed = Object.values(shapes).find((shape) => "propertyDocs" in shape && "answer" in shape.propertyDocs!);
+    expect(placed).toMatchObject({
+      propertyDocs: {
+        answer: { doc: "The answer." },
+        lone: { doc: "Overloaded.\n@overload", tags: { overload: "" } },
+        owned: { doc: "@secret", tags: { secret: "" } },
+        p1: { doc: "Pair." },
+        typed: { doc: "Typed.\n@type {number}", tags: { type: "{number}" } },
+      },
+    });
+    expect((placed as { propertyDocs: object }).propertyDocs).not.toHaveProperty("p2");
+  });
+
+  test("a dotted namespace takes the JSDoc before its first name", () => {
+    const { shapes } = extract(`/** The auth settings. @secret */
+export namespace Settings.Auth { export const token: string = ""; }
+/** Deep. @secret */
+export namespace A.B.C { export const key: string = ""; }
+export interface Api { auth(auth: typeof Settings.Auth, deep: typeof A.B.C): void; }
+`);
+    // As tsc's language service gives each: its tags mark where a CLI argument holds a secret.
+    expect(shapes.Auth).toMatchObject({ doc: "The auth settings.\n@secret", tags: { secret: "" } });
+    expect(shapes.C).toMatchObject({ doc: "Deep.\n@secret", tags: { secret: "" } });
+  });
+
+  test("a function assigned to an export takes its @param tags from the assignment's JSDoc", () => {
+    writeFileSync(join(dir, "records.js"), `/**
+ * Looks up a record.
+ * @param {string} key The record key.
+ */
+exports.lookup = (key) => key;
+
+/**
+ * Finds one.
+ * @param {string} id The id.
+ */
+module.exports.find = function (id) { return id; };
+
+/** Either. @param {string} name The name. */
+exports.first = exports.second = function (name) { return name; };
+`);
+    const entry = join(dir, `api-${files++}.ts`);
+    writeFileSync(entry, `import * as Records from "./records.js";
+export interface Api { records(): typeof Records; }
+`);
+    const { services } = extractSchema({ entry, compilerOptions: { ...STRICT, allowJs: true }, entryName: "Api", constants: [] });
+    const records = Object.values(services).find((service) => service.methods.some((method) => method.name === "lookup"))!;
+    // As tsc's language service gives each.
+    expect(Object.fromEntries(records.methods.map((method) => [method.name, [method.doc, ...method.params.map((param) => param.doc)]])))
+      .toEqual({
+        find: ["Finds one.\n@param id The id.", "The id."],
+        first: ["Either.\n@param name The name.", "The name."],
+        lookup: ["Looks up a record.\n@param key The record key.", "The record key."],
+        second: ["Either.\n@param name The name.", "The name."],
+      });
+  });
+
+  test("an @inheritDoc in a block that defines a type still takes the base's docs", () => {
+    const { shapes } = extract(`interface Base {
+  /** The base token. @secret */
+  token: string;
+  /** The base key. @secret */
+  key: string;
+  /** The base id. @secret */
+  id: string;
+}
+export interface Config extends Base {
+  /** @typedef {string} Label @inheritDoc */
+  token: string;
+  /** @typedef {string} Other */
+  key: string;
+  /** @typedef {string} Ix @inheritDoc Its own. */
+  id: string;
+}
+export interface Config {
+  /** @since 1 */
+  token: string;
+  /** @since 2 */
+  key: string;
+  /** Own id. @since 3 */
+  id: string;
+}
+export interface Api { config(): Config; }
+`);
+    // As tsc's language service gives each: the block's tags and text are the type's, its marker the
+    // member's.
+    expect((shapes.Config as { propertyDocs: unknown }).propertyDocs).toEqual({
+      token: { doc: "The base token.\n@secret\n@since 1", tags: { secret: "", since: "1" } },
+      key: { doc: "The base key.\n@since 2", tags: { since: "2" } },
+      id: { doc: "The base id.\nOwn id.\n@secret\n@since 3", tags: { secret: "", since: "3" } },
+    });
+  });
+
+  test("an accessor's tags are its own declarations', less a block that defines a type and documents no parameter", () => {
+    const { shapes } = extract(`interface Base {
+  /** @typedef {string} Alias */
+  get alias(): string;
+  /** Sets the alias. @secret */
+  set alias(value: string);
+  /** @typedef {string} Token */
+  set token(value: string);
+  /** The token. @secret @since 1 */
+  get token(): string;
+  /** The key. @secret */
+  get key(): string;
+  /** @typedef {Object} Shape @param value The value. */
+  set shaped(value: string);
+  get shaped(): string;
+  /** @typedef {string} Ret @returns The ret. */
+  get ret(): string;
+  /** @callback Done @returns {void} */
+  get done(): string;
+}
+export interface Config extends Base {
+  get alias(): string;
+  get token(): string;
+  /** @typedef {string} Key */
+  get key(): string;
+  set shaped(value: string);
+  get ret(): string;
+  get done(): string;
+}
+export interface Api { config(): Config; }
+`);
+    // As tsc's language service gives each of Config's accessors.
+    expect((shapes.Config as { propertyDocs: unknown }).propertyDocs).toEqual({
+      alias: { doc: "Sets the alias.\n@secret", tags: { secret: "" } },
+      token: { doc: "The token.\n@secret\n@since 1", tags: { secret: "", since: "1" } },
+      key: { doc: "The key.\n@secret", tags: { secret: "" } },
+      shaped: { doc: "@typedef Shape\n@param value The value.", tags: { typedef: "Shape" } },
+      ret: { doc: "@typedef Ret\n@returns The ret.", tags: { typedef: "Ret" } },
+    });
+  });
+
+  test("a static member takes its docs from the base class's static member, not its instance's", () => {
+    const { services } = extract(`class Base {
+  /** Instance token. */
+  token = "";
+  /** The token. @secret */
+  static get token(): string { return ""; }
+}
+export class Derived extends Base {
+  static override get token(): string { return ""; }
+}
+export interface Api { configure(options: Pick<typeof Derived, "token">): void; }
+`);
+    // Its tags mark where a CLI argument holds a secret.
+    expect(services.Api!.methods[0]!.params[0]!.type).toMatchObject({
+      propertyDocs: { token: { doc: "The token.\n@secret", tags: { secret: "" } } },
+    });
+  });
+
+  test("a member that is its own base, through an interface extending the class that implements it, inherits nothing", () => {
+    const { services } = extract(`export class Api implements Contract {
+  ping(): void {}
+  /** Mine. */
+  pong(): void {}
+}
+interface Contract extends Api {}
+`);
+    expect(services.Api!.methods.map((method) => [method.name, method.doc])).toEqual([["ping", ""], ["pong", "Mine."]]);
+    const declaredTwice = extract(`interface Contract extends Api { status(): string }
+export declare class Api implements Contract { status(): string }
+`);
+    expect(declaredTwice.services.Api!.methods.map((method) => [method.name, method.doc])).toEqual([["status", ""]]);
+  });
+
+  test("a member's docs read while its base's are below do not stand for its own", () => {
+    const source = (params: string) => `interface Documented extends Credentials {
+  /** @secret */
+  token: string;
+}
+export class Credentials implements Documented {
+  token = "";
+}
+export interface Api { configure(${params}): void; }
+`;
+    // Reading Documented's token reads Credentials' token with Documented's below it, which a later
+    // read of Credentials' own token must not take for its docs.
+    for (const params of ["credentials: Credentials, documented: Documented", "documented: Documented, credentials: Credentials"]) {
+      const { shapes } = extract(source(params));
+      for (const name of ["Credentials", "Documented"]) {
+        expect(shapes[name], `${name} of ${params}`).toMatchObject({ propertyDocs: { token: { doc: "@secret", tags: { secret: "" } } } });
+      }
+    }
+    // Further down: Documented's token reads Sub's, which reads Credentials' getter for Sub's getter.
+    const accessors = (params: string) => `interface Documented extends Sub {
+  /** @secret */
+  readonly token: string;
+}
+export class Credentials implements Documented {
+  get token(): string { return ""; }
+}
+export class Sub extends Credentials {
+  override get token(): string { return ""; }
+}
+export interface Api { configure(${params}): void; }
+`;
+    // The lookups run side by side, so Sub is reached deeper, at some depth after the walk through
+    // Documented has read Credentials' getter with Documented left out.
+    for (let depth = 0; depth <= 12; depth++) {
+      const params = `first: Documented, later: ${"{ next: ".repeat(depth)}Sub${" }".repeat(depth)}`;
+      const { shapes } = extract(accessors(params));
+      expect(shapes.Sub, params).toMatchObject({ propertyDocs: { token: { doc: "@secret", tags: { secret: "" } } } });
+    }
+  });
+
+  test("a destructured parameter takes the @param tag at its position", () => {
+    const { services } = extract(`export interface Api {
+  /**
+   * @param options The options to open with.
+   * @param mode How.
+   */
+  open({ key }: { key: string }, [mode]: [string]): void;
+  /**
+   * @param first One.
+   * @param second.inner Nested.
+   * @param third Three.
+   */
+  pair(first: string, { b }: { b: string }, third: string): void;
+  /** @param a Only. */
+  many(a: string, { c }: { c: string }): void;
+}
+`);
+    expect(Object.fromEntries(services.Api!.methods.map((method) => [method.name, method.params.map((param) => param.doc)]))).toEqual({
+      many: ["Only.", ""],
+      open: ["The options to open with.", "How."],
+      // Each `@param` tag counts, a nested one too, as in tsc's language service.
+      pair: ["One.", "Nested.", "Three."],
+    });
+  });
+
+  test("docs are read where the compiler finds them, before what declares a member, with @inheritDoc's text", () => {
+    const { services } = extract(`export function make() {
+  return {
+    /** @param key The record key. */
+    lookup: (key: string): string => key,
+    /** Finds. @param id Which. */
+    find(id: string): string { return id; },
+  };
+}
+interface Base {
+  /** Base. */
+  more(): void;
+}
+export interface Api extends Base {
+  open(): ReturnType<typeof make>;
+  /** Mine. @inheritDoc And more. */
+  more(): void;
+}
+`);
+    const docs = Object.values(services).flatMap((service) => service.methods)
+      .map((method) => [method.name, method.doc, method.params.map((param) => param.doc)]);
+    expect(docs).toEqual(expect.arrayContaining([
+      ["find", "Finds.\n@param id Which.", ["Which."]],
+      ["lookup", "@param key The record key.", ["The record key."]],
+      ["more", "Base.\nMine.And more.\n@inheritDoc And more.", []],
+    ]));
+  });
+
+  test("a module's namespace is a capability, its exports its members", () => {
+    writeFileSync(join(dir, "records.ts"), "/** Looks a record up. */\nexport function lookup(key: string): string { return key; }\n");
+    const { services } = extract(`import * as Records from "./records.js";
+export interface Api { open(): typeof Records; }
+`);
+    const records = Object.values(services).find((service) => service !== services.Api)!;
+    expect(records.methods.map((method) => [method.name, method.doc])).toEqual([["lookup", "Looks a record up."]]);
+  });
+
+  test("a JSDoc block before a property's value documents it, its tags rendered as the checker renders tags", () => {
+    const { services } = extract(`export const defaults = {
+  token: /** @secret */ ("" as string),
+  /** Named. @mutates */
+  name: /** Inner. @deprecated old */ ("" as string),
+  /**
+   * @example
+   *   code here
+   * @see {@link Api | the api} and more
+   * @see Api.configure
+   * @see https://example.com/docs the docs
+   * @throws {TypeError} If the ID is invalid.
+   * @throws Bare.
+   * @template T, U the types
+   * @param x The x.
+   */
+  plain: "" as string,
+  inner: /**
+   * @example
+   *   code here
+   * @see {@link Api | the api} and more
+   * @see Api.configure
+   * @see https://example.com/docs the docs
+   * @throws {TypeError} If the ID is invalid.
+   * @throws Bare.
+   * @template T, U the types
+   * @param x The x.
+   */ ("" as string),
+};
+export interface Api { configure(options: typeof defaults): void; }
+`);
+    const options = services.Api!.methods[0]!.params[0]!.type;
+    if (options.kind !== "object") throw new Error(`options: ${options.kind}`);
+    const docs = options.propertyDocs!;
+    // Its tags mark where a CLI argument holds a secret.
+    expect(docs.token).toEqual({ doc: "@secret", tags: { secret: "" } });
+    expect(docs.name).toEqual({ doc: "Inner.\nNamed.\n@deprecated old\n@mutates", deprecated: "old" });
+    expect(docs.inner).toEqual(docs.plain);
+    expect(docs.plain!.doc).toBe([
+      "@example   code here",
+      "@see {@link Api | the api} and more",
+      "@see Api.configure",
+      "@see https://example.com/docs the docs",
+      "@throws {TypeError} If the ID is invalid.",
+      "@throws Bare.",
+      "@template T, U the types",
+      "@param x The x.",
+    ].join("\n"));
+  });
+
+  test("a file named like one of TypeScript's libraries is the API's own, its members inheriting docs", () => {
+    writeFileSync(join(dir, "lib.config.d.ts"), `export interface Base {
+  /** The token. @secret */
+  token: string;
+}
+export interface Config extends Base { token: string; }
+`);
+    const { services, shapes } = extract(`import type { Config } from "./lib.config.js";
+export interface Api { configure(config: Config): void; }
+`);
+    const config = shapes.Config ?? services.Api!.methods[0]!.params[0]!.type;
+    expect(config).toMatchObject({ propertyDocs: { token: { doc: "The token.\n@secret", tags: { secret: "" } } } });
+  });
+
+  test("a variable's inline type takes the variable statement's docs, whichever variable it types", () => {
+    const { services } = extract(`/** Earlier. */
+/** The status capability. */
+export declare const status: { getState(): string };
+/** The first. */
+export declare const first: { one(): void }, second: { two(): void };
+export interface Api { status(): typeof status; first(): typeof first; second(): typeof second; }
+`);
+    // As tsc's language service gives each.
+    expect(Object.fromEntries(Object.entries(services).map(([name, service]) => [name, service.doc]))).toEqual({
+      Api: "",
+      "{ getState(): string; }": "The status capability.",
+      "{ one(): void; }": "The first.",
+      "{ two(): void; }": "The first.",
+    });
+  });
 
   test("a non-method member is a property, an optional method still a method", () => {
     const { services } = extract(`export interface Sub { ping(): void; }
@@ -389,6 +1071,50 @@ export type Config = {
       token: { doc: "The token.\n@secret", tags: { secret: "" } },
     });
   });
+
+  test("links in docs as written, only from the block that documents, inherited ones too", () => {
+    const { services, shapes } = extract(`interface Base {
+  /** Closes; see {@link Api.open}. */
+  close(): void;
+}
+/** Reached from {@link Config}. */
+export interface Api extends Base {
+  /**
+   * Was {@link Base}.
+   * @param id Was {@link Config}.
+   */
+  /**
+   * Opens {@link Config.token}, {@link Config.name | its name} or {@linkcode Base}.
+   * Also {@link https://example.com the site}.
+   * @param id Which {@linkplain Config | config}.
+   * @deprecated use {@link Api.close | close}
+   */
+  open(id: string): Config;
+  close(): void;
+}
+/** Holds a {@link Config.token}. */
+export type Config = {
+  /** Matches {@link Config.name}. */
+  token: string;
+  /** Was {@link Config.token}. */
+  /** The name. */
+  name: string;
+};
+`);
+    const [close, open] = services.Api!.methods;
+    expect(services.Api!.doc).toBe("Reached from {@link Config}.");
+    expect(open!.doc).toBe("Opens {@link Config.token}, {@link Config.name | its name} or {@linkcode Base}.\n"
+      + "Also {@link https://example.com the site}.\n@param id Which {@linkplain Config | config}.\n"
+      + "@deprecated use {@link Api.close | close}");
+    expect(open!.params[0]!.doc).toBe("Which {@linkplain Config | config}.");
+    expect(open!.deprecated).toBe("use {@link Api.close | close}");
+    expect(close!.doc).toBe("Closes; see {@link Api.open}.");
+    expect(shapes.Config).toMatchObject({ doc: "Holds a {@link Config.token}." });
+    expect((shapes.Config as Extract<ApiShape, { kind: "object" }>).propertyDocs).toEqual({
+      token: { doc: "Matches {@link Config.name}." },
+      name: { doc: "The name." },
+    });
+  });
 });
 
 describe("which side implements each service", () => {
@@ -462,7 +1188,7 @@ describe("recognises capnweb's declarations", () => {
   }
   mkdirSync(join(dir, "node_modules"));
   symlinkSync(installed, join(dir, "node_modules", "capnweb"), "dir");
-  const options = { strict: true, module: ts.ModuleKind.NodeNext, moduleResolution: ts.ModuleResolutionKind.NodeNext,
+  const options = { strict: true, module: ModuleKind.NodeNext, moduleResolution: ModuleResolutionKind.NodeNext,
     // capnweb's declarations import `node:http`, which this directory has no types for.
     skipLibCheck: true };
   const extract = (from: string, isRuntimeFile?: (fileName: string) => boolean) => {
@@ -556,7 +1282,7 @@ describe("recognises the Workers runtime's global types", () => {
   symlinkSync(realpathSync(join(PACKAGE, "node_modules", "capnweb")), join(dir, "node_modules", "capnweb"), "dir");
   symlinkSync(realpathSync(join(PACKAGE, "node_modules", "@cloudflare", "workers-types")),
     join(dir, "node_modules", "@cloudflare", "workers-types"), "dir");
-  const options = { strict: true, module: ts.ModuleKind.NodeNext, moduleResolution: ts.ModuleResolutionKind.NodeNext,
+  const options = { strict: true, module: ModuleKind.NodeNext, moduleResolution: ModuleResolutionKind.NodeNext,
     skipLibCheck: true, lib: ["lib.esnext.d.ts"], types: ["@cloudflare/workers-types/experimental"] };
   const extract = (name: string, source: string, isRuntimeFile?: (fileName: string) => boolean) => {
     const entry = join(dir, `${name}.ts`);
@@ -590,13 +1316,13 @@ export interface Api extends RpcTarget { room(): Promise<RpcStub<Room>>; }
   });
 });
 
-/** The method names an interface declares in `file`, read from the syntax alone. */
-function declaredMethods(file: string, name: string): string[] {
-  const source = ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.Latest, false);
-  const declaration = source.statements.find((s): s is ts.InterfaceDeclaration =>
-    ts.isInterfaceDeclaration(s) && s.name.text === name);
-  expect(declaration, `${name} in ${file}`).toBeDefined();
-  return declaration!.members.filter(ts.isMethodSignature).map((member) => member.name.getText(source)).toSorted();
+/** The method names of each interface `file` declares, read from the syntax alone. */
+function declaredMethods(file: string): Map<string, string[]> {
+  using source = typescriptApi().createSourceFile(file, readFileSync(file, "utf8"));
+  return new Map(source.sourceFile.statements.filter(isInterfaceDeclaration).map((declaration) => [
+    declaration.name.text,
+    declaration.members.filter(isMethodSignatureDeclaration).map((member) => member.name.getText()).toSorted(),
+  ]));
 }
 
 test("workshop-shared's API: the whole graph, and every subscriber's full method list", () => {
@@ -635,8 +1361,10 @@ test("workshop-shared's API: the whole graph, and every subscriber's full method
   ]);
   // A client-implemented interface keeps every method it declares, so the client can implement it
   // from the schema alone.
+  const declared = declaredMethods(WORKSHOP_API.entry);
   for (const name of subscribers.values()) {
-    expect(schema.services[name]!.methods.map((m) => m.name), name).toEqual(declaredMethods(WORKSHOP_API.entry, name));
+    expect(declared.has(name), `${name} in ${WORKSHOP_API.entry}`).toBe(true);
+    expect(schema.services[name]!.methods.map((m) => m.name), name).toEqual(declared.get(name));
     expect(schema.services[name]!.direction, name).toBe("client");
   }
   expect(schema.services.AiChatSubscriber!.methods.some((m) => m.name === "changeApplied")).toBe(true);

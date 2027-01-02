@@ -40,7 +40,7 @@ import type { DriveExportFormat, DriveNativeType } from "./drive-types";
 import {
   driveRefusal, isPendingId, lookForToken, PENDING_PREFIX, pendingId, provePath, readForApproval,
   requireWritable, sendOnce, type DriveWritesHost, type QueuedWrite, type RefusalRow,
-  type ScopeNodeReads, type SendCommit,
+  type Looked, type ScopeNodeReads, type SendCommit,
 } from "./drive-writes";
 import { nativeCopyName, officeLabel, type OfficeKind } from "./office-conversion";
 import { obsContext } from "./observability";
@@ -556,7 +556,7 @@ function copyUnderId(
   return sendOnce<string>(host, id, {
     log: logger.with({ actionId: id, actionKind: exported ? "exportCopy" : "copyFile", fileId }),
     events: "drive.copies",
-    look: () => readForApproval(async signal => {
+    look: () => readForApproval<Looked<string>>(async signal => {
       let [made, destination] = await host.api.getScopeNodes([copyId, toFolderId], { signal });
       return made ? { found: copyId }
         : { conclusive: destination !== undefined && isListableFolderNode(destination) };

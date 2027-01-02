@@ -3,7 +3,8 @@
 
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
-import ts from "typescript6";
+import { typescriptApi } from "@gadgets/scripts/typescript-api";
+import * as ts from "typescript/ast";
 import { describe, expect, it } from "vitest";
 import {
   pendingDocKeys, replayGoogleDoc, type GoogleDocPendingAction, type GoogleDocReplayQueue,
@@ -19,8 +20,11 @@ import { fakeDocStorage } from "./doc-store-fake";
 
 const SRC = path.resolve(import.meta.dirname, "../src");
 
-const parsed = (name: string): ts.SourceFile =>
-  ts.createSourceFile(name, readFileSync(path.join(SRC, name), "utf8"), ts.ScriptTarget.ES2022, true);
+/** `name` in `src/`, parsed. The tree outlives the parser's copy, which is let go at once. */
+function parsed(name: string): ts.SourceFile {
+  using retained = typescriptApi().createSourceFile(name, readFileSync(path.join(SRC, name), "utf8"));
+  return retained.sourceFile;
+}
 
 /** Every node under `root`, itself included. */
 function nodesOf(root: ts.Node): ts.Node[] {
@@ -171,7 +175,7 @@ describe("what is kept between two requests, by the source's own text", () => {
     let connection = source.statements.find((statement): statement is ts.ClassDeclaration =>
       ts.isClassDeclaration(statement) && statement.name?.text === "GoogleDriveGatekeeperImpl");
     expect(connection).toBeDefined();
-    expect(connection!.members.map(member => member.name?.getText())).not.toContain("alarm");
+    expect(connection!.members.map(member => ts.getNameOfDeclaration(member)?.getText())).not.toContain("alarm");
     // The file's alarms are the account object's: no other class sets one.
     let setters = nodesOf(source).filter((node): node is ts.Identifier =>
       ts.isIdentifier(node) && node.text === "setAlarm");
