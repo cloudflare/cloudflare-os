@@ -236,7 +236,7 @@ export function isSlideColor(color: string): boolean {
 }
 
 /** A colour as Google takes it, from a `#rrggbb` colour or a theme colour's name. */
-export function restColorOf(color: SlideColor): RestOpaqueColor {
+function restColorOf(color: SlideColor): RestOpaqueColor {
   if (THEME_COLORS.has(color)) return { themeColor: color };
   let [red, green, blue] = [1, 3, 5].map(at => parseInt(color.slice(at, at + 2), 16) / 255);
   // Google omits a zero component, as it omits every zero-valued field.

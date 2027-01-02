@@ -1,5 +1,4 @@
-import { ActionJournal, defineActions } from "@gadgets/gatekeeper-kit/actions";
-import type { ActionDescription } from "@gadgets/workshop-shared/gatekeeper";
+import { defineActions } from "@gadgets/gatekeeper-kit/actions";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   DriveApiDisabledError, DriveApiRequestError, FOLDER_MIME_TYPE, type DriveApi,
@@ -7,14 +6,16 @@ import {
 } from "../src/drive-api";
 import {
   DRIVE_MOVE_DEFINITIONS, DRIVE_MOVES, hasPendingMove, MOVE_DESTINATION_WAITING, MOVE_PENDING,
-  MOVE_WAITING, proveMove, type DriveMoveAction, type DriveMoveActions,
+  MOVE_WAITING, proveMove, type DriveMoveActions,
 } from "../src/drive-moves";
 import type { DriveBindingScope } from "../src/drive-session";
 import {
   CREDENTIALS_NOT_ACCEPTED, readOnlyRefusal, WRITES_GRANT_MISSING, type DriveWritesHost,
-  type QueuedWrite, type WriteAttempt,
+  type QueuedWrite,
 } from "../src/drive-writes";
-import { FakeKv } from "./fake-kv";
+import {
+  bindWrites, driveApi, missingScope, NO_DOCS, RATE_LIMITED, unconfirmed,
+} from "./drive-write-harness";
 
 const KIND = { tag: "driveMoves", label: "Drive moves" };
 const ACCOUNT: DriveBindingScope = { kind: "account" };
@@ -39,8 +40,6 @@ const NO_LONGER_SHOWN =
   "Google Drive no longer shows this file to the connected account where this connection " +
   "reaches it, so whether it was moved can't be checked, and it won't be moved again. Reject it " +
   "to clear it.";
-const RATE_LIMITED =
-  "Google Drive is limiting requests from this account. Approve it again in a minute.";
 
 const OPENING =
   "**Moving changes who has access.** Move Google Drive file `F` from folder `A` into folder " +
@@ -110,10 +109,6 @@ function failedUnsent(payload: DriveMoveActions["moveFile"], error: string) {
   return { state: "failed", action: { kind: "moveFile", payload }, error };
 }
 
-/** Drive's answer to a send whose outcome it leaves open. */
-const unconfirmed = () => new DriveApiRequestError(503, "backendError");
-/** Drive's refusal of a token that lacks the scope a request needs. */
-const missingScope = () => new DriveApiRequestError(403, "insufficientPermissions");
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -123,20 +118,6 @@ afterEach(() => {
 const MOVE_ACTIONS = defineActions<DriveWritesHost, DriveMoveActions>(
   DRIVE_MOVE_DEFINITIONS, { fence: "none", vendorId: "google" });
 
-/** A Drive call no move makes. */
-const unexpected = async (): Promise<never> => {
-  throw new Error("Unexpected call");
-};
-
-/** The Docs API, through which no sharing change or move is sent. */
-const NO_DOCS: DriveWritesHost["docs"] = {
-  getDocumentWithSuggestions: async () => { throw new Error("Unexpected call"); },
-  getRevisionId: async () => { throw new Error("Unexpected call"); },
-  insertComment: async () => { throw new Error("Unexpected call"); },
-  suggest: async () => { throw new Error("Unexpected call"); },
-  replyToSuggestion: async () => { throw new Error("Unexpected call"); },
-};
-
 /**
  * The move set bound over an in-memory journal, with a host whose batch read answers from a tree
  * a test can change and whose move rewrites it.
@@ -144,9 +125,6 @@ const NO_DOCS: DriveWritesHost["docs"] = {
 function harness(scope: DriveBindingScope = ACCOUNT) {
   let nodes = tree();
   let hidden = new Set<string>();
-  let attempts = new Map<number, WriteAttempt>();
-  let refused: string | undefined;
-  let described: ActionDescription | undefined;
   /** What Drive does with a move: one parent swapped for another. */
   let relocate: DriveApi["swapParent"] = async (fileId, { addParent, removeParent }) => {
     let node = nodes[fileId];
@@ -155,53 +133,19 @@ function harness(scope: DriveBindingScope = ACCOUNT) {
     nodes[fileId] = { ...node, parents };
     return { id: fileId, parents };
   };
-  let api = {
-    getScopeNodes: vi.fn<DriveApi["getScopeNodes"]>(async ids => ids.map(id => {
+  let api = driveApi({
+    getScopeNodes: async ids => ids.map(id => {
       let node = nodes[id];
       return node && !hidden.has(id) ? structuredClone(node) : undefined;
-    })),
-    getComment: vi.fn<DriveApi["getComment"]>(unexpected),
-    listComments: vi.fn<DriveApi["listComments"]>(unexpected),
-    listReplies: vi.fn<DriveApi["listReplies"]>(unexpected),
-    createComment: vi.fn<DriveApi["createComment"]>(unexpected),
-    createReply: vi.fn<DriveApi["createReply"]>(unexpected),
-    listPermissions: vi.fn<DriveApi["listPermissions"]>(unexpected),
-    createPermission: vi.fn<DriveApi["createPermission"]>(unexpected),
-    updatePermission: vi.fn<DriveApi["updatePermission"]>(unexpected),
-    deletePermission: vi.fn<DriveApi["deletePermission"]>(unexpected),
-    swapParent: vi.fn<DriveApi["swapParent"]>(relocate),
-    renameFile: vi.fn<DriveApi["renameFile"]>(unexpected),
-  };
-  let host: DriveWritesHost = {
-    api,
-    docs: NO_DOCS,
-    scope: () => scope,
-    writeRefusal: async () => refused,
-    attempts: {
-      get: id => attempts.get(id),
-      put: (id, attempt) => { attempts.set(id, attempt); },
-      delete: id => { attempts.delete(id); },
-    },
-  };
-  let journal = new ActionJournal<DriveMoveAction>(new FakeKv(), { namespace: "drive" });
-  let actions = MOVE_ACTIONS.bind(journal, host);
-  let queue = {
-    submitAction: async (_id: number, description: ActionDescription) => { described = description; },
-  };
-  let submit = (payload: DriveMoveActions["moveFile"]) => actions.submit(queue, "moveFile", payload);
+    }),
+    swapParent: relocate,
+  });
+  let writes = bindWrites(MOVE_ACTIONS, { api, docs: NO_DOCS, scope: () => scope });
   return {
-    api, host, journal, actions, attempts, nodes, submit, relocate,
+    ...writes, api, nodes, relocate,
+    submit: (payload: DriveMoveActions["moveFile"]) => writes.submit("moveFile", payload),
     /** Submits one move and returns what its approval shows. */
-    async card(payload: DriveMoveActions["moveFile"]): Promise<ActionDescription> {
-      await submit(payload);
-      if (!described) throw new Error("nothing was described");
-      return described;
-    },
-    /** Applies an action, answering `null` when it applied and the failure's message otherwise. */
-    apply: (id: number): Promise<string | null> =>
-      actions.apply(id).then(() => null, (error: Error) => error.message),
-    /** Sets what the binding's write refusal answers from here on. */
-    refuse(message: string | undefined): void { refused = message; },
+    card: (payload: DriveMoveActions["moveFile"]) => writes.card("moveFile", payload),
     /** Makes Drive stop showing `ids` to the account, or show all of the tree again. */
     hide(...ids: string[]): void {
       hidden.clear();

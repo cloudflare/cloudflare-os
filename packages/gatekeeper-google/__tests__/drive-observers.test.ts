@@ -1,101 +1,60 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
-  DRIVE_OBSERVATION_PREFIX, driveObserverTracker, type DriveObservation,
+  DRIVE_OBSERVATION_PREFIX, requireDriveObserver, type DriveObservation, type DriveObserverVerdicts,
 } from "../src/drive-observers";
 import type { DriveBindingScope } from "../src/drive-session";
-import type { ObserverBatchResult } from "../src/observers";
 import { FakeKv } from "./fake-kv";
 
-function allow(units: readonly DriveObservation[]): ObserverBatchResult {
-  return { baselineAllowed: true, allowed: units.map(() => true) };
-}
+const allow = (units: readonly DriveObservation[]): DriveObserverVerdicts =>
+  ({ baselineAllowed: true, allowed: units.map(() => true) });
 
-function deny(units: readonly DriveObservation[]): ObserverBatchResult {
-  return { baselineAllowed: true, allowed: units.map(() => false) };
-}
-
-function tracker(
-  scope: DriveBindingScope,
-  verdicts: (
-    units: readonly DriveObservation[], verifier: string,
-  ) => ObserverBatchResult | Promise<ObserverBatchResult>,
+/** Admits an observer to a binding of `scope` whose earlier reads recorded `keys`. */
+function admission(
+  scope: DriveBindingScope, verdicts: (units: readonly DriveObservation[]) => DriveObserverVerdicts,
+  keys: string[] = [],
 ) {
   let kv = new FakeKv();
-  let asked: DriveObservation[][] = [];
-  let track = driveObserverTracker<string>(kv, scope, async (verifier, units) => {
-    asked.push([...units]);
-    return verdicts(units, verifier);
-  });
-  return { kv, asked, track };
+  for (let key of keys) kv.put(`${DRIVE_OBSERVATION_PREFIX}${key}`, "observed");
+  let verify = vi.fn(async (units: DriveObservation[]) => verdicts(units));
+  return { kv, verify, admit: () => requireDriveObserver(kv, scope, { verifyDriveObservations: verify }) };
 }
 
-describe("driveObserverTracker", () => {
-  it("seeds file and folder bindings with distinct disclosure units", async () => {
-    let file = tracker({ kind: "file", fileId: "same" }, allow);
-    let folder = tracker({ kind: "folder", folderId: "same" }, allow);
-
-    expect([...file.kv.entries.keys()]).toEqual([`${DRIVE_OBSERVATION_PREFIX}same`]);
-    expect([...folder.kv.entries.keys()]).toEqual([`${DRIVE_OBSERVATION_PREFIX}folder:same`]);
-    await file.track.addObserver("obs", "verifier");
-    await folder.track.addObserver("obs", "verifier");
-    expect(file.asked).toEqual([[{kind: "file", fileId: "same"}]]);
-    expect(folder.asked).toEqual([[{kind: "folder", fileId: "same"}]]);
+describe("requireDriveObserver", () => {
+  it.each([
+    ["file", { kind: "file", fileId: "same" }, [{ kind: "file", fileId: "same" }]],
+    ["folder", { kind: "folder", folderId: "same" }, [{ kind: "folder", fileId: "same" }]],
+    ["account", { kind: "account" }, []],
+  ] as const)("asks about what a %s binding is of when nothing was recorded", async (_kind, scope, units) => {
+    let { kv, verify, admit } = admission(scope, allow);
+    await admit();
+    expect(verify).toHaveBeenCalledExactlyOnceWith(units);
+    expect([...kv.entries]).toEqual([]);
   });
 
-  it("seeds an account binding with nothing", async () => {
-    let { kv, asked, track } = tracker({ kind: "account" }, allow);
-    expect([...kv.entries.keys()]).toEqual([]);
-    await track.addObserver("obs", "verifier");
-    expect(asked).toEqual([[]]);
-  });
-
-  it("refuses a joiner denied one tracked unit", async () => {
-    let { track } = tracker({ kind: "folder", folderId: "folder-1" }, deny);
-    await expect(track.addObserver("obs", "verifier"))
-      .rejects.toThrow("This collaborator cannot access Drive data this workspace has read.");
-    expect([...track.observers()]).toEqual([]);
-  });
-
-  it("refuses a joiner holding no Drive grant", async () => {
-    let { track } = tracker({ kind: "file", fileId: "file-1" },
-      units => ({ baselineAllowed: false, allowed: units.map(() => false) }));
-    await expect(track.addObserver("obs", "verifier"))
-      .rejects.toThrow(/has not granted Google Drive access/);
-  });
-
-  it("rechecks a unit tracked during account observer admission", async () => {
-    let release!: () => void;
-    let started!: () => void;
-    let opening = new Promise<void>(resolve => { release = resolve; });
-    let seen = new Promise<void>(resolve => { started = resolve; });
-    let calls = 0;
-    let { kv, asked, track } = tracker({ kind: "account" }, async units => {
-      if (calls++ === 0) { started(); await opening; }
-      return units.length === 0 ? allow(units) : deny(units);
-    });
-
-    let admission = track.addObserver("obs", "verifier");
-    await seen;
-    kv.put(`${DRIVE_OBSERVATION_PREFIX}folder:child`, "pending");
-    release();
-
-    await expect(admission).rejects.toThrow(/cannot access Drive data this workspace has read/);
-    expect(asked).toEqual([[], [{kind: "folder", fileId: "child"}]]);
-  });
-
-  it("decodes historical bare keys as file observations", async () => {
-    let { kv, asked, track } = tracker({ kind: "account" }, allow);
-    kv.put(`${DRIVE_OBSERVATION_PREFIX}old%2Ffile`, "observed");
-    await track.addObserver("obs", "verifier");
-    expect(asked).toEqual([[{kind: "file", fileId: "old/file"}]]);
-  });
-
-  it("percent-encodes IDs without colliding with the typed key grammar", async () => {
-    let { kv, asked, track } = tracker({ kind: "folder", folderId: "folder:a/b" }, allow);
-    expect([...kv.entries.keys()]).toEqual([
-      `${DRIVE_OBSERVATION_PREFIX}folder:folder%3Aa%2Fb`,
+  it("asks once about the root and every unit earlier reads recorded, in one call", async () => {
+    let { verify, admit } = admission({ kind: "folder", folderId: "folder:a/b" }, allow,
+      ["folder:child", "folder:folder%3Aa%2Fb", "old%2Ffile"]);
+    await admit();
+    expect(verify).toHaveBeenCalledExactlyOnceWith([
+      { kind: "folder", fileId: "child" }, { kind: "folder", fileId: "folder:a/b" },
+      { kind: "file", fileId: "old/file" },
     ]);
-    await track.addObserver("obs", "verifier");
-    expect(asked).toEqual([[{kind: "folder", fileId: "folder:a/b"}]]);
+  });
+
+  it("refuses a joiner denied one unit", async () => {
+    let { admit } = admission({ kind: "folder", folderId: "folder-1" },
+      units => ({ baselineAllowed: true, allowed: units.map(({ kind }) => kind === "folder") }), ["file-1"]);
+    await expect(admit()).rejects.toThrow("This collaborator cannot access Drive data this workspace has read.");
+  });
+
+  it("refuses a joiner holding no Drive grant, even where nothing was read", async () => {
+    let { admit } = admission({ kind: "account" }, () => ({ baselineAllowed: false, allowed: [] }));
+    await expect(admit()).rejects.toThrow(/has not granted Google Drive access/);
+  });
+
+  it("refuses an answer that does not cover every unit", async () => {
+    let { admit } = admission(
+      { kind: "file", fileId: "file-1" }, () => ({ baselineAllowed: true, allowed: [] }));
+    await expect(admit()).rejects.toThrow(/one result per unit/);
   });
 });

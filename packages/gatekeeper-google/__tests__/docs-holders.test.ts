@@ -1,7 +1,7 @@
 // A Google Doc's gatekeeper, sessions and Drive editors keep nothing of a document between two
 // requests: a census of the source's fields and variables, then what a second read does.
 
-import { readdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import ts from "typescript6";
 import { describe, expect, it } from "vitest";
@@ -39,6 +39,14 @@ function fieldsOf(file: string, name: string): string[] {
     ts.isClassDeclaration(statement) && statement.name?.text === name);
   if (!declared) throw new Error(`${file} declares no class ${name}`);
   return declared.members.filter(ts.isPropertyDeclaration).map(member => member.name.getText());
+}
+
+/** The members of object type `name` of `file`. */
+function membersOf(file: string, name: string): string[] {
+  let declared = parsed(file).statements.find((statement): statement is ts.TypeAliasDeclaration =>
+    ts.isTypeAliasDeclaration(statement) && statement.name.text === name);
+  if (!declared || !ts.isTypeLiteralNode(declared.type)) throw new Error(`${file} declares no object type ${name}`);
+  return declared.type.members.map(member => member.name!.getText());
 }
 
 /** Function `name` of `file`, declared at its top level. */
@@ -79,7 +87,11 @@ describe("what is kept between two requests, by the source's own text", () => {
       "#simulationCache": "a number",
       "#writes": "the turns of the writes that are waiting",
       "#actions": "the lock approvals and rejections take",
-      "#tokens": "an access token",
+      "#getToken": "an access token",
+      "#api": "an API client: the function that gets the token",
+      "#drive": "an API client: the function that gets the token",
+      "#pendingActions": "the storage handle, for the pending edits' records",
+      "#replayQueue": "functions that read and mark those records",
       "#commentJournal": "the storage handle, for the comment writes' records",
       "#commentAttempts": "the storage handle, for the comment writes' attempt markers",
       "#comments": "the comment writes' definitions bound to that journal",
@@ -118,22 +130,28 @@ describe("what is kept between two requests, by the source's own text", () => {
   });
 
   it("a Drive session and its folder core keep their dependencies and nothing they read", () => {
-    expect(fieldsOf("google.ts", "GoogleDriveSessionImpl")).toEqual(Object.keys({
+    expect(fieldsOf("drive.ts", "GoogleDriveSessionImpl")).toEqual(Object.keys({
       "#core": "the session's core (below)",
-      "#driveApi": "an API client", "#docsApi": "an API client", "#sheetsApi": "an API client",
-      "#slidesApi": "an API client",
-      "#convertPdf": "a function",
+      "#deps": "the connection's dependencies (below)",
+      "#driveApi": "an API client",
       "#scope": "the binding's scope: a kind and an id",
       "#location": "the saved path: folder ids",
       "#approvalQueue": "a stub",
       "#writes": "functions of the connection",
-      "#editors": "the binding's editors (the next test)",
-      "#docCopies": "a function of the connection's editors: what the store keeps of a file",
-      "#docRefused": "a function of the connection's editors, told of a refused file: it holds no document",
+    }));
+    expect(membersOf("drive.ts", "DriveSessionDeps")).toEqual(Object.keys({
+      "driveApi": "an API client", "docsApi": "an API client", "sheetsApi": "an API client",
+      "slidesApi": "an API client",
+      "convertPdf": "a function",
+      "scope": "the binding's scope: a kind and an id",
+      "writes": "functions of the connection",
+      "editors": "the binding's editors (the next test)",
+      "docCopies": "a function of the connection's editors: what the store keeps of a file",
+      "docRefused": "a function of the connection's editors, told of a refused file: it holds no document",
     }));
     expect(fieldsOf("drive-session.ts", "DriveFolderSessionCore")).toEqual(Object.keys({
       "#location": "the saved path: folder ids",
-      "#refused": "the function a refusal of a file tells, the session's `#docRefused`",
+      "#refused": "the function a refusal of a file tells, the session's `docRefused`",
     }));
   });
 
@@ -168,17 +186,19 @@ describe("what is kept between two requests, by the source's own text", () => {
       }
       return undefined;
     };
-    let connection = source.statements.find((statement): statement is ts.ClassDeclaration =>
+    let connection = parsed("drive.ts").statements.find((statement): statement is ts.ClassDeclaration =>
       ts.isClassDeclaration(statement) && statement.name?.text === "GoogleDriveGatekeeperImpl");
     expect(connection).toBeDefined();
     expect(connection!.members.map(member => member.name?.getText())).not.toContain("alarm");
-    // The file's alarms are the account object's: no other class sets one.
+    // The entry module's alarms are the account object's: no other class sets one.
     let setters = nodesOf(source).filter((node): node is ts.Identifier =>
       ts.isIdentifier(node) && node.text === "setAlarm");
     expect(setters.length).toBeGreaterThan(0);
     expect([...new Set(setters.map(classOf))]).toEqual(["UserAccount"]);
-    // Nor do the modules a connection's Docs are stored and edited through.
-    for (let file of ["docs-copy.ts", "docs-store.ts", "drive-editors.ts", "docs.ts", "drive-session.ts"]) {
+    // Nor do the connection's own module and those its Docs are stored and edited through.
+    for (let file of [
+      "drive.ts", "docs-copy.ts", "docs-store.ts", "drive-editors.ts", "docs.ts", "drive-session.ts",
+    ]) {
       expect(readFileSync(path.join(SRC, file), "utf8"), file).not.toMatch(/\bsetAlarm\b/);
     }
   });
@@ -300,43 +320,6 @@ describe("what is kept between two requests, by the source's own text", () => {
     for (let counters of [docStoreCost, replayCost]) {
       expect(Object.values(counters).every(count => typeof count === "number")).toBe(true);
     }
-  });
-
-  it("a session with no storage is the one place a source holds a document", () => {
-    // `inHandDocCopies` closes over a held document: only for a session with no storage.
-    expect(declaredBy("docs-copy.ts", "inHandDocCopies")).toEqual({ parameters: [], variables: [] });
-    expect(declaredBy("docs-copy.ts", "inHandDocCopy"))
-      .toEqual({ parameters: ["document"], variables: [] });
-    let makers = nodesOf(parsed("docs-copy.ts")).filter(node =>
-      ts.isIdentifier(node) && node.text === "inHandDocCopy" &&
-      !ts.isFunctionDeclaration(node.parent));
-    let within = functionOf("docs-copy.ts", "inHandDocCopies");
-    expect(makers.length).toBeGreaterThan(0);
-    for (let maker of makers) {
-      expect(maker.pos >= within.pos && maker.end <= within.end, maker.parent.getText()).toBe(true);
-    }
-    // Called only by a Drive session with no store and a read-only Doc session.
-    let callers: string[] = [];
-    let sources = readdirSync(SRC, { recursive: true, encoding: "utf8" })
-      .filter(file => /\.tsx?$/.test(file)).toSorted();
-    for (let file of sources) {
-      for (let node of nodesOf(parsed(file))) {
-        if (!ts.isCallExpression(node) || node.expression.getText() !== "inHandDocCopies") continue;
-        let owner: ts.Node = node;
-        while (!ts.isClassDeclaration(owner) && !ts.isSourceFile(owner)) owner = owner.parent;
-        let method: ts.Node = node;
-        while (!ts.isMethodDeclaration(method) && !ts.isConstructorDeclaration(method) &&
-            !ts.isSourceFile(method)) method = method.parent;
-        callers.push([
-          file, ts.isClassDeclaration(owner) ? owner.name?.text : "",
-          ts.isMethodDeclaration(method) ? method.name.getText() : "constructor",
-        ].join(" "));
-      }
-    }
-    expect(callers).toEqual([
-      "docs.ts GoogleDocReadSessionImpl constructor",
-      "google.ts GoogleDriveSessionImpl #docCopiesOf",
-    ]);
   });
 });
 

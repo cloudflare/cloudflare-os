@@ -2,24 +2,15 @@
 // reports as a subresource, and how verifyObserverAccess() answers for it. Google is faked at the
 // fetch layer, naming each caller's account by its token.
 
-import {env} from "cloudflare:workers";
 import {runInDurableObject} from "cloudflare:test";
 import {afterEach, describe, expect, it, vi} from "vitest";
 import type {GmailGatekeeperImplProps} from "../../src/gmail";
-import type {TestHooks} from "./worker";
-
-const testEnv = env as unknown as {
-  GmailGatekeeperImpl: DurableObjectNamespace;
-  UserAccount: DurableObjectNamespace;
-  TestHooks: DurableObjectNamespace<TestHooks>;
-};
+import {connectAccount, json, testEnv} from "./connected-account";
+import type {TestFacet, TestHooks} from "./worker";
 
 const OWNER_TOKEN = "owner-token";
 /** The subresource the owner's mailbox reads report. */
 const OWNER = "gmail/user/owner-subject";
-
-const json = (value: unknown, status = 200) =>
-  new Response(JSON.stringify(value), {status, headers: {"Content-Type": "application/json"}});
 
 type Observation = {title: string; subresources?: string[]};
 
@@ -65,26 +56,15 @@ function googleBackend(): GoogleBackend {
 function gmailHarness(backend: GoogleBackend) {
   const name = `gmail-observers-${crypto.randomUUID()}`;
   const hook = testEnv.TestHooks.get(testEnv.TestHooks.idFromName(name));
-  const id = testEnv.GmailGatekeeperImpl.idFromName(name).toString();
-  const facetName = `gmail-${name}`;
   const queueId = `queue-${name}`;
   /** A connected Google account whose stored access token is `token`. */
-  const account = async (token: string): Promise<string> => {
-    const accountId = testEnv.UserAccount.idFromName(`${name}-${token}`);
-    await runInDurableObject(testEnv.UserAccount.get(accountId), (_instance: unknown, state: DurableObjectState) => {
-      state.storage.kv.put("refreshToken", `${token}-refresh`);
-      state.storage.kv.put("accessToken", {token, expires: new Date(Date.now() + 3_600_000)});
-    });
-    return accountId.toString();
-  };
-  const props = account(OWNER_TOKEN).then((userObjectId): GmailGatekeeperImplProps => ({userObjectId}));
+  const account = (token: string) => connectAccount(`${name}-${token}`, token);
+  const facet = account(OWNER_TOKEN).then((userObjectId): TestFacet => ({
+    gatekeeper: "GmailGatekeeperImpl", facetName: `gmail-${name}`,
+    props: {userObjectId} satisfies GmailGatekeeperImplProps,
+  }));
   return {
-    /** Start a session on the owner's mailbox, returning a way to run operations through it. */
-    session: async () => {
-      await hook.startSession(facetName, id, await props, queueId);
-      return async (operation: string, args: unknown[] = []) =>
-        hook.runSessionOperation(facetName, id, await props, queueId, operation, args);
-    },
+    session: async () => hook.openGmailSession(await facet, queueId),
     observations: async (): Promise<Observation[]> => {
       const {observations} = await runInDurableObject(hook, (instance: TestHooks) => instance.readQueue(queueId));
       return observations as Observation[];
@@ -95,7 +75,7 @@ function gmailHarness(backend: GoogleBackend) {
       return account(token);
     },
     verify: async (observers: Array<{id: string; userObjectId: string}>, subresources: string[]) =>
-      hook.gmailVerifyObserverAccess(facetName, id, await props, observers, subresources),
+      hook.verifyObserverAccess(await facet, observers, subresources),
   };
 }
 
@@ -106,9 +86,10 @@ afterEach(() => {
 describe("Gmail observations", () => {
   it("report the mailbox owner's account, from the session and the capabilities it hands out", async () => {
     const gmail = gmailHarness(googleBackend());
-    const run = await gmail.session();
-    expect(await run("session.getMailboxAddress")).toEqual({address: "owner-subject@example.com"});
-    expect(await run("message.getMetadata", ["abc123"])).toMatchObject({subject: "Quarterly numbers"});
+    using session = await gmail.session();
+    expect(await session.getMailboxAddress()).toEqual({address: "owner-subject@example.com"});
+    using message = await session.getMessage("abc123");
+    expect(await message.getMetadata()).toMatchObject({subject: "Quarterly numbers"});
 
     const observations = await gmail.observations();
     expect(observations.map(observation => observation.title))

@@ -1,14 +1,16 @@
 import {env} from "cloudflare:workers";
 import {runInDurableObject} from "cloudflare:test";
 import {describe, expect, it} from "vitest";
+import { ACTION_FILE_CHUNK_BYTES } from "@gadgets/gatekeeper-kit/action-files";
 import {
-  applyGmailDraftPatch, canonicalizeGmailMutableLabel, GMAIL_FORWARD_SNAPSHOT_CHUNK_BYTES,
+  applyGmailDraftPatch, canonicalizeGmailMutableLabel,
   GmailDraftState, GmailForwardSnapshotReference, gmailDependencyError, gmailDraftFingerprint,
   gmailDraftStateFingerprint, GmailForwardSnapshotStore, MAX_GMAIL_PENDING_FORWARD_SNAPSHOT_BYTES,
   overlayGmailDraft,
   overlayGmailLabels,
 } from "../../src/gmail-state";
-import {GmailApi, parseGmailDraft} from "../../src/google-api";
+import { parseGmailDraft } from "../../src/gmail-mime";
+import {GmailApi} from "../../src/google-api";
 
 const testEnv = env as unknown as {TestHooks: DurableObjectNamespace};
 const TEST_DRAFT_DATE = "Thu, 1 Jan 1970 00:00:00 +0000";
@@ -70,7 +72,7 @@ const draft = (overrides: Partial<GmailDraftState> = {}): GmailDraftState => ({
 });
 
 const snapshotBytes = () => Uint8Array.from(
-  {length: GMAIL_FORWARD_SNAPSHOT_CHUNK_BYTES + 17}, (_, index) => index % 251);
+  {length: ACTION_FILE_CHUNK_BYTES + 17}, (_, index) => index % 251);
 
 describe("Gmail draft overlays", () => {
   it("simulates provisional create and update without dropping attachments", () => {

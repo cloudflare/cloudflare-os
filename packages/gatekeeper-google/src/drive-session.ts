@@ -688,6 +688,11 @@ function listingDescription(
   return clip(`${text}.`, MAX_OBSERVATION_DESCRIPTION);
 }
 
+/** The units of plain file IDs. */
+function fileUnits(fileIds: readonly string[]): DriveObservation[] {
+  return fileIds.map(fileId => ({kind: "file", fileId}));
+}
+
 /**
  * The disclosure protocol both cores run: reporting the Drive units each read depends on, and the
  * per-page authorization rule.
@@ -722,8 +727,7 @@ abstract class DriveCoreBase {
   protected authorizeFiles(
     fileIds: readonly string[], title: string, description: string,
   ): Promise<void> {
-    return this.authorizeUnits(
-      fileIds.map(fileId => ({kind: "file", fileId})), title, description);
+    return this.authorizeUnits(fileUnits(fileIds), title, description);
   }
 
   /**
@@ -733,6 +737,35 @@ abstract class DriveCoreBase {
    */
   protected authorizeAccountRelative(title: string, description: string): Promise<void> {
     return this.authorize({title, description, subresources: []});
+  }
+
+  /**
+   * Refuses a call with `message` once `units` are reported as what the refusal tells of them. One
+   * that is the connected account's own answer reports none, as {@link authorizeAccountRelative}.
+   */
+  protected async refuse(
+    units: DriveObservation[], title: string, description: string, message: string,
+  ): Promise<never> {
+    await this.authorizeUnits(units, title, description);
+    throw new Error(message);
+  }
+
+  /** The scope proof of a write target, reported as `purpose` says. */
+  protected abstract writeTarget(fileId: string, purpose: TargetPurpose): Promise<DriveWriteTarget>;
+
+  /** Validate and authorize one file whose comments are about to be read or written. */
+  commentTarget(fileId: string): Promise<DriveWriteTarget> {
+    return this.writeTarget(fileId, COMMENT_TARGET);
+  }
+
+  /** Validate and authorize one file or folder whose sharing is about to be read or changed. */
+  sharingTarget(fileId: string): Promise<DriveWriteTarget> {
+    return this.writeTarget(fileId, SHARING_TARGET);
+  }
+
+  /** Validate and authorize one file or folder that is about to be renamed. */
+  renameTarget(fileId: string): Promise<DriveWriteTarget> {
+    return this.writeTarget(fileId, RENAME_TARGET);
   }
 
   /** Validate one file against this scope and authorize opening it as a `description`. */
@@ -794,9 +827,9 @@ abstract class DriveCoreBase {
    */
   async requireCommentable(fileId: string): Promise<void> {
     if (await this.api.canComment(fileId)) return;
-    await this.authorizeAccountRelative("Check Google Drive file access",
-      `Check whether the connected account can comment on Drive file ${fileId}.`);
-    throw new Error(`The connected account can only view Drive file ${fileId}. Google shows a ` +
+    await this.refuse([], "Check Google Drive file access",
+      `Check whether the connected account can comment on Drive file ${fileId}.`,
+      `The connected account can only view Drive file ${fileId}. Google shows a ` +
       "file's comments only to accounts that can comment on it, so this file's comments cannot " +
       "be read or added to here.");
   }
@@ -815,9 +848,9 @@ abstract class DriveCoreBase {
       return false;
     });
     if (allowed) return;
-    await this.authorizeAccountRelative("Check Google Drive file access",
-      `Check whether the connected account can change who has access to Drive file ${fileId}.`);
-    throw new Error(`The connected account cannot change who has access to Drive file ${fileId}, ` +
+    await this.refuse([], "Check Google Drive file access",
+      `Check whether the connected account can change who has access to Drive file ${fileId}.`,
+      `The connected account cannot change who has access to Drive file ${fileId}, ` +
       "so its sharing cannot be read or changed here.");
   }
 
@@ -861,8 +894,7 @@ abstract class DriveCoreBase {
     let description =
       `Check current metadata for Drive file ${file.id} to work with its ${purpose.noun}.`;
     if (roots && await this.isOwnMyDriveRoot(file)) {
-      await this.authorizeAccountRelative(purpose.title, description);
-      throw new Error(roots.myDrive);
+      await this.refuse([], purpose.title, description, roots.myDrive);
     }
     let sharedDriveRoot = file.driveId === file.id ? roots?.sharedDrive : undefined;
     if (purpose.renames && sharedDriveRoot === undefined) {
@@ -885,57 +917,47 @@ abstract class DriveCoreBase {
    * refusal is the call's one report and names no file; `folders` are the units of the folder a
    * refusal shows the file to be in, which a folder binding reports.
    */
-  async requireRenamable(fileId: string, folders: DriveObservation[] = []): Promise<void> {
+  protected async requireRenamable(fileId: string, folders: DriveObservation[]): Promise<void> {
     let [file] = await this.api.getScopeNodes([fileId]);
     if (file?.canRename === true) return;
-    await this.authorizeUnits(folders, "Check Google Drive file access",
-      `Check whether the connected account can rename Drive file ${fileId}.`);
-    throw new Error(`The connected account cannot rename Drive file ${fileId}.`);
+    await this.refuse(folders, "Check Google Drive file access",
+      `Check whether the connected account can rename Drive file ${fileId}.`,
+      `The connected account cannot rename Drive file ${fileId}.`);
   }
 
   /**
-   * Refuses a move the connected account may not make: it must be able to move the file within
-   * its drive and to add to the destination, both read in one batch. Either answer is that
-   * account's own, so the refusal is the call's one report and names no subresource.
+   * Refuses a write into folder `folderId` the connected account may not make: it must be able to
+   * add to the folder and, where the write starts from `file`, have the capability named on that,
+   * both read in one batch. Either answer is that account's own, so the refusal is the call's one
+   * report and names no subresource.
    */
-  protected async requireMovable(
-    fileId: string, folderId: string, description: string,
+  protected async requireAddable(
+    folderId: string, title: string, description: string,
+    file?: {id: string; capability: "canMoveItemWithinDrive" | "canCopy"; refusal: string},
   ): Promise<void> {
-    let [file, folder] = await this.api.getScopeNodes([fileId, folderId]);
-    let refusal: string | undefined;
-    if (file?.canMoveItemWithinDrive !== true) refusal = cannotMoveFile(fileId);
-    else if (folder?.canAddChildren !== true) refusal = MOVE_CANNOT_ADD;
-    if (refusal === undefined) return;
-    await this.authorizeAccountRelative(MOVE_TITLE, description);
-    throw new Error(refusal);
+    let nodes = await this.api.getScopeNodes(file ? [file.id, folderId] : [folderId]);
+    if (file && nodes[0]?.[file.capability] !== true) {
+      await this.refuse([], title, description, file.refusal);
+    }
+    if (nodes.at(-1)?.canAddChildren !== true) {
+      await this.refuse([], title, description, MOVE_CANNOT_ADD);
+    }
+  }
+
+  /** {@link requireAddable} for a move of file `fileId`. */
+  protected requireMovable(fileId: string, folderId: string, description: string): Promise<void> {
+    return this.requireAddable(folderId, MOVE_TITLE, description,
+      {id: fileId, capability: "canMoveItemWithinDrive", refusal: cannotMoveFile(fileId)});
   }
 
   /**
-   * Refuses a copy the connected account may not make: it must be able to copy the file and to add
-   * to `folderId`, both read in one batch. Either answer is that account's own, so the refusal is
-   * the call's one report, naming no subresource, and it describes the file alone: the folder may
-   * be one the call never named, as the account's own My Drive root under its alias, or the file's
-   * parent, is.
+   * {@link requireAddable} for a copy of file `fileId`. A refusal describes the file alone: the
+   * folder may be one the call never named, as the account's own My Drive root under its alias, or
+   * the file's parent, is.
    */
-  protected async requireCopyable(fileId: string, folderId: string): Promise<void> {
-    let [file, folder] = await this.api.getScopeNodes([fileId, folderId]);
-    let refusal: string | undefined;
-    if (file?.canCopy !== true) refusal = cannotCopyFile(fileId);
-    else if (folder?.canAddChildren !== true) refusal = MOVE_CANNOT_ADD;
-    if (refusal === undefined) return;
-    await this.authorizeAccountRelative(COPY_TITLE, copyDescription(fileId));
-    throw new Error(refusal);
-  }
-
-  /**
-   * Refuses an upload into folder `folderId` when the connected account may not add to it. That
-   * answer is the account's own, so the refusal is the call's one report and names no subresource.
-   */
-  protected async requireAddable(folderId: string, description: string): Promise<void> {
-    let [folder] = await this.api.getScopeNodes([folderId]);
-    if (folder?.canAddChildren === true) return;
-    await this.authorizeAccountRelative(UPLOAD_TITLE, description);
-    throw new Error(MOVE_CANNOT_ADD);
+  protected requireCopyable(fileId: string, folderId: string): Promise<void> {
+    return this.requireAddable(folderId, COPY_TITLE, copyDescription(fileId),
+      {id: fileId, capability: "canCopy", refusal: cannotCopyFile(fileId)});
   }
 
   /**
@@ -1066,7 +1088,7 @@ abstract class DriveCoreBase {
       await this.authorizeUnits(
         [
           ...(options.baseUnits ?? []),
-          ...units ?? entries.map(entry => ({kind: "file" as const, fileId: entry.id})),
+          ...units ?? fileUnits(entries.map(entry => entry.id)),
         ],
         "Read Google Drive metadata",
         listingDescription(scope, query, entries.length),
@@ -1186,14 +1208,8 @@ export class DriveSessionCore extends DriveCoreBase {
     if (this.#scope.kind === "file") throw new Error(COPY_SINGLE_FILE);
     let file = await this.#fetchFile(fileId);
     if (file.id !== fileId) outsideScope();
-    let refuse = async (fileIds: readonly string[], message: string, to?: string): Promise<never> => {
-      await this.authorizeFiles(fileIds, COPY_TITLE, copyDescription(file.id, to));
-      throw new Error(message);
-    };
-    let refuseAccountRelative = async (message: string, to?: string): Promise<never> => {
-      await this.authorizeAccountRelative(COPY_TITLE, copyDescription(file.id, to));
-      throw new Error(message);
-    };
+    let refuse = (fileIds: readonly string[], message: string, to?: string) =>
+      this.refuse(fileUnits(fileIds), COPY_TITLE, copyDescription(file.id, to), message);
     if (file.trashed !== false) return refuse([file.id], COPY_TRASHED);
     if (file.mimeType === FOLDER_MIME_TYPE) return refuse([file.id], COPY_FOLDER);
     if (file.mimeType === SHORTCUT_MIME_TYPE) return refuse([file.id], COPY_SHORTCUT);
@@ -1205,7 +1221,7 @@ export class DriveSessionCore extends DriveCoreBase {
       if (parents.length > 1) return refuse([file.id], COPY_NEEDS_FOLDER);
       // Drive lists no parent for a file shared from a folder this account cannot see.
       let parent = parents.length ? await this.tryFetchFile(parents[0]) : undefined;
-      if (!parent || parent.id !== parents[0]) return refuseAccountRelative(COPY_NEEDS_FOLDER);
+      if (!parent || parent.id !== parents[0]) return refuse([], COPY_NEEDS_FOLDER);
       destination = parent;
     } else {
       destination = await this.#namedFolder(folderId, readRoot);
@@ -1243,28 +1259,28 @@ export class DriveSessionCore extends DriveCoreBase {
     let destination = await this.#namedFolder(folderId, readRoot);
     let toMyDrive = folderId === MY_DRIVE_ROOT || await this.isOwnMyDriveRoot(destination, readRoot);
     let units: DriveObservation[] = [
-      ...toMyDrive ? [] : [{kind: "file" as const, fileId: destination.id}],
+      ...fileUnits(toMyDrive ? [] : [destination.id]),
       {kind: "folder", fileId: destination.id},
     ];
     let description = uploadDescription(destination.id);
     let refusal = destination.mimeType !== FOLDER_MIME_TYPE ? MOVE_NOT_A_FOLDER
       : destination.trashed !== false ? UPLOAD_INTO_TRASH : undefined;
     if (refusal !== undefined) {
-      await this.authorizeUnits([{kind: "file", fileId: destination.id}], UPLOAD_TITLE, description);
-      throw new Error(refusal);
+      return this.refuse(fileUnits([destination.id]), UPLOAD_TITLE, description, refusal);
     }
     // The account's own answer, reported with no subresource: so of the folder the call named.
-    await this.requireAddable(destination.id, uploadDescription(folderId));
+    await this.requireAddable(destination.id, UPLOAD_TITLE, uploadDescription(folderId));
     let named = await this.api.findNamed(destination.id, name, corpusOf(destination.driveId));
     await this.authorizeUnits(
-      [...units, ...named.map(file => ({kind: "file" as const, fileId: file.id}))],
+      [...units, ...fileUnits(named.map(file => file.id))],
       UPLOAD_TITLE, description);
     return {...uploadDestination(destination, toMyDrive), named};
   }
 
   /**
    * Folder `folderId`, or the account's own My Drive root when it is Drive's alias for that, which
-   * is resolved here and held by its own ID from here on.
+   * is resolved here and held by its own ID from here on: a batched read of the alias answers under
+   * another ID than the one asked for.
    */
   async #namedFolder(folderId: string, readRoot: () => Promise<DriveFile>): Promise<DriveFile> {
     if (folderId === MY_DRIVE_ROOT) return readRoot();
@@ -1287,21 +1303,6 @@ export class DriveSessionCore extends DriveCoreBase {
     }, [nativeSubresource(fileId, expectedMimeType, content)]);
   }
 
-  /** Validate and authorize one file whose comments are about to be read or written. */
-  async commentTarget(fileId: string): Promise<DriveWriteTarget> {
-    return this.#writeTarget(fileId, COMMENT_TARGET);
-  }
-
-  /** Validate and authorize one file or folder whose sharing is about to be read or changed. */
-  async sharingTarget(fileId: string): Promise<DriveWriteTarget> {
-    return this.#writeTarget(fileId, SHARING_TARGET);
-  }
-
-  /** Validate and authorize one file or folder that is about to be renamed. */
-  async renameTarget(fileId: string): Promise<DriveWriteTarget> {
-    return this.#writeTarget(fileId, RENAME_TARGET);
-  }
-
   /**
    * Proves a {@link sharingTarget} again once its permissions are read. This binding reaches a
    * file by its ID wherever the file is, so nothing that happened during the read is left to prove.
@@ -1316,7 +1317,7 @@ export class DriveSessionCore extends DriveCoreBase {
   }
 
   /** The scope proof of a write target: a file this binding reaches, under the ID asked for. */
-  async #writeTarget(fileId: string, purpose: TargetPurpose): Promise<DriveWriteTarget> {
+  protected async writeTarget(fileId: string, purpose: TargetPurpose): Promise<DriveWriteTarget> {
     if (this.#scope.kind === "file" && fileId !== this.#scope.fileId) outsideScope();
     let file = await this.#fetchFile(fileId);
     if (file.id !== fileId) outsideScope();
@@ -1339,24 +1340,12 @@ export class DriveSessionCore extends DriveCoreBase {
     if (folderId === fileId) throw new Error(MOVE_INTO_ITSELF);
     let file = await this.#fetchFile(fileId);
     if (file.id !== fileId) outsideScope();
-    // The alias is resolved here and the root is held by its own ID from here on: a batched read
-    // of the alias answers under another ID than the one asked for.
     let readRoot = this.myDriveRootReader();
-    let aliased = folderId === MY_DRIVE_ROOT;
-    let destination = aliased ? await readRoot() : await this.#fetchFile(folderId);
-    if (!aliased && destination.id !== folderId) outsideScope();
+    let destination = await this.#namedFolder(folderId, readRoot);
 
     let description = moveDescription(file.id, destination.id);
-    // An objective fact about the files named, which are reported before it is said.
-    let refuse = async (fileIds: readonly string[], message: string): Promise<never> => {
-      await this.authorizeFiles(fileIds, MOVE_TITLE, description);
-      throw new Error(message);
-    };
-    // The connected account's own answer, which no other account's access decides.
-    let refuseAccountRelative = async (message: string): Promise<never> => {
-      await this.authorizeAccountRelative(MOVE_TITLE, description);
-      throw new Error(message);
-    };
+    let refuse = (fileIds: readonly string[], message: string) =>
+      this.refuse(fileUnits(fileIds), MOVE_TITLE, description, message);
 
     // A file reads as live only when Drive says so, as everywhere a scope is proved.
     if (file.trashed !== false) return refuse([file.id], MOVE_TRASHED);
@@ -1364,15 +1353,15 @@ export class DriveSessionCore extends DriveCoreBase {
     if (parents.length > 1) return refuse([file.id], MOVE_NOT_ONE_FOLDER);
     // Drive lists no parent for a file shared from a folder this account cannot see, so a file
     // with none is this account's answer, as a parent it cannot see is.
-    if (!parents.length) return refuseAccountRelative(MOVE_NOT_ONE_FOLDER);
+    if (!parents.length) return refuse([], MOVE_NOT_ONE_FOLDER);
     let source = await this.tryFetchFile(parents[0]);
-    if (!source || source.id !== parents[0]) return refuseAccountRelative(MOVE_NOT_ONE_FOLDER);
+    if (!source || source.id !== parents[0]) return refuse([], MOVE_NOT_ONE_FOLDER);
     // A folder put in the trash says so some seconds before what it holds does, and a file moved
     // out in those seconds lands in its destination in the trash.
     if (source.trashed !== false) return refuse([file.id], MOVE_TRASHED);
 
     let fromMyDrive = await this.isOwnMyDriveRoot(source, readRoot);
-    let toMyDrive = aliased || await this.isOwnMyDriveRoot(destination, readRoot);
+    let toMyDrive = folderId === MY_DRIVE_ROOT || await this.isOwnMyDriveRoot(destination, readRoot);
     let reported = toMyDrive ? [file.id] : [file.id, destination.id];
     if (destination.mimeType !== FOLDER_MIME_TYPE) return refuse(reported, MOVE_NOT_A_FOLDER);
     // Google would make this move, and the file would then read as live in a folder no listing
@@ -1714,27 +1703,6 @@ export class DriveFolderSessionCore extends DriveCoreBase {
     return {folderIds: [...folderIds, folder.id], ...(shortcuts ? {shortcuts} : {})};
   }
 
-  /** Validate and authorize one direct child whose comments are about to be read or written. */
-  async commentTarget(fileId: string): Promise<DriveWriteTarget> {
-    return this.#writeTarget(fileId, COMMENT_TARGET);
-  }
-
-  /**
-   * Validate and authorize one direct child, or the positioned folder itself, whose sharing is
-   * about to be read or changed.
-   */
-  async sharingTarget(fileId: string): Promise<DriveWriteTarget> {
-    return this.#writeTarget(fileId, SHARING_TARGET);
-  }
-
-  /**
-   * Validate and authorize one direct child, or the positioned folder itself, that is about to be
-   * renamed.
-   */
-  async renameTarget(fileId: string): Promise<DriveWriteTarget> {
-    return this.#writeTarget(fileId, RENAME_TARGET);
-  }
-
   /**
    * Proves a {@link sharingTarget} again once its permissions are read: the saved path, and that
    * the target is still a live direct child or the positioned folder. A file moved out of the
@@ -1766,7 +1734,7 @@ export class DriveFolderSessionCore extends DriveCoreBase {
    * The scope proof of a write target: a live direct child or, where the purpose allows it, the
    * positioned folder itself. Either reports the positioned folder and the target.
    */
-  async #writeTarget(fileId: string, purpose: TargetPurpose): Promise<DriveWriteTarget> {
+  protected async writeTarget(fileId: string, purpose: TargetPurpose): Promise<DriveWriteTarget> {
     let self = purpose.allowSelf && fileId === this.#currentFolderId();
     let file = await this.#readTarget(fileId, self);
     await this.authorizeTarget(
@@ -1789,19 +1757,7 @@ export class DriveFolderSessionCore extends DriveCoreBase {
   async moveTarget(fileId: string, folderId: string): Promise<DriveMoveTarget> {
     if (folderId === fileId) throw new Error(MOVE_INTO_ITSELF);
     let file = await this.#requireDirectFile(fileId);
-    let folderIds = this.#location.folderIds;
-    let destination: DriveFile;
-    let toMyDrive = false;
-    if (folderIds.length > 1 && folderId === folderIds[folderIds.length - 2]) {
-      // The saved path's previous folder, proved with the path. It is read for its name, and to
-      // tell whether it is the account's own My Drive root, which a child folder never is.
-      let previous = await this.tryFetchFile(folderId);
-      if (!previous || previous.id !== folderId) outsideScope();
-      destination = previous;
-      toMyDrive = await this.isOwnMyDriveRoot(previous);
-    } else {
-      destination = await this.#requireChildFolder(folderId, refuseFolderDestination);
-    }
+    let {destination, toMyDrive} = await this.#otherFolder(folderId, refuseFolderDestination);
     let description = moveDescription(file.id, destination.id);
     await this.requireMovable(file.id, destination.id, description);
     // The source is the positioned folder, whose name this session's reads already report. The
@@ -1811,7 +1767,7 @@ export class DriveFolderSessionCore extends DriveCoreBase {
     await this.authorizeUnits(
       [
         this.#folderObservation(), {kind: "file", fileId: file.id},
-        ...(toMyDrive ? [] : [{kind: "file" as const, fileId: destination.id}]),
+        ...fileUnits(toMyDrive ? [] : [destination.id]),
       ],
       MOVE_TITLE, description);
     return {
@@ -1822,7 +1778,7 @@ export class DriveFolderSessionCore extends DriveCoreBase {
       toFolderId: destination.id,
       ...(toMyDrive ? {toMyDrive: true} : {toName: destination.name}),
       fromName: source.name,
-      folderIds: [...folderIds],
+      folderIds: [...this.#location.folderIds],
     };
   }
 
@@ -1837,11 +1793,9 @@ export class DriveFolderSessionCore extends DriveCoreBase {
    */
   async copyTarget(fileId: string, folderId?: string): Promise<DriveCopyTarget> {
     let file = await this.#requireDirectFile(fileId);
-    let refuse = async (message: string): Promise<never> => {
-      await this.authorizeUnits([this.#folderObservation(), {kind: "file", fileId: file.id}],
-        COPY_TITLE, copyDescription(file.id));
-      throw new Error(message);
-    };
+    let refuse = (message: string) =>
+      this.refuse([this.#folderObservation(), {kind: "file", fileId: file.id}],
+        COPY_TITLE, copyDescription(file.id), message);
     if (file.mimeType === FOLDER_MIME_TYPE) return refuse(COPY_FOLDER);
     if (file.mimeType === SHORTCUT_MIME_TYPE) return refuse(COPY_SHORTCUT);
     let {destination, toMyDrive} = await this.#destination(folderId, refuseCopyDestination);
@@ -1864,7 +1818,7 @@ export class DriveFolderSessionCore extends DriveCoreBase {
   async uploadTarget(folderId: string | undefined, name: string): Promise<DriveUploadInto> {
     let {destination, positioned, toMyDrive} = await this.#destination(folderId, refuseUploadDestination);
     let description = uploadDescription(destination.id);
-    await this.requireAddable(destination.id, description);
+    await this.requireAddable(destination.id, UPLOAD_TITLE, description);
     let found = await this.api.findNamed(destination.id, name, corpusOf(destination.driveId));
     let onPath = positioned || destination.id === this.#location.folderIds.at(-2);
     let named = await this.#stillNamed(destination.id, onPath, found);
@@ -1872,10 +1826,10 @@ export class DriveFolderSessionCore extends DriveCoreBase {
       [
         this.#folderObservation(),
         ...(positioned ? [] : [
-          ...toMyDrive ? [] : [{kind: "file" as const, fileId: destination.id}],
+          ...fileUnits(toMyDrive ? [] : [destination.id]),
           {kind: "folder" as const, fileId: destination.id},
         ]),
-        ...named.map(file => ({kind: "file" as const, fileId: file.id})),
+        ...fileUnits(named.map(file => file.id)),
       ],
       UPLOAD_TITLE, description);
     return {...uploadDestination(destination, toMyDrive, this.#location.folderIds), named};
@@ -1913,28 +1867,36 @@ export class DriveFolderSessionCore extends DriveCoreBase {
 
   /**
    * The folder a copy or an upload goes into: the positioned folder, which an omitted `folderId`
-   * names, a live direct child folder that can be listed, or the folder this one was opened from,
-   * the folders {@link moveTarget} may move into and the one it moves out of. A destination that
-   * is none of them is refused with `refuse`, as {@link moveTarget} refuses one.
+   * names, or one a move may go into ({@link #otherFolder}).
    */
   async #destination(folderId: string | undefined, refuse: () => never): Promise<{
     destination: DriveFile; positioned: boolean; toMyDrive: boolean;
   }> {
-    let folderIds = this.#location.folderIds;
     if (folderId === undefined || folderId === this.#currentFolderId()) {
       // As for the folder's own scope, the saved path is proved before the read and after it.
       let destination = await this.#readCurrentFolder(await this.#readLocation());
       await this.#readLocation();
       return {destination, positioned: true, toMyDrive: false};
     }
-    if (folderIds.length > 1 && folderId === folderIds[folderIds.length - 2]) {
-      // As moveTarget() reads the saved path's previous folder.
-      let previous = await this.tryFetchFile(folderId);
-      if (!previous || previous.id !== folderId) outsideScope();
-      return {destination: previous, positioned: false, toMyDrive: await this.isOwnMyDriveRoot(previous)};
+    return {...await this.#otherFolder(folderId, refuse), positioned: false};
+  }
+
+  /**
+   * A folder other than the positioned one that a file here may go into: the folder this one was
+   * opened from, or a live direct child folder that can be listed. Any other is refused with
+   * `refuse`, as {@link #requireChildFolder} refuses it.
+   */
+  async #otherFolder(
+    folderId: string, refuse: () => never,
+  ): Promise<{destination: DriveFile; toMyDrive: boolean}> {
+    if (folderId !== this.#location.folderIds.at(-2)) {
+      return {destination: await this.#requireChildFolder(folderId, refuse), toMyDrive: false};
     }
-    let destination = await this.#requireChildFolder(folderId, refuse);
-    return {destination, positioned: false, toMyDrive: false};
+    // The saved path's previous folder, proved with the path. It is read for its name, and to
+    // tell whether it is the account's own My Drive root, which a child folder never is.
+    let previous = await this.tryFetchFile(folderId);
+    if (!previous || previous.id !== folderId) outsideScope();
+    return {destination: previous, toMyDrive: await this.isOwnMyDriveRoot(previous)};
   }
 
   /**

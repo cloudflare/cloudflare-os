@@ -39,14 +39,10 @@ describe("Sheets change input", () => {
     ]);
   });
 
-  it("refuses no changes, too many and an unknown op", () => {
+  it("refuses no changes and too many", () => {
     expect(refusal([])).toBe("Make between 1 and 50 changes at a time.");
     expect(refusal(Array.from({ length: 51 }, () => ({ op: "clearRange", range: "Sales!A1" }))))
       .toBe("Make between 1 and 50 changes at a time.");
-    expect(refusal([{ op: "sortRange", range: "Sales!A1" } as unknown as SheetChange]))
-      .toBe("Change 1 (sortRange): op must be one of writeCells, clearRange, formatCells, mergeCells, " +
-        "unmergeCells, addSheet, renameSheet, duplicateSheet, deleteSheet, insertRows, deleteRows, " +
-        "insertColumns, deleteColumns, resizeRows, resizeColumns or freeze.");
     // Changes of every kind count toward the 50.
     let mixed: SheetChange[] = Array.from({ length: 51 }, (_, i) =>
       i % 2 === 0 ? { op: "insertRows", sheet: "Sales", at: 1 } : { op: "clearRange", range: "Sales!A1" });
@@ -88,8 +84,6 @@ describe("Sheets change input", () => {
       .toBe("Change 1 (writeCells): the value for C5 is not a finite number.");
     expect(refusal([write("Sales!A1", [[""]])]))
       .toBe("Change 1 (writeCells): the value for A1 is an empty string; use null to clear a cell.");
-    expect(refusal([write("Sales!A1", [[undefined]])]))
-      .toBe("Change 1 (writeCells): the value for A1 is not a string, number, boolean or null.");
     expect(refusal([write("Sales!A2", [["x".repeat(50_001)]])]))
       .toBe("Change 1 (writeCells): the value for A2 has 50,001 characters; a cell holds at most 50,000.");
     expect(refusal([write("Sales!A2", [[`=${"1".repeat(50_000)}`]])]))
@@ -137,19 +131,16 @@ describe("Sheets structural change input", () => {
   it("refuses a title that is empty or over 100 characters", () => {
     expect(refusal([{ op: "addSheet", title: "" }])).toBe(badTitle("addSheet"));
     expect(refusal([{ op: "addSheet", title: "x".repeat(101) }])).toBe(badTitle("addSheet"));
-    expect(refusal([{ op: "renameSheet", sheet: "Sales", title: 5 } as unknown as SheetChange])).toBe(badTitle("renameSheet"));
+    expect(refusal([{ op: "renameSheet", sheet: "Sales", title: "" }])).toBe(badTitle("renameSheet"));
     expect(refusal([{ op: "duplicateSheet", sheet: "Sales", title: "" }])).toBe(badTitle("duplicateSheet"));
     expect(prepareChanges([{ op: "addSheet", title: "x".repeat(100) }])).toHaveLength(1);
   });
 
   it("takes a sheet only by a title of 1 to 100 characters", () => {
-    let notATitle = "sheet must be a sheet's title, a string of 1 to 100 characters.";
-    for (let sheet of ["", "x".repeat(101), 0, null, undefined]) {
-      expect(refusal([{ op: "deleteSheet", sheet } as unknown as SheetChange])).toBe(`Change 1 (deleteSheet): ${notATitle}`);
+    for (let sheet of ["", "x".repeat(101)]) {
+      expect(refusal([{ op: "deleteSheet", sheet }]))
+        .toBe("Change 1 (deleteSheet): sheet must be a sheet's title, a string of 1 to 100 characters.");
     }
-    // A sheet named by ID, as it once could be, names none.
-    expect(refusal([{ op: "insertRows", sheetId: 0, at: 1 } as unknown as SheetChange]))
-      .toBe(`Change 1 (insertRows): ${notATitle}`);
     let title = "x".repeat(100);
     expect(prepareChanges([{ op: "deleteSheet", sheet: title }])).toEqual([{ op: "deleteSheet", sheet: title }]);
   });
@@ -169,10 +160,8 @@ describe("Sheets structural change input", () => {
   it("refuses at and count out of shape", () => {
     expect(refusal([{ op: "insertRows", sheet: "Sales", at: 0 }]))
       .toBe("Change 1 (insertRows): at must be an integer 1 or more.");
-    expect(refusal([{ op: "deleteRows", sheet: "Sales", at: "3" } as unknown as SheetChange]))
-      .toBe("Change 1 (deleteRows): at must be an integer 1 or more.");
-    for (let at of ["", "AAAA", "A1", 3]) {
-      expect(refusal([{ op: "insertColumns", sheet: "Sales", at } as unknown as SheetChange]))
+    for (let at of ["", "AAAA", "A1"]) {
+      expect(refusal([{ op: "insertColumns", sheet: "Sales", at }]))
         .toBe('Change 1 (insertColumns): at must be the letters of a column, such as "C".');
     }
     expect(refusal([{ op: "insertRows", sheet: "Sales", at: 1, count: 1001 }]))
@@ -214,13 +203,13 @@ describe("Sheets layout change input", () => {
   });
 
   it("refuses a size that is not a whole number of pixels from 1 to 10,000, or too many lines", () => {
-    for (let height of [0, 10_001, 2.5, "40"]) {
-      expect(refusal([{ op: "resizeRows", sheet: "Sales", at: 1, height } as SheetChange]))
+    for (let height of [0, 10_001, 2.5]) {
+      expect(refusal([{ op: "resizeRows", sheet: "Sales", at: 1, height }]))
         .toBe("Change 1 (resizeRows): height must be an integer from 1 to 10,000.");
     }
-    expect(refusal([{ op: "resizeColumns", sheet: "Sales", at: "A" } as SheetChange]))
+    expect(refusal([{ op: "resizeColumns", sheet: "Sales", at: "A", width: 0 }]))
       .toBe("Change 1 (resizeColumns): width must be an integer from 1 to 10,000.");
-    expect(refusal([{ op: "resizeColumns", sheet: "Sales", at: 1, width: 50 } as unknown as SheetChange]))
+    expect(refusal([{ op: "resizeColumns", sheet: "Sales", at: "1", width: 50 }]))
       .toBe('Change 1 (resizeColumns): at must be the letters of a column, such as "C".');
     expect(refusal([{ op: "resizeRows", sheet: "Sales", at: 1, count: 10_001, height: 30 }]))
       .toBe("Change 1 (resizeRows): count must be an integer from 1 to 10,000.");
@@ -249,9 +238,7 @@ describe("Sheets merge change input", () => {
     ]);
   });
 
-  it("refuses an unknown merge, and one that would leave each cell alone", () => {
-    expect(refusal([{ op: "mergeCells", range: "Sales!A1:B2", merge: "all" } as unknown as SheetChange]))
-      .toBe("Change 1 (mergeCells): merge must be ALL, ROWS or COLUMNS.");
+  it("refuses a merge that would leave each cell alone", () => {
     expect(refusal([{ op: "mergeCells", range: "Sales!A1" }]))
       .toBe("Change 1 (mergeCells): Sales!A1 merged whole leaves each cell alone, so nothing would be merged.");
     expect(refusal([{ op: "mergeCells", range: "Sales!A1:A3", merge: "ROWS" }]))
@@ -296,36 +283,16 @@ describe("Sheets format change input", () => {
   });
 
   it("refuses a format that sets nothing", () => {
-    for (let value of [undefined, null, "bold", [], [{ bold: true }]]) {
-      expect(formatRefusal(value))
-        .toBe("Change 1 (formatCells): format must be an object of the fields to set or reset.");
-    }
     expect(formatRefusal({})).toBe("Change 1 (formatCells): format must set or reset at least one of " +
       "bold, italic, underline, strikethrough, fontSize, textColor, fillColor, numberFormat, " +
       "horizontalAlignment, verticalAlignment, wrap or borders.");
     expect(formatRefusal({ fontFamily: "Arial" })).toMatch(/^Change 1 \(formatCells\): format must set or reset/);
     expect(formatRefusal({ borders: {} })).toBe("Change 1 (formatCells): borders must draw or remove at " +
       "least one of top, bottom, left, right, innerHorizontal or innerVertical.");
-    for (let borders of [null, [], "SOLID"]) {
-      expect(formatRefusal({ borders }))
-        .toBe("Change 1 (formatCells): borders must be an object of the borders to draw or remove.");
-    }
-  });
-
-  it("refuses a value of the wrong kind for its field", () => {
-    expect(formatRefusal({ bold: "yes" })).toBe("Change 1 (formatCells): bold must be true, false or null.");
-    expect(formatRefusal({ strikethrough: 1 }))
-      .toBe("Change 1 (formatCells): strikethrough must be true, false or null.");
-    expect(formatRefusal({ horizontalAlignment: "JUSTIFY" }))
-      .toBe("Change 1 (formatCells): horizontalAlignment must be LEFT, CENTER, RIGHT or null.");
-    expect(formatRefusal({ verticalAlignment: "middle" }))
-      .toBe("Change 1 (formatCells): verticalAlignment must be TOP, MIDDLE, BOTTOM or null.");
-    expect(formatRefusal({ wrap: "OVERFLOW_CELL" }))
-      .toBe("Change 1 (formatCells): wrap must be OVERFLOW, WRAP, CLIP or null.");
   });
 
   it("refuses a font size that is not a whole number of points from 1 to 400", () => {
-    for (let fontSize of [0, 401, 10.5, Number.NaN, "12"]) {
+    for (let fontSize of [0, 401, 10.5, Number.NaN]) {
       expect(formatRefusal({ fontSize }))
         .toBe("Change 1 (formatCells): fontSize must be an integer from 1 to 400, or null.");
     }
@@ -336,7 +303,7 @@ describe("Sheets format change input", () => {
   it("refuses a colour that is not #rrggbb or a theme colour's name", () => {
     let colors = "#rrggbb or one of TEXT, BACKGROUND, ACCENT1, ACCENT2, ACCENT3, ACCENT4, ACCENT5, " +
       "ACCENT6 or LINK";
-    for (let textColor of ["red", "#f00", "#ff00001", "accent1", "ACCENT7", 0xff0000]) {
+    for (let textColor of ["red", "#f00", "#ff00001", "accent1", "ACCENT7"]) {
       expect(formatRefusal({ textColor })).toBe(`Change 1 (formatCells): textColor must be a colour, ${colors}.`);
     }
     expect(formatRefusal({ fillColor: "rgb(0, 0, 0)" }))
@@ -345,32 +312,16 @@ describe("Sheets format change input", () => {
       .toBe(`Change 1 (formatCells): borders.right.color must be a colour, ${colors}.`);
   });
 
-  it("refuses a number format of an unknown type, or whose pattern Google could not hold", () => {
-    expect(formatRefusal({ numberFormat: "CURRENCY" }))
-      .toBe("Change 1 (formatCells): numberFormat must be an object with a type, or null.");
-    expect(formatRefusal({ numberFormat: { pattern: "0.00" } }))
-      .toBe("Change 1 (formatCells): numberFormat.type must be TEXT, NUMBER, PERCENT, CURRENCY, DATE, " +
-        "TIME, DATE_TIME or SCIENTIFIC.");
-    expect(formatRefusal({ numberFormat: { type: "BOOLEAN" } })).toMatch(/numberFormat\.type must be TEXT/);
+  it("refuses a number format whose pattern Google could not hold", () => {
     let unfit = "Change 1 (formatCells): numberFormat.pattern must be a string of 1 to 200 characters; " +
       "leave it out for the type's default.";
     expect(formatRefusal({ numberFormat: { type: "NUMBER", pattern: "0".repeat(201) } })).toBe(unfit);
     expect(formatRefusal({ numberFormat: { type: "NUMBER", pattern: "" } })).toBe(unfit);
-    expect(formatRefusal({ numberFormat: { type: "NUMBER", pattern: 0 } })).toBe(unfit);
     for (let pattern of ["0.00\n", "0\u0000", "\u009b0"]) {
       expect(formatRefusal({ numberFormat: { type: "NUMBER", pattern } }))
         .toBe("Change 1 (formatCells): numberFormat.pattern must not hold control characters.");
     }
     expect(prepareChanges([format({ numberFormat: { type: "DATE", pattern: "y".repeat(200) } })])).toHaveLength(1);
-  });
-
-  it("refuses a border with no known style", () => {
-    expect(formatRefusal({ borders: { top: "SOLID" } }))
-      .toBe("Change 1 (formatCells): borders.top must be a border with a style, or null.");
-    expect(formatRefusal({ borders: { innerHorizontal: { color: "#ff0000" } } }))
-      .toBe("Change 1 (formatCells): borders.innerHorizontal.style must be SOLID, SOLID_MEDIUM, " +
-        "SOLID_THICK, DOTTED, DASHED or DOUBLE.");
-    expect(formatRefusal({ borders: { bottom: { style: "NONE" } } })).toMatch(/borders\.bottom\.style must be/);
   });
 
   it("refuses a range that does not name its sheet, and more than 10,000 cells", () => {

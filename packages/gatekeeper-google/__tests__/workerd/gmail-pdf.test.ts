@@ -3,22 +3,16 @@
 // behind its service binding, and Gmail faked at the fetch layer. The model is the pool's fake,
 // which converts a PDF to what the PDF itself says, and to nothing when it says nothing.
 
-import {env} from "cloudflare:workers";
 import {runInDurableObject} from "cloudflare:test";
 import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
 import {RENDER_LIMITS} from "@gadgets/pdf-renderer/api";
 import {PDF_FIRST_READ, type GmailGatekeeperImplProps} from "../../src/gmail";
-import {buildEncodedEmail, MAX_GMAIL_ATTACHMENT_BYTES} from "../../src/google-api";
+import {buildEncodedEmail, MAX_GMAIL_ATTACHMENT_BYTES} from "../../src/gmail-mime";
 import {READ_AHEAD} from "../../src/pdf-read-ahead";
-import type {GmailDraftInfo, GmailPdfText} from "../../src/types";
+import type {GmailAttachmentEntry, GmailDraftInput, GmailMessage, GmailPdfText} from "../../src/types";
 import {faxMarks, imagePdf, scanPage} from "../pdf-fixture";
+import {connectAccount, testEnv} from "./connected-account";
 import type {TestHooks} from "./worker";
-
-const testEnv = env as unknown as {
-  GmailGatekeeperImpl: DurableObjectNamespace;
-  UserAccount: DurableObjectNamespace;
-  TestHooks: DurableObjectNamespace<TestHooks>;
-};
 
 const MESSAGE_ID = "abc123";
 /** The draft's message once another mail client has written it again. */
@@ -208,39 +202,56 @@ function allLetGo(gmail: {opened: Opened[]}): boolean {
   return gmail.opened.every(({ended, cancelled}) => ended || cancelled);
 }
 
-/**
- * A whole-mailbox Gmail binding on a connected account, with a session's approval queue. Each
- * operation runs in a session of its own, which is disposed, with every capability the operation
- * made, as the operation returns.
- */
+/** The PDF text of the `index`th attachment of `source`, unread, with every capability it lists disposed. */
+async function pdfOf(source: Pick<GmailMessage, "attachments">, index = 0): Promise<GmailPdfText> {
+  const entries = await source.attachments() as (GmailAttachmentEntry & {attachment: Disposable})[];
+  try {
+    return await entries[index].attachment.readPdf();
+  } finally {
+    for (const {attachment} of entries) attachment[Symbol.dispose]();
+  }
+}
+
+/** A whole-mailbox Gmail binding on a connected account, with a session's approval queue. */
 async function gmailBinding() {
   const name = `gmail-pdf-test-${crypto.randomUUID()}`;
   const hook = testEnv.TestHooks.get(testEnv.TestHooks.idFromName(name));
-  const accountId = testEnv.UserAccount.idFromName(name);
-  await runInDurableObject(testEnv.UserAccount.get(accountId), (_instance: unknown, state: DurableObjectState) => {
-    state.storage.kv.put("refreshToken", "owner-refresh");
-    state.storage.kv.put("accessToken", {token: "owner-token", expires: new Date(Date.now() + 3_600_000)});
-  });
-  const props: GmailGatekeeperImplProps = {userObjectId: accountId.toString()};
-  const facet = {facetName: `gmail-${name}`, id: testEnv.GmailGatekeeperImpl.idFromName(name).toString(), props};
+  const userObjectId = await connectAccount(name, "owner-token");
+  const props: GmailGatekeeperImplProps = {userObjectId};
+  const facet = {gatekeeper: "GmailGatekeeperImpl", facetName: `gmail-${name}`, props};
   const queueId = `queue-${name}`;
-  await hook.startSession(facet.facetName, facet.id, props, queueId);
-  // Not the call's own promise, which a matcher that looks at it would make calls of.
-  const run = async (operation: string, args: unknown[] = []) =>
-    hook.runSessionOperation(facet.facetName, facet.id, props, queueId, operation, args);
+  const session = () => hook.openGmailSession(facet, queueId);
   const queue = () => runInDurableObject(hook, (instance: TestHooks) => instance.readQueue(queueId));
   return {
-    hook, facet, run,
-    /** The PDF text of an attachment, the message's first unless told, with its capability disposed. */
-    readPdf: (operation = "message.readPdf", id = MESSAGE_ID, index = 0) =>
-      run(operation, [id, index]) as Promise<GmailPdfText>,
+    hook, facet, session,
+    /** The PDF text of a message's attachment, read in a session disposed before this returns. */
+    readPdf: async (id = MESSAGE_ID, index = 0): Promise<GmailPdfText> => {
+      using opened = await session();
+      using message = await opened.getMessage(id);
+      return await pdfOf(message, index);
+    },
+    /** As `readPdf`, of a draft's first attachment. */
+    readDraftPdf: async (id: string): Promise<GmailPdfText> => {
+      using opened = await session();
+      using draft = await opened.getDraft(id);
+      return await pdfOf(draft);
+    },
+    createDraft: async (input: GmailDraftInput): Promise<string> => {
+      using opened = await session();
+      using draft = await opened.createDraft(input);
+      return (await draft.getMetadata()).id;
+    },
+    applyAction: (actionId: number) => hook.applyAction(facet, actionId),
+    cancelPdf: () => hook.gmailCancelPdf(facet, queueId, MESSAGE_ID),
+    readPdfAcrossRemoval: (draftId: string, asked: boolean) =>
+      hook.gmailReadPdfAcrossRemoval(facet, queueId, draftId, asked),
     /** What each read of an attachment's bytes for its PDF text was reported as, in order. */
     reads: async (): Promise<string[]> =>
       ((await queue()).observations as {title: string; description: string}[])
         .filter(({title}) => title === TITLE).map(({description}) => description),
     /**
-     * How many operations' queue stubs have been let go, with every copy made of them: one for
-     * each operation that has ended and left nothing holding the approval queue.
+     * How many sessions' queue stubs have been let go, with every copy made of them: one for each
+     * session that was disposed and left nothing holding the approval queue.
      */
     letGo: async (): Promise<number> => (await queue()).disposals,
     refuseNextRead: () => hook.failNextObservation(queueId, TITLE),
@@ -337,15 +348,16 @@ describe("a PDF attachment read through a Gmail binding", () => {
     const upload = {filename: "scan.pdf", mimeType: "application/pdf", content: JPEG_SCAN.bytes.slice().buffer};
 
     const pending = await gmailBinding();
-    const sent = await pending.run("session.send", [["bob@example.com"], "Scans", "Attached.", {attachments: [upload]}]);
-    expect(await text(await pending.readPdf("message.readPdf", sent as string))).toBe(JPEG_SCAN_TEXT);
+    using session = await pending.session();
+    const sent = await session.send(["bob@example.com"], "Scans", "Attached.", {attachments: [upload]});
+    expect(await text(await pending.readPdf(sent))).toBe(JPEG_SCAN_TEXT);
     expect(await pending.reads()).toEqual([FIRST_READ, STORED_READ]);
 
     const drafted = await gmailBinding();
-    const draft = await drafted.run("session.createDraft", [{
+    const draft = await drafted.createDraft({
       to: ["bob@example.com"], subject: "Scans", text: "Attached.", attachments: [upload],
-    }]) as GmailDraftInfo;
-    expect(await text(await drafted.readPdf("draft.readPdf", draft.id))).toBe(JPEG_SCAN_TEXT);
+    });
+    expect(await text(await drafted.readDraftPdf(draft))).toBe(JPEG_SCAN_TEXT);
     expect(await drafted.reads()).toEqual([FIRST_READ, STORED_READ]);
   });
 
@@ -353,13 +365,13 @@ describe("a PDF attachment read through a Gmail binding", () => {
     const part = pdfPart(TEXT_PDF);
     const gmail = installGmail([part]);
     const binding = await gmailBinding();
-    const draft = await binding.run("session.createDraft", [{
+    const draft = await binding.createDraft({
       to: ["bob@example.com"], subject: "Scans", text: "Attached.",
       attachments: [{filename: "scan.pdf", mimeType: "application/pdf", content: TEXT_PDF.slice().buffer}],
-    }]) as GmailDraftInfo;
-    await binding.hook.applyAction(binding.facet.facetName, binding.facet.id, binding.facet.props, 1);
+    });
+    await binding.applyAction(1);
 
-    expect(await text(await binding.readPdf("draft.readPdf", draft.id)))
+    expect(await text(await binding.readDraftPdf(draft)))
       .toBe("### Page 1\nCover sheet of the ledger\n");
     expect(gmail.opened).toMatchObject([{ended: true, cancelled: false}]);
 
@@ -368,7 +380,7 @@ describe("a PDF attachment read through a Gmail binding", () => {
     part.bytes = new Uint8Array(TEXT_PDF.byteLength);
     for (const foreignHeader of [undefined, "draft", "part"] as const) {
       gmail.foreignHeader = foreignHeader;
-      expect(await text(await binding.readPdf("draft.readPdf", draft.id)))
+      expect(await text(await binding.readDraftPdf(draft)))
         .toBe("### Page 1\nCover sheet of the ledger\n");
     }
     gmail.foreignHeader = undefined;
@@ -376,7 +388,7 @@ describe("a PDF attachment read through a Gmail binding", () => {
 
     gmail.stallAt = 1024;
     PDF_FIRST_READ.idleMs = 50;
-    await expect(binding.readPdf("draft.readPdf", draft.id)).rejects.toThrow(
+    await expect(binding.readDraftPdf(draft)).rejects.toThrow(
       "The attachment stopped arriving while it was being read; read it again.");
     expect(gmail.opened.at(-1)).toMatchObject({read: 1024, ended: false, cancelled: true});
 
@@ -384,7 +396,7 @@ describe("a PDF attachment read through a Gmail binding", () => {
     // the draft's MIME as well.
     gmail.stallAt = undefined;
     gmail.partsGone = true;
-    expect(await text(await binding.readPdf("draft.readPdf", draft.id)))
+    expect(await text(await binding.readDraftPdf(draft)))
       .toBe("### Page 1\nCover sheet of the ledger\n");
     gmail.partsGone = false;
 
@@ -393,7 +405,7 @@ describe("a PDF attachment read through a Gmail binding", () => {
     gmail.stallAt = undefined;
     gmail.stallDraft = true;
     part.bytes = new Uint8Array(TEXT_PDF.byteLength);
-    await expect(binding.readPdf("draft.readPdf", draft.id)).rejects.toThrow(
+    await expect(binding.readDraftPdf(draft)).rejects.toThrow(
       "The attachment stopped arriving while it was being read; read it again.");
   });
 
@@ -402,18 +414,20 @@ describe("a PDF attachment read through a Gmail binding", () => {
     const other = {filename: "other.pdf", mimeType: "application/pdf", bytes: new Uint8Array(TEXT_PDF.byteLength)};
     const gmail = installGmail([other, pdfPart(TEXT_PDF)]);
     const binding = await gmailBinding();
-    const draft = await binding.run("session.createDraft", [{
+    const draft = await binding.createDraft({
       to: ["bob@example.com"], subject: "Scans", text: "Attached.",
       attachments: [{filename: "scan.pdf", mimeType: "application/pdf", content: TEXT_PDF.slice().buffer}],
-    }]) as GmailDraftInfo;
-    await binding.hook.applyAction(binding.facet.facetName, binding.facet.id, binding.facet.props, 1);
+    });
+    await binding.applyAction(1);
     // Queued, so the draft's reads still name the upload by its key.
-    await binding.run("draft.update", [draft.id, {text: "Queued before the other client's edit"}]);
+    using session = await binding.session();
+    using queued = await session.getDraft(draft);
+    await queued.update({text: "Queued before the other client's edit"});
 
     gmail.addedPart = 26 * 1024 * 1024;
     const opened = gmail.opened.length;
 
-    expect(await text(await binding.readPdf("draft.readPdf", draft.id)))
+    expect(await text(await binding.readDraftPdf(draft)))
       .toBe("### Page 1\nCover sheet of the ledger\n");
     expect(gmail.opened).toHaveLength(opened + 1);
   });
@@ -435,14 +449,17 @@ describe("a PDF attachment read through a Gmail binding", () => {
       "for a PDF read from a pending message or a draft.";
 
     const pending = await gmailBinding();
-    const sent = await pending.run("message.forward", [MESSAGE_ID, ["bob@example.com"], "See attached."]);
-    await expect(pending.readPdf("message.readPdf", sent as string)).rejects.toThrow(refused);
+    using session = await pending.session();
+    using source = await session.getMessage(MESSAGE_ID);
+    const sent = await source.forward(["bob@example.com"], "See attached.");
+    await expect(pending.readPdf(sent)).rejects.toThrow(refused);
     expect(await pending.reads()).toEqual([]);
 
     const drafted = await gmailBinding();
-    const draft = await drafted.run(
-      "message.createForwardDraft", [MESSAGE_ID, ["bob@example.com"], "See attached."]) as GmailDraftInfo;
-    await expect(drafted.readPdf("draft.readPdf", draft.id)).rejects.toThrow(refused);
+    using draftedSession = await drafted.session();
+    using draftedSource = await draftedSession.getMessage(MESSAGE_ID);
+    using draft = await draftedSource.createForwardDraft(["bob@example.com"], "See attached.");
+    await expect(pdfOf(draft)).rejects.toThrow(refused);
     expect(await drafted.reads()).toEqual([]);
   }, 30_000);
 
@@ -455,13 +472,13 @@ describe("a PDF attachment read through a Gmail binding", () => {
     ]);
     const binding = await gmailBinding();
 
-    await expect(binding.readPdf("message.readPdf", MESSAGE_ID, 0)).rejects.toThrow("This attachment is not a PDF.");
+    await expect(binding.readPdf(MESSAGE_ID, 0)).rejects.toThrow("This attachment is not a PDF.");
     expect(gmail.opened).toEqual([]);
     expect(await binding.reads()).toEqual([]);
     await vi.waitFor(async () => expect(await binding.letGo()).toBe(1));
 
-    expect(await text(await binding.readPdf("message.readPdf", MESSAGE_ID, 1))).toContain("Cover sheet");
-    expect(await text(await binding.readPdf("message.readPdf", MESSAGE_ID, 2))).toContain("Cover sheet");
+    expect(await text(await binding.readPdf(MESSAGE_ID, 1))).toContain("Cover sheet");
+    expect(await text(await binding.readPdf(MESSAGE_ID, 2))).toContain("Cover sheet");
   });
 
   it("returns nothing, and leaves nothing open, when the report of the read is refused", async () => {
@@ -557,7 +574,7 @@ describe("a PDF attachment read through a Gmail binding", () => {
     const binding = await gmailBinding();
 
     // What is cancelled is a text whose first page the model has begun to answer.
-    expect(await binding.run("message.cancelPdf", [MESSAGE_ID, 0])).toBe("### Page 1\n");
+    expect(await binding.cancelPdf()).toBe("### Page 1\n");
     await vi.waitFor(async () => expect(await binding.letGo()).toBe(1));
     expect(gmail.opened).toMatchObject([{ended: true, cancelled: false}, {ended: false, cancelled: true}]);
     // The second page image was never read: its end lies further into Gmail's answer than was read.
@@ -571,7 +588,7 @@ describe("a PDF attachment read through a Gmail binding", () => {
     const binding = await gmailBinding();
 
     // What is cancelled is a text whose first page the model has begun to answer.
-    expect(await binding.run("message.cancelPdf", [MESSAGE_ID, 0])).toBe("### Page 1\n");
+    expect(await binding.cancelPdf()).toBe("### Page 1\n");
     // Gmail's answer was read on to where the second page image begins, which is in a later
     // piece of it than the first ends in: that image was asked for ahead of the text's reader.
     const {offset} = JPEG_SCAN.images[1]!;
@@ -596,15 +613,15 @@ describe("a PDF attachment read through a Gmail binding", () => {
       attachments: [{filename: "scan.pdf", mimeType: "application/pdf", content: JPEG_SCAN.bytes.slice().buffer}],
     };
 
-    const asked = await binding.run("session.createDraft", [input]) as GmailDraftInfo;
-    expect(await binding.run("draft.readPdfAcrossRemoval", [asked.id, 0, true])).toEqual(stale);
+    const asked = await binding.createDraft(input);
+    expect(await binding.readPdfAcrossRemoval(asked, true)).toEqual(stale);
     // The text was converted and reported before the attachment left; its next read was not.
     expect(await binding.reads()).toEqual([FIRST_READ]);
     expect(conversions()).toBe(1);
 
     // A text asked of a capability that is stale already is refused before anything is converted.
-    const unasked = await binding.run("session.createDraft", [input]) as GmailDraftInfo;
-    expect(await binding.run("draft.readPdfAcrossRemoval", [unasked.id, 0])).toEqual(stale);
+    const unasked = await binding.createDraft(input);
+    expect(await binding.readPdfAcrossRemoval(unasked, false)).toEqual(stale);
     expect(await binding.reads()).toEqual([FIRST_READ]);
     expect(conversions()).toBe(1);
   });

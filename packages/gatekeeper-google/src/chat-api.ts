@@ -11,6 +11,7 @@
 // domain-wide delegation, and no import mode. A caller can only ever reach what the connected
 // user could reach in the Chat UI.
 
+import { readBytesCapped, ResponseTooLargeError } from "@gadgets/gatekeeper-kit/response-body";
 import { AccessTokenProvider, fetchWithAuthRetry } from "./auth-retry";
 import { chatButtonsFromRaw, chatCardsFromRaw } from "./chat-cards";
 import { readGoogleJson } from "./google-response";
@@ -1270,32 +1271,12 @@ export class ChatApi {
       {},
       this.getAccessToken);
     if (!response.ok) await chatApiFailure("media.download", response);
-    const declared = Number(response.headers.get("Content-Length") ?? "");
-    if (Number.isFinite(declared) && declared > MAX_CHAT_DOWNLOAD_BYTES) {
-      await response.body?.cancel();
+    try {
+      return (await readBytesCapped(response, MAX_CHAT_DOWNLOAD_BYTES)).buffer as ArrayBuffer;
+    } catch (error) {
+      if (!(error instanceof ResponseTooLargeError)) throw error;
       throw new Error(
-        `Attachment exceeds the ${MAX_CHAT_DOWNLOAD_BYTES}-byte safe-read limit.`);
+        `Attachment exceeds the ${MAX_CHAT_DOWNLOAD_BYTES}-byte safe-read limit.`, { cause: error });
     }
-    const reader = response.body?.getReader();
-    if (!reader) return new ArrayBuffer(0);
-    const chunks: Uint8Array[] = [];
-    let total = 0;
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      total += value.byteLength;
-      if (total > MAX_CHAT_DOWNLOAD_BYTES) {
-        await reader.cancel();
-        throw new Error(`Attachment exceeds the ${MAX_CHAT_DOWNLOAD_BYTES}-byte safe-read limit.`);
-      }
-      chunks.push(value);
-    }
-    const bytes = new Uint8Array(total);
-    let offset = 0;
-    for (const chunk of chunks) {
-      bytes.set(chunk, offset);
-      offset += chunk.byteLength;
-    }
-    return bytes.buffer;
   }
 }

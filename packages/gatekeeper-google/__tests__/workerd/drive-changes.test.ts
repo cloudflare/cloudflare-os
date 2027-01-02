@@ -2,23 +2,18 @@ import { env } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { APPROVAL_READ_MAX_MS } from "../../src/drive-api";
 import type { DriveBindingScope } from "../../src/drive-session";
-import type { DriveAccess, DriveEntry, GoogleDriveFolderSession } from "../../src/drive-types";
-import type { DriveFileReadOptions } from "../../src/drive-read-types";
-import {
-  DRIVE_WRITES_GRANT, GOOGLE_DRIVE_RESOURCE, type DriveAccessLevel,
-} from "../../src/resources";
+import type { DriveEntry } from "../../src/drive-types";
+import { DRIVE_WRITES_GRANT, GOOGLE_DRIVE_RESOURCE } from "../../src/resources";
 import { DRIVE_DOCS_KINDS, DRIVE_SHEETS_KINDS, DRIVE_SLIDES_KINDS } from "../drive-edit-kinds";
+import {
+  batchAnswer, DOC_MIME, FOLDER_MIME, SHEET_MIME, SHORTCUT_MIME, SLIDES_MIME,
+} from "../drive-files";
 import { presentation, shape, slide, text } from "../slides-fixture";
 import { SlidesProvider } from "../slides-provider";
+import { binding, type DriveMethod } from "./drive-binding";
 
 // Sharing changes and moves through the Drive gatekeeper itself: queued by a session, then applied,
 // rejected or reverted by the gatekeeper, against a Drive that answers as Google was seen to.
-
-const DOC_MIME = "application/vnd.google-apps.document";
-const SHEET_MIME = "application/vnd.google-apps.spreadsheet";
-const FOLDER_MIME = "application/vnd.google-apps.folder";
-const SHORTCUT_MIME = "application/vnd.google-apps.shortcut";
-const SLIDES_MIME = "application/vnd.google-apps.presentation";
 
 const ROOT = "folder-root";
 const MY_ROOT = "my-root";
@@ -516,27 +511,19 @@ class DriveProvider {
   }
 
   async #batch(body: string): Promise<Response> {
-    let boundary = "changes_batch";
     let asked = [...body.matchAll(/GET \/drive\/v3\/files\/([^?]+)\?(\S*)/g)]
       .map(match => ({
         id: decodeURIComponent(match[1]), fields: new URLSearchParams(match[2]).get("fields"),
       }));
     await this.#stalled("batch", asked.map(({ id }) => id));
-    let parts = asked.map(({ id, fields }, index) => {
+    return batchAnswer(asked.map(({ id, fields }) => {
       let held = this.files.get(id);
+      if (!held) return undefined;
+      let json = this.#fileJson(id, held, fields);
       // As Drive does, a name only for a part whose mask asks for one.
-      let json = held && this.#fileJson(id, held, fields);
-      let { name: _name, ...unnamed } = json ?? { name: "" };
-      let shown = json && (fields?.split(",").includes("name") ? json : unnamed);
-      return [
-        `--${boundary}`, "Content-Type: application/http", `Content-ID: <response-item-${index}>`,
-        "", held ? "HTTP/1.1 200 OK" : "HTTP/1.1 404 Not Found", "Content-Type: application/json",
-        "", shown ? JSON.stringify(shown) : "{}",
-      ].join("\r\n");
-    });
-    return new Response(`${parts.join("\r\n")}\r\n--${boundary}--\r\n`, {
-      headers: { "Content-Type": `multipart/mixed; boundary=${boundary}` },
-    });
+      let { name: _name, ...unnamed } = json;
+      return fields?.split(",").includes("name") ? json : unnamed;
+    }));
   }
 
   async #handle(request: Request): Promise<Response> {
@@ -911,9 +898,6 @@ class DriveProvider {
   }
 }
 
-/** A method of a Drive session, whichever scope it has. */
-type DriveMethod = keyof GoogleDriveFolderSession;
-
 const ACCOUNT = { kind: "account" } as const;
 const FOLDER = { kind: "folder", folderId: ROOT } as const;
 const DOC_FILE = { kind: "file", fileId: "doc-1" } as const;
@@ -929,81 +913,6 @@ function setGrants(patterns: string[]): Promise<void> {
 /** Stores the second Google account's token, as a reconnect as that account does. */
 function switchAccount(): Promise<void> {
   return account().setDriveToken(OTHER_TOKEN);
-}
-
-let facets = 0;
-
-/**
- * A Drive binding of `scope`, on a TestHooks object of its own: read and write, unless `access`
- * is `null`, which makes one with no access level. `facet` names an earlier binding's facet, to
- * make a binding over its storage. `deployment` runs its gatekeeper as a deployment that keeps
- * Google Drive read-only does.
- */
-function binding(
-  scope: DriveBindingScope = ACCOUNT,
-  access: DriveAccessLevel | null = "write",
-  facet = `drive-changes-${++facets}`,
-  deployment?: "read",
-) {
-  let hooks = env.TEST_HOOKS.getByName(facet);
-  let props = { scope, ...(access ? { access } : {}), ...(deployment ? { deployment } : {}) };
-  let callIn = (path: string[], method: DriveMethod, ...args: unknown[]) =>
-    hooks.callDrive(facet, props, method, args, path);
-  let call = (method: DriveMethod, ...args: unknown[]) => callIn([], method, ...args);
-  /** The outcome of a call through the folders of `path` that queued a write. */
-  let queuedIn = async (path: string[], method: DriveMethod, ...args: unknown[]) => {
-    let outcome = await callIn(path, method, ...args);
-    if (outcome.error !== undefined) throw new Error(outcome.error);
-    let { actionId, action } = outcome;
-    if (actionId === undefined || action === undefined) throw new Error(`${method} queued nothing`);
-    return { ...outcome, actionId, action };
-  };
-  return {
-    facet,
-    call,
-    callIn,
-    queued: (method: DriveMethod, ...args: unknown[]) => queuedIn([], method, ...args),
-    queuedIn,
-    access: async (fileId: string) => {
-      let outcome = await call("listAccess", fileId);
-      if (outcome.error !== undefined) throw new Error(outcome.error);
-      return outcome.value as DriveAccess[];
-    },
-    apply: (actionId: number) => hooks.applyDrive(facet, props, actionId),
-    reject: (actionId: number) => hooks.rejectDrive(facet, props, actionId),
-    /** Reads `fileId` whole, running `between` once the first of its bytes have arrived. */
-    readAcross: (fileId: string, between: () => Promise<void>) =>
-      hooks.readDriveAcross(facet, props, fileId, between),
-    /**
-     * Reads `fileId` with `options`, whole by default, running `between` where the read first
-     * authorizes what it reads.
-     */
-    readHeld: (fileId: string, between: () => Promise<void>, options: DriveFileReadOptions = {}) =>
-      hooks.readDriveHeld(facet, props, fileId, between, options),
-    revert: (actionId: number) => hooks.revertDrive(facet, props, actionId),
-    /** The IDs of the writes still to be applied. */
-    waiting: () => hooks.driveQueued(facet, props),
-    autoApprovable: () => hooks.driveAutoApprovable(facet, props),
-    types: () => hooks.driveTypes(facet, props),
-    describe: () => hooks.describeDrive(facet, props),
-    orphan: (actionId: number) => hooks.orphanDriveClaim(facet, props, actionId),
-    restart: () => hooks.restartDrive(facet),
-    attempts: () => hooks.driveAttempts(facet, props),
-    /** The keys the binding stores under `prefix`, in key order. */
-    storedKeys: (prefix: string) => hooks.driveStoredKeys(facet, props, prefix),
-    /** What the binding stores under `key`, as JSON, or `null`. */
-    stored: (key: string) => hooks.driveStored(facet, props, key),
-    /** Stores `json` under `key`, as a write behind the binding's back does. */
-    store: (key: string, json: string) => hooks.writeDriveStored(facet, props, key, json),
-    /**
-     * Calls `method` and returns the ID it allocated once it has reached its submission, which
-     * stays unanswered, and the action staged, until `releaseSubmission()`.
-     */
-    holdSubmission: (method: DriveMethod, ...args: unknown[]) =>
-      hooks.holdDriveSubmission(facet, props, method, args),
-    /** Answers the submission `holdSubmission()` holds, reporting how its call ended. */
-    releaseSubmission: () => hooks.releaseDriveSubmission(),
-  };
 }
 
 let provider: DriveProvider;

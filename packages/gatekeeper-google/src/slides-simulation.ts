@@ -12,12 +12,10 @@
  */
 
 import type { TaggedAction } from "@gadgets/gatekeeper-kit/actions";
-import type { SimulationStep } from "@gadgets/gatekeeper-kit/simulation";
-import { createSimulationStore, type SimulationStore } from "@gadgets/gatekeeper-kit/simulation-store";
 import { editorCost } from "./editor-cost";
+import { ChangeConflict, replayInPlace, type Replayed } from "./queued-changes";
 import type { RestPage, RestPageElement, RestSlide, RestThemePage } from "./slides-api";
-import { designInPlace, pageOf, slideIdOf, type DesignChange } from "./slides-design";
-import { ChangeConflict } from "./slides-text";
+import { designInPlace, draftOf, pageOf, slideIdOf, type DeckDraft, type DesignChange } from "./slides-design";
 
 /** A slide as it was when a change was queued, so the approver can recognize it. */
 export type SlideLabel = { number: number; title?: string };
@@ -256,39 +254,6 @@ function withSkipped(slide: RestSlide, skipped: boolean): RestSlide {
   return { ...slide, slideProperties: skipped ? { ...properties, isSkipped: true } : properties };
 }
 
-/**
- * A deck being changed in place, which its maker alone holds: its own order and maps. Its pages
- * are the fetched deck's until a change writes one, which is copied first (see `DRAFTS`).
- */
-export type DeckDraft = {
-  order: string[];
-  slides: Map<string, RestSlide>;
-  masters: Map<string, string>;
-  firstMaster?: string;
-  themePages: Map<string, RestThemePage>;
-};
-
-// What a fold keeps of its deck beside the deck: `own`, the IDs of the pages that are the fold's
-// to write (copied by it, or made by it as a copy of a slide), and `applied`, the changes it has
-// applied, oldest first, which put the deck back when a batch stops after it wrote. Both are that
-// deck's own bookkeeping, a part of the fold's draft kept beside it so the deck stays a `Deck`
-// and nothing more: reached only through the deck, and gone with it. The store holds nothing, and
-// no fold reads another's.
-const DRAFTS = new WeakMap<DeckDraft, { own: Set<string>; applied: SlidesAction[] }>();
-
-// A deck of the caller's own holding what `deck` holds: its order and maps copied, its pages not.
-// `firstMaster` is always set, to `undefined` where the deck has none, so that assigning a
-// draft's fields over another's replaces every one.
-function draftOf(deck: Deck): DeckDraft {
-  return {
-    order: [...deck.order],
-    slides: new Map(deck.slides),
-    masters: new Map(deck.masters),
-    firstMaster: deck.firstMaster,
-    themePages: new Map(deck.themePages),
-  };
-}
-
 // Gives each held slide whose position changed from `before` to the deck's order now its number.
 // Google renders a slide number as the slide's position, so a slide that moves shows another.
 function renumber(deck: DeckDraft, before: readonly string[]): void {
@@ -321,11 +286,9 @@ function numbered(slide: RestSlide, number: number): RestSlide {
   return show(slide) as RestSlide;
 }
 
-// Applies `action` to `deck` in place and says whether it changed anything. `own` is as
-// `designInPlace` takes it. Throws `ChangeConflict`: having written nothing, for a change that
-// is not a design batch, since each checks before it writes; for a design batch the deck may
-// hold a part of it (see `designInPlace`), and the caller drops the deck or puts it back.
-function applyInPlace(deck: DeckDraft, action: SlidesAction, own: Set<string>): boolean {
+// Applies `action` to `deck` in place, `own` being as `designInPlace` takes it. Throws
+// `ChangeConflict`, when the deck may hold a part of a design batch, but of no other change.
+function applyInPlace(deck: DeckDraft, action: SlidesAction, own: Set<string>): void {
   let { order, slides, masters } = deck;
   switch (action.kind) {
     case "editText":
@@ -333,8 +296,8 @@ function applyInPlace(deck: DeckDraft, action: SlidesAction, own: Set<string>): 
     case "editSlides":
     case "deleteSlideContent":
     case "updateSlides":
-      // A step is null only for a change on a slide the deck does not hold, which edits nothing.
-      return designInPlace(deck, action.payload.changes, own).some(step => step !== null);
+      designInPlace(deck, action.payload.changes, own);
+      return;
     case "duplicateSlide": {
       let { slideId, newSlideId, objectIds } = action.payload;
       requireSlide(order, slideId);
@@ -389,66 +352,26 @@ function applyInPlace(deck: DeckDraft, action: SlidesAction, own: Set<string>): 
         let slide = slides.get(id);
         if (slide) slides.set(id, withSkipped(slide, skipped));
       }
-      return true;
+      return;
     }
   }
   renumber(deck, order);
-  return true;
-}
-
-// Makes `deck` what a fold of `applied` over `base` is, in the same object, and `own` the pages
-// that fold copied: what `base` holds, then each change again. They applied once over this base,
-// so they apply again to the same result.
-function restore(
-  deck: DeckDraft, base: Deck, { own, applied }: { own: Set<string>; applied: SlidesAction[] },
-): void {
-  Object.assign(deck, draftOf(base));
-  own.clear();
-  for (let action of applied) applyInPlace(deck, action, own);
-}
-
-/** Applies one queued change to `deck`, returning a new deck. Throws `ChangeConflict`. */
-export function applyChange(deck: Deck, action: SlidesAction): Deck {
-  let draft = draftOf(deck);
-  return applyInPlace(draft, action, new Set()) ? draft : deck;
 }
 
 /** One journal entry visible to replay. */
 export type QueuedChange = { readonly id: number; readonly action: SlidesAction };
 
 /**
- * Creates a store that replays queued changes over the deck a read fetched, stopping at the first
- * that no longer applies. The deck is its one entity, folded under the presentation's own ID,
- * because a change may move, add or delete slides in the one order, a batch applies across its
- * slides or not at all, and a change that no longer applies hides every change queued after it,
- * on whatever slide. The store keeps nothing: every call folds the changes it is given from the
- * first. Each fold works on one deck of its own, changed in place: a page is copied the first
- * time a change of the fold writes it, and the fetched deck and its pages are left as they were.
- * A batch that stops part-way leaves that deck as the changes before it made it: they are applied
- * again over the fetched deck, which copies the pages they write once more.
+ * Replays queued changes over the deck a read fetched, stopping at the first that no longer
+ * applies, on whatever slide it is: a change may move, add or delete slides in the one order, and
+ * a batch applies across its slides or not at all. A page is copied the first time a change of the
+ * replay writes it, and the fetched deck and its pages are left as they were.
  */
-export function createReplay(): SimulationStore<string, Deck, DeckDraft, QueuedChange> {
-  return createSimulationStore<string, Deck, DeckDraft, QueuedChange>({
-    initial: base => {
-      let deck = draftOf(base);
-      DRAFTS.set(deck, { own: new Set(), applied: [] });
-      return deck;
-    },
-    // A deck is always given: every fold has one for its base, and no change deletes it.
-    reduce: (deck, change, { base }): SimulationStep<DeckDraft> => {
-      let draft = DRAFTS.get(deck!)!;
-      try {
-        if (!applyInPlace(deck!, change.action, draft.own)) return { kind: "known-no-effect" };
-      } catch (error) {
-        if (!(error instanceof ChangeConflict)) throw error;
-        // A batch checks each change against what the one before it wrote, so it cannot decide
-        // before it writes; a change of any other kind throws before it writes.
-        if (isDesignBatch(change.action)) restore(deck!, base!, draft);
-        return { kind: "unsupported", reason: error.message };
-      }
-      draft.applied.push(change.action);
-      return { kind: "applied", value: deck! };
-    },
+export function replayQueue(base: Deck, changes: readonly QueuedChange[]): Replayed<Deck, QueuedChange> {
+  return replayInPlace(changes, () => {
+    let deck = draftOf(base);
+    let own = new Set<string>();
+    return { entity: deck, apply: ({ action }) => applyInPlace(deck, action, own) };
   });
 }
 
@@ -497,10 +420,4 @@ export function slidesToRead(
  */
 export function batchSlides(action: SlidesAction): string[] {
   return isDesignBatch(action) ? action.payload.changes.flatMap(change => slideIdOf(change) ?? []) : [];
-}
-
-/** The reason a read shows only some queued changes: the first that no longer applies. */
-export function conflictReason(change: QueuedChange, reason: string): string {
-  return `Queued change ${change.id} no longer applies, so it and the changes queued after it are ` +
-    `not shown: ${reason}.`;
 }

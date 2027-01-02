@@ -5,9 +5,10 @@ import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import type { GoogleDocsTab } from "../src/docs-api";
-import { DocStore, docStoreCost, fetchedMarkdown, type DocPending } from "../src/docs-store";
+import { DocStore, type DocPending } from "../src/docs-store";
 import { initialCarry } from "../src/markdown-converter";
 import { counted, touchedBy } from "./carry-count";
+import { storeCost } from "./doc-fixture";
 import { fakeDocStorage } from "./doc-store-fake";
 import { listedTablesTab } from "./doc-store-scenarios";
 import { documentOf } from "./docs-fetched-corpus";
@@ -33,14 +34,9 @@ function keep(store: DocStore, tab: GoogleDocsTab, revision: string) {
 
 /** What `run` moved of the store's counts, and of the counted carries. */
 function spent(run: () => unknown) {
-  let before = { ...docStoreCost };
-  let carry = counted(run);
-  return {
-    ...carry,
-    runsDecoded: docStoreCost.runsDecoded - before.runsDecoded,
-    runsRendered: docStoreCost.runsRendered - before.runsRendered,
-    runsKeyed: docStoreCost.runsKeyed - before.runsKeyed,
-  };
+  let carry!: ReturnType<typeof counted>;
+  let cost = storeCost(["runsDecoded", "runsRendered", "runsKeyed"], () => { carry = counted(run); });
+  return { ...carry, ...cost };
 }
 
 /** The paragraph of each table's cell of a `listedTablesTab`, in order. */
@@ -89,14 +85,14 @@ describe("the carry of a pass over a tab of thousands of numbered lists", () => 
   });
 
   // By the sources' text: each `advanceCarry` call is named by the function header before it.
-  it("the store moves a carry in `passed` and in `fetchedMarkdown`, and nowhere else", () => {
+  it("the store moves a carry in `passed`, and nowhere else", () => {
     let store = readFileSync(path.join(SOURCES, "docs-store.ts"), "utf8");
     let header = /^(?:export )?function (\w+)\(|^ {2}(?:async )?(#?\w+)\([^;]*$/gm;
     let movers = [...store.matchAll(/advanceCarry\(/g)].map(({ index }) => {
       let last = [...store.slice(0, index).matchAll(header)].at(-1);
       return last?.[1] ?? last?.[2];
     });
-    expect(movers.toSorted()).toEqual(["fetchedMarkdown", "passed"]);
+    expect(movers.toSorted()).toEqual(["passed"]);
     // No source copies a carry, compares two whole, or keeps one where the module loads.
     let files = readdirSync(SOURCES, { recursive: true, withFileTypes: true })
       .filter(entry => entry.isFile());
@@ -107,14 +103,5 @@ describe("the carry of a pass over a tab of thousands of numbered lists", () => 
         expect(text.includes(name), `${name} in ${file.name}`).toBe(false);
       }
     }
-  });
-
-  it("the Markdown of a fetched tab in hand touches the lists each run counts in", () => {
-    let lists = 3_000;
-    let store = opened();
-    let [tab] = store.fetched(documentOf([listedTablesTab("t1", lists)], "r1"), 1_000).tabs;
-    let cost = counted(() => fetchedMarkdown(tab));
-    expect(cost.carries).toBe(1);
-    expect(cost.touched).toBeLessThanOrEqual(6 * lists);
   });
 });

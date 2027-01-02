@@ -6,7 +6,7 @@ import {
   GOOGLE_DOC_RESOURCE, GOOGLE_DRIVE_FILE_RESOURCE, GOOGLE_DRIVE_FOLDER_RESOURCE, GOOGLE_DRIVE_RESOURCE,
   GOOGLE_SHEETS_RESOURCE, GOOGLE_SLIDES_RESOURCE, OFFICE_IMPORT_GRANT, parseResourceUrl,
 } from "../src/resources";
-import { nodes, text } from "./configurator-tree";
+import { nodes, text, type DriveSpec, type Values } from "./configurator-tree";
 
 vi.mock("@gadgets/configurator-ui", () => ({
   h: (component: unknown, props: unknown, ...children: unknown[]) => ({
@@ -21,17 +21,6 @@ vi.mock("@gadgets/configurator-ui", () => ({
   Section: "Section",
 }));
 
-type Values = Record<string, unknown>;
-type Spec = {
-  initial: Values;
-  isReady(context: { values: Values; acceptedResourceUrlPatterns?: string[] }): boolean;
-  resourceUrl(context: { values: Values; acceptedResourceUrlPatterns?: string[] }): string;
-  initialValuesFromResourceUrl(context: {
-    resourceUrl: string; resourceUrlPattern: string; ui: unknown; acceptedResourceUrlPatterns?: string[];
-  }): Promise<Values>;
-  render(context: unknown): unknown;
-};
-
 const COPY_DATE = "2026-10-04T00:00:00.000Z";
 
 /**
@@ -40,7 +29,7 @@ const COPY_DATE = "2026-10-04T00:00:00.000Z";
  */
 async function open(accepted?: string[]) {
   vi.resetModules();
-  const spec = (await import("../src/configurator/drive-configurator-ui")).default as unknown as Spec;
+  const spec = (await import("../src/configurator/drive-configurator-ui")).default as unknown as DriveSpec;
   // These tests are of the Office flow: on Read only, readiness turns on the file alone.
   let values: Values = { ...spec.initial, access: null };
   const ui = {

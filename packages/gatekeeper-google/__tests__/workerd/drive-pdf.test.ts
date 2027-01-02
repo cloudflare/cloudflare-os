@@ -2,17 +2,12 @@
 // session, which takes the renderer and the model from its bindings, the renderer Worker behind
 // its service binding, and Google faked at the fetch layer. The model is the pool's fake.
 
-import {env} from "cloudflare:workers";
 import {runInDurableObject} from "cloudflare:test";
 import {afterEach, describe, expect, it, vi} from "vitest";
+import type {GoogleDriveGatekeeperImplProps} from "../../src/google";
 import {faxMarks, imagePdf} from "../pdf-fixture";
-import type {TestHooks} from "./worker";
-
-const testEnv = env as unknown as {
-  GoogleDocGatekeeperImpl: DurableObjectNamespace;
-  UserAccount: DurableObjectNamespace;
-  TestHooks: DurableObjectNamespace<TestHooks>;
-};
+import {connectAccount, testEnv} from "./connected-account";
+import type {TestFacet, TestHooks} from "./worker";
 
 const PDF_MIME = "application/pdf";
 /** A one-page scan stored as fax, which is rendered to be read. */
@@ -51,17 +46,14 @@ function installDrive(bytes: Uint8Array) {
 async function driveBinding() {
   const name = `drive-pdf-test-${crypto.randomUUID()}`;
   const hook = testEnv.TestHooks.get(testEnv.TestHooks.idFromName(name));
-  const accountId = testEnv.UserAccount.idFromName(name);
-  await runInDurableObject(testEnv.UserAccount.get(accountId), (_instance: unknown, state: DurableObjectState) => {
-    state.storage.kv.put("refreshToken", "owner-refresh");
-    state.storage.kv.put("accessToken", {token: "owner-token", expires: new Date(Date.now() + 3_600_000)});
-  });
-  // A facet's ID only names its storage, so any namespace serves.
-  const id = testEnv.GoogleDocGatekeeperImpl.idFromName(name).toString();
+  const userObjectId = await connectAccount(name, "owner-token");
+  const facet: TestFacet = {
+    gatekeeper: "GoogleDriveGatekeeperImpl", facetName: `drive-${name}`,
+    props: {userObjectId, scope: {kind: "account"}} satisfies GoogleDriveGatekeeperImplProps,
+  };
   const queueId = `queue-${name}`;
   return {
-    session: () => hook.openDriveSession(
-      `drive-${name}`, id, {userObjectId: accountId.toString(), scope: {kind: "account"}}, queueId),
+    session: () => hook.openDriveSession(facet, queueId),
     observations: async (): Promise<string[]> => {
       const {observations} = await runInDurableObject(hook, (instance: TestHooks) => instance.readQueue(queueId));
       return (observations as {description: string}[]).map(({description}) => description);

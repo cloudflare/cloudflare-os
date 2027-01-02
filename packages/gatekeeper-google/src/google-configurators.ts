@@ -54,28 +54,13 @@ import {
  */
 type ConfiguratorTokenGetter = (opts?: AccessTokenRequest) => Promise<GoogleAccessToken>;
 
-const googleTokenGetters = new WeakMap<object, ConfiguratorTokenGetter>();
-const grantChecks = new WeakMap<object, (grant: string) => Promise<boolean>>();
-/** Whether the deployment a Drive picker was opened on offers read and write Drive connections. */
-const writeOffers = new WeakMap<object, boolean>();
-/** What a creation location picker was opened for (see GatekeeperUser.startCreationConfigurator()). */
-const creationPurposes = new WeakMap<object, CreationPurpose>();
-const calendarConfiguratorCaches = new WeakMap<object, Promise<ConfiguratorOption[]>>();
-type TasksConfiguratorCache = { credentialsId: string; options: Promise<ConfiguratorOption[]> };
-const tasksConfiguratorCaches = new WeakMap<object, TasksConfiguratorCache>();
 type TasksSnapshotGetter = (opts?: AccessTokenRequest) => Promise<{
   token: GoogleAccessToken;
   credentialsId: string;
 }>;
 type TasksCredentialsIdGetter = () => Promise<string | undefined>;
-const tasksSnapshotGetters = new WeakMap<object, {
-  getSnapshot: TasksSnapshotGetter;
-  getCredentialsId: TasksCredentialsIdGetter;
-}>();
 const TASKS_CONFIGURATOR_PAGE_SIZE = 1000;
 const TASKS_CONFIGURATOR_MAX_PAGES = 20;
-const groupConfiguratorCaches = new WeakMap<object, Promise<ConfiguratorOption[]>>();
-const bigQueryConfiguratorCaches = new WeakMap<object, Map<string, Promise<unknown>>>();
 const BIGQUERY_CONFIGURATOR_CACHE_MAX_ENTRIES = 200;
 const BIGQUERY_CONFIGURATOR_LIST_OPTIONS = { maxPages: 5, maxResults: 1000 };
 /** Nodes per picker page, within the hierarchy picker's limit of 200. */
@@ -85,28 +70,19 @@ const BIGQUERY_PROBE_TIMEOUT_MS = 10_000;
 /** Must equal `ROOT_ID` in configurator/bigquery-configurator-ui.tsx. */
 const BIGQUERY_ROOT_ID = "bigquery";
 
-// What a picker throws can reach the frame's error reporting, so a failed refresh of the account's
-// credentials reports Google's error code, never its prose.
-async function googleToken(target: object, opts?: AccessTokenRequest): Promise<GoogleAccessToken> {
-  let getToken = googleTokenGetters.get(target);
-  if (!getToken) throw new Error("Google configurator is not initialized.");
-  try {
-    return await getToken(opts);
-  } catch (error) {
-    throw sanitizeTokenRefreshError(error);
-  }
-}
-
-/** Whether the account `target` was opened for holds `grant`, asked afresh on every call. */
-function holdsGrant(target: object, grant: string): Promise<boolean> {
-  let holds = grantChecks.get(target);
-  if (!holds) throw new Error("Google configurator is not initialized.");
-  return holds(grant);
-}
-
-/** A provider that re-asks on every call, so `fetchWithAuthRetry` can refresh a rejected token. */
-function googleTokenProvider(target: object): AccessTokenProvider {
-  return async opts => (await googleToken(target, opts)).token;
+/**
+ * A provider that re-asks on every call, so `fetchWithAuthRetry` can refresh a rejected token. What
+ * a picker throws can reach the frame's error reporting, so a failed refresh of the account's
+ * credentials reports Google's error code, never its prose.
+ */
+function pickerToken(getToken: ConfiguratorTokenGetter): AccessTokenProvider {
+  return async opts => {
+    try {
+      return (await getToken(opts)).token;
+    } catch (error) {
+      throw sanitizeTokenRefreshError(error);
+    }
+  };
 }
 
 async function withDriveApiEnabled<T>(
@@ -121,43 +97,6 @@ async function withDriveApiEnabled<T>(
     }
     throw error;
   }
-}
-
-async function bigQueryApi(target: object): Promise<BigQueryApi> {
-  return new BigQueryApi(googleTokenProvider(target));
-}
-
-async function calendarApi(target: object): Promise<GoogleCalendarApi> {
-  return new GoogleCalendarApi(googleTokenProvider(target));
-}
-
-/**
- * Answers a BigQuery picker request once per frame: the picker asks again for a location it returns
- * to, and the same project list stands behind every lookup. A failed request is asked again. The
- * least recently used answer makes room when the cache is full.
- */
-function cachedBigQuery<T>(target: object, key: string, load: () => Promise<T>): Promise<T> {
-  let cache = bigQueryConfiguratorCaches.get(target);
-  if (!cache) {
-    cache = new Map();
-    bigQueryConfiguratorCaches.set(target, cache);
-  }
-  let cached = cache.get(key);
-  if (cached) {
-    cache.delete(key);
-    cache.set(key, cached);
-    return cached as Promise<T>;
-  }
-  if (cache.size >= BIGQUERY_CONFIGURATOR_CACHE_MAX_ENTRIES) {
-    let oldestKey = cache.keys().next().value;
-    if (oldestKey !== undefined) cache.delete(oldestKey);
-  }
-  let result = load();
-  result.catch(() => {
-    if (cache.get(key) === result) cache.delete(key);
-  });
-  cache.set(key, result);
-  return result;
 }
 
 function optionMatches(parts: (string | undefined)[], query: string): boolean {
@@ -227,11 +166,13 @@ const GMAIL_GROUP_CHECK_MESSAGES = 5;
 // RPC interface exposed by Gatekeeper to the resource selection/configuration iframe.
 @validateRpc()
 export class GoogleGroupConfiguratorUI extends RpcTarget implements GoogleGroupConfiguratorRpc {
+  #token: AccessTokenProvider;
   #holds: (grant: string) => Promise<boolean>;
+  #groups?: Promise<ConfiguratorOption[]>;
 
-  constructor(getToken: () => Promise<GoogleAccessToken>, holds: (grant: string) => Promise<boolean>) {
+  constructor(getToken: ConfiguratorTokenGetter, holds: (grant: string) => Promise<boolean>) {
     super();
-    googleTokenGetters.set(this, getToken);
+    this.#token = pickerToken(getToken);
     this.#holds = holds;
   }
 
@@ -241,22 +182,19 @@ export class GoogleGroupConfiguratorUI extends RpcTarget implements GoogleGroupC
   }
 
   async listGroups(query: string): Promise<ConfiguratorOption[]> {
-    let options = groupConfiguratorCaches.get(this);
-    if (!options) {
-      options = this.#listGroups();
+    if (!this.#groups) {
+      this.#groups = this.#listGroups();
       // Don't let a transient API error poison the cache permanently.
-      options.catch(() => groupConfiguratorCaches.delete(this));
-      groupConfiguratorCaches.set(this, options);
+      this.#groups.catch(() => { this.#groups = undefined; });
     }
-    let resolved = await options;
-    return resolved.filter(option => optionMatches([option.title, option.subtitle, option.value], query));
+    return (await this.#groups).filter(option => optionMatches([option.title, option.subtitle, option.value], query));
   }
 
   /** Every group to offer. What it throws is shown in the dialog, so each message is written for it. */
   async #listGroups(): Promise<ConfiguratorOption[]> {
     let groups;
     try {
-      groups = await new CloudIdentityApi(googleTokenProvider(this)).listGroupsOf(await this.#email());
+      groups = await new CloudIdentityApi(this.#token).listGroupsOf(await this.#email());
     } catch (error) {
       if (!(error instanceof CloudIdentityApiError)) throw error;
       // Google's own words when the API is off say where to turn it on.
@@ -272,7 +210,7 @@ export class GoogleGroupConfiguratorUI extends RpcTarget implements GoogleGroupC
 
   async checkGroup(
       address: string, outsideSenders: boolean): Promise<GoogleGroupConfiguratorGroupCheck | GoogleGroupConfiguratorAlias> {
-    let identity = new CloudIdentityApi(googleTokenProvider(this));
+    let identity = new CloudIdentityApi(this.#token);
     let group = await identity.lookupGroup(address);
     // A binding is to a group's main address, which is what it is pinned and matched by.
     if (group.address !== address) return { aliasOf: group.address };
@@ -283,7 +221,7 @@ export class GoogleGroupConfiguratorUI extends RpcTarget implements GoogleGroupC
   }
 
   async #checkGroupMail(group: GmailGroupIdentity): Promise<GoogleGroupConfiguratorGroupCheck["mail"]> {
-    let gmail = new GmailApi("", googleTokenProvider(this));
+    let gmail = new GmailApi("", this.#token);
     let { messages } = await gmail.listMessages(GMAIL_GROUP_CHECK_MESSAGES, gmailGroupCandidates(group));
     if (messages.length === 0) return "empty";
     let newest = await Promise.all(messages.map(message =>
@@ -308,7 +246,7 @@ export class GoogleGroupConfiguratorUI extends RpcTarget implements GoogleGroupC
   }
 
   async #email(): Promise<string> {
-    let email = await getGoogleVerifiedEmail((await googleToken(this)).token);
+    let email = await getGoogleVerifiedEmail(await this.#token());
     if (!email) throw new Error("Google hasn't verified this account's email address.");
     return email.toLowerCase();
   }
@@ -320,14 +258,16 @@ const MAX_CALENDAR_OPTIONS = 250;
 // RPC interface exposed by Gatekeeper to the resource selection/configuration iframe.
 @validateRpc()
 export class CalendarConfiguratorUI extends RpcTarget implements CalendarConfiguratorRpc {
-  constructor(getToken: () => Promise<GoogleAccessToken>) {
+  #api: GoogleCalendarApi;
+  #calendars?: Promise<ConfiguratorOption[]>;
+
+  constructor(getToken: ConfiguratorTokenGetter) {
     super();
-    googleTokenGetters.set(this, getToken);
+    this.#api = new GoogleCalendarApi(pickerToken(getToken));
   }
 
   async getPrimaryCalendarId(): Promise<string> {
-    let api = await calendarApi(this);
-    let calendarId = (await api.getCalendar("primary")).id;
+    let calendarId = (await this.#api.getCalendar("primary")).id;
     if (!calendarId || calendarId === "primary") {
       throw new Error("Google Calendar did not return a stable primary calendar ID.");
     }
@@ -335,22 +275,18 @@ export class CalendarConfiguratorUI extends RpcTarget implements CalendarConfigu
   }
 
   async getCalendarAccess(calendarId: string): Promise<"none" | "read" | "write"> {
-    let calendar = await (await calendarApi(this)).findCalendar(calendarId);
+    let calendar = await this.#api.findCalendar(calendarId);
     if (!calendar || !hasCalendarReadRole(calendar)) return "none";
     return hasCalendarWriteRole(calendar) ? "write" : "read";
   }
 
   async listCalendars(query: string): Promise<ConfiguratorOption[]> {
-    let options = calendarConfiguratorCaches.get(this);
-    if (!options) {
-      options = calendarApi(this)
-        .then(api => api.listCalendars())
-        .then(calendars => calendars.map(calendarOption));
+    if (!this.#calendars) {
+      this.#calendars = this.#api.listCalendars().then(calendars => calendars.map(calendarOption));
       // Don't let a transient API error poison the cache permanently.
-      options.catch(() => calendarConfiguratorCaches.delete(this));
-      calendarConfiguratorCaches.set(this, options);
+      this.#calendars.catch(() => { this.#calendars = undefined; });
     }
-    let resolved = await options;
+    let resolved = await this.#calendars;
     let calendarId = query.trim();
     // The calendar a complete ID names comes first, and the cap applies once matched, so a search
     // still finds a calendar ranked past it.
@@ -362,7 +298,7 @@ export class CalendarConfiguratorUI extends RpcTarget implements CalendarConfigu
     if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(calendarId) || resolved.some(option => option.value === calendarId)) {
       return matches;
     }
-    let calendar = await (await calendarApi(this)).findCalendar(calendarId).catch(error => {
+    let calendar = await this.#api.findCalendar(calendarId).catch(error => {
       if (matches.length > 0) return undefined;
       throw error;
     });
@@ -381,44 +317,43 @@ function calendarOption(calendar: GoogleCalendarInfo): ConfiguratorOption {
   };
 }
 
-async function tasksApiForCurrentGeneration(
-  picker: object,
-): Promise<{ api: GoogleTasksApi; credentialsId: string; assertCurrent: () => Promise<void> }> {
-  const access = tasksSnapshotGetters.get(picker)!;
-  const initial = await access.getSnapshot();
-  const credentialsId = initial.credentialsId;
-  const api = new GoogleTasksApi(async opts => {
-    if (!opts) {
-      const currentId = await access.getCredentialsId();
+@validateRpc()
+export class TasksConfiguratorUI extends RpcTarget implements TasksConfiguratorRpc {
+  #getSnapshot: TasksSnapshotGetter;
+  #getCredentialsId: TasksCredentialsIdGetter;
+  #lists?: { credentialsId: string; options: Promise<ConfiguratorOption[]> };
+
+  constructor(getSnapshot: TasksSnapshotGetter, getCredentialsId: TasksCredentialsIdGetter) {
+    super();
+    this.#getSnapshot = getSnapshot;
+    this.#getCredentialsId = getCredentialsId;
+  }
+
+  /** The Tasks API as the credentials held now; `assertCurrent` throws once they are replaced. */
+  async #currentGeneration(): Promise<
+    { api: GoogleTasksApi; credentialsId: string; assertCurrent: () => Promise<void> }
+  > {
+    const { token, credentialsId } = await this.#getSnapshot();
+    const assertSame = (currentId: string | undefined) => {
       if (currentId !== credentialsId) {
         throw new Error("Google account credentials changed; reopen the picker to continue.");
       }
-      return initial.token.token;
-    }
-    const refreshed = await access.getSnapshot(opts);
-    if (refreshed.credentialsId !== credentialsId) {
-      throw new Error("Google account credentials changed; reopen the picker to continue.");
-    }
-    return refreshed.token.token;
-  });
-  const assertCurrent = async () => {
-    const currentId = await access.getCredentialsId();
-    if (currentId !== credentialsId) {
-      throw new Error("Google account credentials changed; reopen the picker to continue.");
-    }
-  };
-  return { api, credentialsId, assertCurrent };
-}
-
-@validateRpc()
-export class TasksConfiguratorUI extends RpcTarget implements TasksConfiguratorRpc {
-  constructor(getSnapshot: TasksSnapshotGetter, getCredentialsId: TasksCredentialsIdGetter) {
-    super();
-    tasksSnapshotGetters.set(this, { getSnapshot, getCredentialsId });
+    };
+    const assertCurrent = async () => assertSame(await this.#getCredentialsId());
+    const api = new GoogleTasksApi(async opts => {
+      if (!opts) {
+        await assertCurrent();
+        return token.token;
+      }
+      const refreshed = await this.#getSnapshot(opts);
+      assertSame(refreshed.credentialsId);
+      return refreshed.token.token;
+    });
+    return { api, credentialsId, assertCurrent };
   }
 
   async getDefaultTaskListId(): Promise<string> {
-    const { api, assertCurrent } = await tasksApiForCurrentGeneration(this);
+    const { api, assertCurrent } = await this.#currentGeneration();
     const list = await api.getDefaultTaskList();
     await assertCurrent();
     return list.info.id;
@@ -432,7 +367,7 @@ export class TasksConfiguratorUI extends RpcTarget implements TasksConfiguratorR
     } catch {
       return false;
     }
-    const { api, assertCurrent } = await tasksApiForCurrentGeneration(this);
+    const { api, assertCurrent } = await this.#currentGeneration();
     try {
       await api.getTaskList(safeId);
       await assertCurrent();
@@ -447,8 +382,8 @@ export class TasksConfiguratorUI extends RpcTarget implements TasksConfiguratorR
   }
 
   async listTaskLists(query: string): Promise<ConfiguratorOption[]> {
-    const { api, credentialsId, assertCurrent } = await tasksApiForCurrentGeneration(this);
-    let entry = tasksConfiguratorCaches.get(this);
+    const { api, credentialsId, assertCurrent } = await this.#currentGeneration();
+    let entry = this.#lists;
     if (!entry || entry.credentialsId !== credentialsId) {
       const options = (async () => {
         const defaultIdPromise = api.getDefaultTaskList().then(list => list.info.id, () => undefined);
@@ -485,12 +420,10 @@ export class TasksConfiguratorUI extends RpcTarget implements TasksConfiguratorR
       })();
       // Don't let a transient API error or superseded credentials poison the cache.
       options.catch(() => {
-        if (tasksConfiguratorCaches.get(this)?.options === options) {
-          tasksConfiguratorCaches.delete(this);
-        }
+        if (this.#lists?.options === options) this.#lists = undefined;
       });
       entry = { credentialsId, options };
-      tasksConfiguratorCaches.set(this, entry);
+      this.#lists = entry;
     }
     const resolved = await entry.options;
     await assertCurrent();
@@ -612,16 +545,43 @@ const byTitle = (a: { title: string }, b: { title: string }) => a.title.localeCo
 // RPC interface exposed by Gatekeeper to the resource selection/configuration iframe.
 @validateRpc()
 export class BigQueryConfiguratorUI extends RpcTarget implements BigQueryConfiguratorRpc {
-  constructor(getToken: () => Promise<GoogleAccessToken>) {
+  #api: BigQueryApi;
+  #cache = new Map<string, Promise<unknown>>();
+
+  constructor(getToken: ConfiguratorTokenGetter) {
     super();
-    googleTokenGetters.set(this, getToken);
+    this.#api = new BigQueryApi(pickerToken(getToken));
+  }
+
+  /**
+   * Answers a request once per frame: the picker asks again for a location it returns to, and the
+   * same project list stands behind every lookup. A failed request is asked again. The least
+   * recently used answer makes room when the cache is full.
+   */
+  #cached<T>(key: string, load: () => Promise<T>): Promise<T> {
+    let cache = this.#cache;
+    let cached = cache.get(key);
+    if (cached) {
+      cache.delete(key);
+      cache.set(key, cached);
+      return cached as Promise<T>;
+    }
+    if (cache.size >= BIGQUERY_CONFIGURATOR_CACHE_MAX_ENTRIES) {
+      let oldestKey = cache.keys().next().value;
+      if (oldestKey !== undefined) cache.delete(oldestKey);
+    }
+    let result = load();
+    result.catch(() => {
+      if (cache.get(key) === result) cache.delete(key);
+    });
+    cache.set(key, result);
+    return result;
   }
 
   /** The projects BigQuery lists for this account, by id: those it holds a role in. */
   #heldProjects(): Promise<Map<string, BigQueryProject>> {
-    return cachedBigQuery(this, "projects", async () => {
-      let api = await bigQueryApi(this);
-      let projects = await api.listProjects(BIGQUERY_CONFIGURATOR_LIST_OPTIONS);
+    return this.#cached("projects", async () => {
+      let projects = await this.#api.listProjects(BIGQUERY_CONFIGURATOR_LIST_OPTIONS);
       return new Map(projects.map(project => [project.projectId, project]));
     });
   }
@@ -636,9 +596,9 @@ export class BigQueryConfiguratorUI extends RpcTarget implements BigQueryConfigu
    */
   async #runsQueries(projectId: string): Promise<boolean> {
     if ((await this.#heldProjects()).has(projectId)) return true;
-    return cachedBigQuery(this, `runsQueries:${projectId}`, async () => {
+    return this.#cached(`runsQueries:${projectId}`, async () => {
       let deadline = AbortSignal.timeout(BIGQUERY_PROBE_TIMEOUT_MS);
-      return (await bigQueryApi(this)).dryRun(projectId, "SELECT 1", { signal: deadline })
+      return this.#api.dryRun(projectId, "SELECT 1", { signal: deadline })
         .then(() => true, () => false);
     });
   }
@@ -682,43 +642,41 @@ export class BigQueryConfiguratorUI extends RpcTarget implements BigQueryConfigu
   }
 
   #children(parentId: string): Promise<BigQueryNode[]> {
-    return cachedBigQuery(this, `children:${parentId}`, async () => {
+    return this.#cached(`children:${parentId}`, async () => {
       if (parentId === BIGQUERY_ROOT_ID) {
         return [...(await this.#heldProjects()).values()].map(project => bigQueryProjectNode(project, true)).toSorted(byTitle);
       }
       let ref = parseBigQueryNodeId(parentId);
       if (!ref || ref.kind === "table") throw new Error("Unknown BigQuery location.");
-      let api = await bigQueryApi(this);
       let runsQueries = await this.#runsQueries(ref.projectId);
       if (ref.kind === "project") {
-        let datasets = await api.listDatasets(ref.projectId, BIGQUERY_CONFIGURATOR_LIST_OPTIONS);
+        let datasets = await this.#api.listDatasets(ref.projectId, BIGQUERY_CONFIGURATOR_LIST_OPTIONS);
         return datasets.map(dataset => bigQueryDatasetNode(dataset, runsQueries)).toSorted(byTitle);
       }
-      let tables = await api.listTables(ref.projectId, ref.datasetId!, BIGQUERY_CONFIGURATOR_LIST_OPTIONS);
+      let tables = await this.#api.listTables(ref.projectId, ref.datasetId!, BIGQUERY_CONFIGURATOR_LIST_OPTIONS);
       return tables.map(table => bigQueryTableNode(table, runsQueries)).toSorted(byTitle);
     });
   }
 
   /** The node `ref` names, asked of BigQuery, or null when this account cannot see it. */
   #node(ref: BigQueryNodeRef): Promise<BigQueryNode | null> {
-    return cachedBigQuery(this, `node:${bigQueryNodeId(ref)}`, async () => {
+    return this.#cached(`node:${bigQueryNodeId(ref)}`, async () => {
       // Asked outside the catch below, which takes a refusal for a node this account can't see: a
       // failed project list is not one, and must fail the lookup so that it is asked again.
       let held = await this.#heldProjects();
-      let api = await bigQueryApi(this);
       try {
         if (ref.kind === "project") {
           let project = held.get(ref.projectId);
           // Listing a project's datasets needs no role in it: one that was shared a dataset sees that
           // dataset, and a project the account cannot see at all refuses.
-          if (!project) await api.listDatasets(ref.projectId, { maxPages: 1, maxResults: 1 });
+          if (!project) await this.#api.listDatasets(ref.projectId, { maxPages: 1, maxResults: 1 });
           return bigQueryProjectNode(project ?? { projectId: ref.projectId }, await this.#runsQueries(ref.projectId));
         }
         if (ref.kind === "dataset") {
-          let dataset = await api.getDataset(ref.projectId, ref.datasetId!);
+          let dataset = await this.#api.getDataset(ref.projectId, ref.datasetId!);
           return bigQueryDatasetNode(dataset, await this.#runsQueries(ref.projectId));
         }
-        let { table } = await api.getTable(ref.projectId, ref.datasetId!, ref.tableId!);
+        let { table } = await this.#api.getTable(ref.projectId, ref.datasetId!, ref.tableId!);
         return bigQueryTableNode(table, await this.#runsQueries(ref.projectId));
       } catch (error) {
         if (isBigQueryNotVisible(error)) return null;
@@ -739,9 +697,11 @@ export class ChatThreadConfiguratorUI extends RpcTarget implements ChatThreadCon
 // RPC interface exposed by Gatekeeper to the resource selection/configuration iframe.
 @validateRpc()
 export class ChatSpaceConfiguratorUI extends RpcTarget implements ChatSpaceConfiguratorRpc {
-  constructor(getToken: () => Promise<GoogleAccessToken>) {
+  #api: ChatApi;
+
+  constructor(getToken: ConfiguratorTokenGetter) {
     super();
-    googleTokenGetters.set(this, getToken);
+    this.#api = new ChatApi(pickerToken(getToken));
   }
 
   /**
@@ -754,18 +714,17 @@ export class ChatSpaceConfiguratorUI extends RpcTarget implements ChatSpaceConfi
    * by email or by pasting a link.
    */
   async listChatSpaces(query: string): Promise<ConfiguratorOption[]> {
-    const api = new ChatApi(googleTokenProvider(this));
     const options: ConfiguratorOption[] = [];
     const email = query.trim();
     if (CHAT_EMAIL_RE.test(email)) {
-      const dm = await api.findDirectMessage(email);
+      const dm = await this.#api.findDirectMessage(email);
       return dm ? [chatSpaceOption(dm, email)] : [];
     }
     // Exact references bypass the bounded discovery scan, including conversations on later pages.
     const exact = chatSpaceIdFromReference(query);
     if (exact !== undefined) {
       try {
-        const space = await api.getSpace(`spaces/${exact}`);
+        const space = await this.#api.getSpace(`spaces/${exact}`);
         return [chatSpaceOption(space)];
       } catch (error) {
         if (isChatNoAccessError(error)) return [];
@@ -774,7 +733,7 @@ export class ChatSpaceConfiguratorUI extends RpcTarget implements ChatSpaceConfi
     }
     let pageToken: string | undefined;
     for (let pageNumber = 0; pageNumber < 5 && options.length < 100; pageNumber++) {
-      const page = await api.listSpaces({ pageSize: query.trim() ? 200 : 100, ...(pageToken ? { pageToken } : {}) });
+      const page = await this.#api.listSpaces({ pageSize: query.trim() ? 200 : 100, ...(pageToken ? { pageToken } : {}) });
       options.push(...page.items
         .filter(space => space.name && optionMatches([space.name], query))
         .map(space => chatSpaceOption(space)));
@@ -929,15 +888,15 @@ function linkedDriveNodeId(text: string): string | undefined {
  * what it names.
  */
 async function listDriveNodes(
-  picker: object, parentId: string, query: string, cursor: string | null, foldersOnly = false,
+  drive: DriveApi, holds: (grant: string) => Promise<boolean>, parentId: string, query: string,
+  cursor: string | null, foldersOnly = false,
 ): Promise<DriveNodePage> {
   let linked = linkedDriveNodeId(query);
   if (linked) {
     // Only a folder link can name a folder, so no other is read.
-    let node = foldersOnly && !linked.startsWith("folder:") ? null : await driveNode(picker, linked);
+    let node = foldersOnly && !linked.startsWith("folder:") ? null : await driveNode(drive, linked);
     return { nodes: node ? [node] : [] };
   }
-  let drive = new DriveApi(googleTokenProvider(picker));
   let page = {
     pageSize: DRIVE_PAGE_SIZE, ...(cursor ? { pageToken: cursor } : {}),
     ...(foldersOnly ? { mimeType: FOLDER_MIME_TYPE } : {}),
@@ -964,7 +923,7 @@ async function listDriveNodes(
     if (parentId === SHARED_DRIVES.id) {
       // Drive lists shared drives only under a wider grant than browsing needs, so the picker asks
       // for it when the user first opens them.
-      if (!(await grantChecks.get(picker)!(SHARED_DRIVES_GRANT))) {
+      if (!(await holds(SHARED_DRIVES_GRANT))) {
         return { nodes: [], needsGrant: SHARED_DRIVES_GRANT };
       }
       let { drives, nextPageToken } = await drive.listSharedDrives(page);
@@ -994,49 +953,58 @@ async function listDriveNodes(
 
 @validateRpc()
 export class DriveConfiguratorUI extends RpcTarget implements DriveConfiguratorRpc {
+  #token: AccessTokenProvider;
+  #drive: DriveApi;
+  #holds: (grant: string) => Promise<boolean>;
+  #offersWrite: boolean;
+
   /**
    * `holds` says whether the account holds a grant, asked afresh: one can arrive while the picker is
    * open. `offersWrite` says whether the deployment lets a Drive connection be read and write.
    */
   constructor(
-    getToken: () => Promise<GoogleAccessToken>, holds: (grant: string) => Promise<boolean>,
+    getToken: ConfiguratorTokenGetter, holds: (grant: string) => Promise<boolean>,
     offersWrite: boolean,
   ) {
     super();
-    googleTokenGetters.set(this, getToken);
-    grantChecks.set(this, holds);
-    writeOffers.set(this, offersWrite);
+    this.#token = pickerToken(getToken);
+    this.#drive = new DriveApi(this.#token);
+    this.#holds = holds;
+    this.#offersWrite = offersWrite;
   }
 
   async listDriveNodes(parentId: string, query: string, cursor: string | null): Promise<DriveNodePage> {
-    return listDriveNodes(this, parentId, query, cursor);
+    return listDriveNodes(this.#drive, this.#holds, parentId, query, cursor);
   }
 
   /** A Drive file link (`file:`) keeps its id for a pre-fill, and so binds as a Drive file. */
   async getDriveNode(id: string): Promise<DriveNode | null> {
-    let node = await driveNode(this, id);
+    let node = await driveNode(this.#drive, id);
     return node && parseDriveNodeId(id)?.kind === "file" ? { ...node, id } : node;
   }
 
   async inspectFile(kind: OfficeKind, fileId: string): Promise<OfficeFileInspection> {
-    return officeConversion(this, kind).inspectFile(fileId);
+    return this.#conversion(kind).inspectFile(fileId);
   }
 
   async hasConversionAccess(): Promise<boolean> {
-    return grantChecks.get(this)!(OFFICE_IMPORT_GRANT);
+    return this.#holds(OFFICE_IMPORT_GRANT);
   }
 
   async convertFile(kind: OfficeKind, fileId: string, opts?: { reuse?: string }): Promise<OfficeConversionResult> {
-    return officeConversion(this, kind).convertFile(fileId, opts);
+    return this.#conversion(kind).convertFile(fileId, opts);
   }
 
   async offersWriteAccess(): Promise<boolean> {
-    // An instance the map does not hold answers no: unknown is read-only.
-    return writeOffers.get(this) === true;
+    return this.#offersWrite;
   }
 
   async getWriteAccess(): Promise<DriveWriteAccess> {
-    return { grant: DRIVE_WRITES_GRANT, held: await holdsGrant(this, DRIVE_WRITES_GRANT) };
+    return { grant: DRIVE_WRITES_GRANT, held: await this.#holds(DRIVE_WRITES_GRANT) };
+  }
+
+  #conversion(kind: OfficeKind): OfficeConversion {
+    return new OfficeConversion(kind, this.#token, () => this.#holds(OFFICE_IMPORT_GRANT));
   }
 }
 
@@ -1056,28 +1024,32 @@ function underMyDriveTab(node: DriveNode): DriveNode {
 /** The picker of the folder a new Doc, Sheet, Presentation or folder is created in, or a file is saved to. */
 @validateRpc()
 export class CreationLocationConfiguratorUI extends RpcTarget implements CreationLocationConfiguratorRpc {
+  #drive: DriveApi;
+  #holds: (grant: string) => Promise<boolean>;
+  #purpose: CreationPurpose;
+
   /** As for {@link DriveConfiguratorUI}, and what the folder is picked for. */
   constructor(
-    getToken: () => Promise<GoogleAccessToken>, holds: (grant: string) => Promise<boolean>,
+    getToken: ConfiguratorTokenGetter, holds: (grant: string) => Promise<boolean>,
     purpose: CreationPurpose,
   ) {
     super();
-    googleTokenGetters.set(this, getToken);
-    grantChecks.set(this, holds);
-    creationPurposes.set(this, purpose);
+    this.#drive = new DriveApi(pickerToken(getToken));
+    this.#holds = holds;
+    this.#purpose = purpose;
   }
 
   async purpose(): Promise<CreationPurpose> {
-    return creationPurposes.get(this)!;
+    return this.#purpose;
   }
 
   async listFolders(parentId: string, query: string, cursor: string | null): Promise<DriveNodePage> {
-    let page = await listDriveNodes(this, parentId, query, cursor, true);
+    let page = await listDriveNodes(this.#drive, this.#holds, parentId, query, cursor, true);
     return { ...page, nodes: page.nodes.map(underMyDriveTab) };
   }
 
   async getFolder(id: string): Promise<DriveNode | null> {
-    let node = await driveNode(this, id);
+    let node = await driveNode(this.#drive, id);
     return node?.kind === "folder" ? underMyDriveTab(node) : null;
   }
 
@@ -1093,22 +1065,17 @@ export class CreationLocationConfiguratorUI extends RpcTarget implements Creatio
   }
 
   async hasCreationAccess(): Promise<boolean> {
-    return grantChecks.get(this)!(CREATED_FILES_GRANT);
+    return this.#holds(CREATED_FILES_GRANT);
   }
-}
-
-function officeConversion(picker: DriveConfiguratorUI, kind: OfficeKind): OfficeConversion {
-  return new OfficeConversion(kind, googleTokenProvider(picker), () => grantChecks.get(picker)!(OFFICE_IMPORT_GRANT));
 }
 
 /**
  * The node the picker would list for what `id` names, or null when this account cannot see it or it
  * is another kind of node. A Drive file link (`file:`) names any file.
  */
-async function driveNode(picker: object, id: string): Promise<DriveNode | null> {
+async function driveNode(drive: DriveApi, id: string): Promise<DriveNode | null> {
   let named = parseDriveNodeId(id);
   if (!named) return null;
-  let drive = new DriveApi(googleTokenProvider(picker));
   return withDriveApiEnabled<DriveNode | null>(DRIVE_BROWSE_DISABLED, async () => {
     let file: DriveFile;
     try {

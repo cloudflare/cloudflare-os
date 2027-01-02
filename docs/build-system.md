@@ -33,7 +33,7 @@ Use `cache.env` when a value changes output or verification policy; `untrackedEn
 only. `scripts/env-passthrough.test.ts` guards the declared build-time surface. The Google
 gatekeeper's `test` task declares `GOOGLE_DOCS_WIDER_TESTS` this way, since its Docs tests hold
 wider tables where the variable is set (see
-[its README](../packages/gatekeeper-google/README.md#google-docs-edits)).
+[its README](../packages/gatekeeper-google/README.md#tests)).
 
 An environment variable naming an external directory fingerprints the path, not its contents.
 Backend bundled-blueprint codegen is therefore uncached; its consumers can fingerprint the generated

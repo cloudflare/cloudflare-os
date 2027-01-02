@@ -982,14 +982,21 @@ export type CommentDefinitions<Host> = {
 export function commentDefinitions<Host>(
   kind: ActionKind, wording: CommentWording, port: (host: Host) => CommentHost,
 ): CommentDefinitions<Host> {
-  return {
-  createComment: {
+  let definition = <K extends keyof DriveCommentActions>(
+    name: K, describe: ActionDefinition<DriveCommentActions[K], Host>["describe"],
+  ): ActionDefinition<DriveCommentActions[K], Host> => ({
     kind,
     autoApprovable: true,
     delivery: "continue-with-simulation",
     // Drive takes no idempotency key: a lost activation must not post twice.
     claimBeforeApply: true,
-    describe: payload => {
+    describe,
+    apply: async (payload, host, ctx) => {
+      await post(port(host), ctx.id, { kind: name, payload } as DriveCommentAction);
+    },
+  });
+  return {
+    createComment: definition("createComment", payload => {
       let { anchor } = payload;
       let builder = buildDescription(anchor
         ? `Post a comment on Google Doc ${codeSpan(payload.fileId)} as the connected account, ` +
@@ -1005,18 +1012,9 @@ export function commentDefinitions<Host>(
       return {
         title: wording.commentTitle, ...builder.finish(), implementsRevert: false,
       };
-    },
-    apply: async (payload, host, ctx) => {
-      await post(port(host), ctx.id, { kind: "createComment", payload });
-    },
-  },
+    }),
 
-  createReply: {
-    kind,
-    autoApprovable: true,
-    delivery: "continue-with-simulation",
-    claimBeforeApply: true,
-    describe: payload => {
+    createReply: definition("createReply", payload => {
       let builder = buildDescription(
         `Reply to a comment on ${wording.file} ${codeSpan(payload.fileId)} as the connected ` +
         `account. ${EMAILED}`);
@@ -1026,18 +1024,9 @@ export function commentDefinitions<Host>(
       return {
         title: `Reply to a ${wording.thread} comment`, ...builder.finish(), implementsRevert: false,
       };
-    },
-    apply: async (payload, host, ctx) => {
-      await post(port(host), ctx.id, { kind: "createReply", payload });
-    },
-  },
+    }),
 
-  resolveComment: {
-    kind,
-    autoApprovable: true,
-    delivery: "continue-with-simulation",
-    claimBeforeApply: true,
-    describe: payload => {
+    resolveComment: definition("resolveComment", payload => {
       let builder = buildDescription(
         `Resolve a comment on ${wording.file} ${codeSpan(payload.fileId)} as the connected ` +
         `account${payload.content === undefined ? "" : ", with a closing reply"}.`);
@@ -1046,18 +1035,9 @@ export function commentDefinitions<Host>(
       return {
         title: `Resolve a ${wording.thread} comment`, ...builder.finish(), implementsRevert: false,
       };
-    },
-    apply: async (payload, host, ctx) => {
-      await post(port(host), ctx.id, { kind: "resolveComment", payload });
-    },
-  },
+    }),
 
-  suggestEdit: {
-    kind,
-    autoApprovable: true,
-    delivery: "continue-with-simulation",
-    claimBeforeApply: true,
-    describe: payload => {
+    suggestEdit: definition("suggestEdit", payload => {
       let deletes = payload.newText === "";
       let builder = buildDescription(
         `Suggest ${deletes ? "deleting text" : "replacing text"} in Google Doc ${
@@ -1077,12 +1057,8 @@ export function commentDefinitions<Host>(
       return {
         title: "Suggest an edit in a Google Doc", ...builder.finish(), implementsRevert: false,
       };
-    },
-    apply: async (payload, host, ctx) => {
-      await post(port(host), ctx.id, { kind: "suggestEdit", payload });
-    },
-  },
-};
+    }),
+  };
 }
 
 /**

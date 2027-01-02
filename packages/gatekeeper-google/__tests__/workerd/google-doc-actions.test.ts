@@ -9154,6 +9154,34 @@ describe("Google Doc edits through a read and write Drive binding", () => {
       return { docs, drive, move };
     }
 
+    /** The clock `twoDocs()` starts at. */
+    const START = Date.UTC(2026, 0, 1, 10, 20);
+    let info: MockInstance<typeof console.info>;
+    /** The removals the connection logged since `twoDocs()`, each line whole. */
+    const removals = () => info.mock.calls.map(([line]) => line as Record<string, unknown>)
+      .filter(line => String(line.event).startsWith("google.doc.copy."));
+    const removal = (event: string, fileId: string, reason: string) => ({
+      component: "gatekeeper.google.drive.editors", vendorId: "google",
+      event: `google.doc.copy.${event}`, fileId, reason, message: "removed a Google Doc's stored copy",
+    });
+
+    /**
+     * `library(parent)`, with a second Doc, doc-2, reading "Second", in the bound folder (`second`
+     * is its model), and the clock held at `START`.
+     */
+    function twoDocs(parent: string = ROOT, ...more: ProviderFake[]) {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(START);
+      info = vi.spyOn(console, "info").mockImplementation(() => {});
+      let fakes = library(parent);
+      let second = new DocsModel();
+      second.documentId = "doc-2";
+      second.setText(MAIN_TAB, "Second");
+      fakes.drive.files.set("doc-2", { name: "Second", mimeType: DRIVE_DOC_MIME, parents: [ROOT] });
+      serveFakes([fakes.drive, docsProvider(fakes.docs, second), ...more]);
+      return { ...fakes, second };
+    }
+
     /** A connection over its own storage, reached as `binding` says, and what it stores of doc-1. */
     function connection(name: string, binding: Binding) {
       let facet = `drive:${name}`;
@@ -9403,30 +9431,11 @@ describe("Google Doc edits through a read and write Drive binding", () => {
       // A read-only connection is the one the mid-fetch and the trash tests below use.
       const BINDINGS = [["a read and write binding", FOLDER]] as const;
       const NO_ROW = { "doc_copy of the file": 0, "doc_version of the file": 0 };
-      let info: MockInstance<typeof console.info>;
-      /** The removals the connection logged, each line whole. */
-      const removals = () => info.mock.calls.map(([line]) => line as Record<string, unknown>)
-        .filter(line => String(line.event).startsWith("google.doc.copy."));
-      const unreachable = (fileId: string, reason: string) => ({
-        component: "gatekeeper.google.drive.editors", vendorId: "google",
-        event: "google.doc.copy.unreachable", fileId, reason,
-        message: "removed a Google Doc's stored copy",
-      });
+      const unreachable = (fileId: string, reason: string) => removal("unreachable", fileId, reason);
 
-      /**
-       * `library(parent)`, with a second Doc, doc-2, reading "Second", in the bound folder
-       * (`second` is its model), the clock held in one hour, and what each call asked of Drive.
-       */
-      function twoDocs(parent: string = ROOT) {
-        vi.useFakeTimers({ toFake: ["Date"] });
-        vi.setSystemTime(Date.UTC(2026, 0, 1, 10, 20));
-        info = vi.spyOn(console, "info").mockImplementation(() => {});
-        let fakes = library(parent);
-        let second = new DocsModel();
-        second.documentId = "doc-2";
-        second.setText(MAIN_TAB, "Second");
-        fakes.drive.files.set("doc-2", { name: "Second", mimeType: DRIVE_DOC_MIME, parents: [ROOT] });
-        serveFakes([fakes.drive, docsProvider(fakes.docs, second)]);
+      /** `twoDocs(parent)`, and what each call asked of Drive. */
+      function watched(parent: string = ROOT) {
+        let fakes = twoDocs(parent);
         /** Runs `call`, which must be refused, and answers the requests Drive was sent for it. */
         let refused = async (call: () => Promise<string>) => {
           let before = fakes.drive.requests.length;
@@ -9436,7 +9445,7 @@ describe("Google Doc edits through a read and write Drive binding", () => {
         /** The batched scope reads among `requests` that ask for folder `id` and nothing else. */
         let lookups = (requests: string[], id: string) =>
           requests.filter(request => request === `BATCH ${id}`).length;
-        return { ...fakes, second, refused, lookups };
+        return { ...fakes, refused, lookups };
       }
 
       /** Storage holds what a connection that read the second file alone holds. */
@@ -9459,7 +9468,7 @@ describe("Google Doc edits through a read and write Drive binding", () => {
       }
 
       it.each(BINDINGS)("when the file has left the folder and is read again (%s)", async (name, binding) => {
-        let { move, refused, lookups } = twoDocs();
+        let { move, refused, lookups } = watched();
         let facet = `drive-reach-left-${name.length}`;
         // What the same refusal asks of Drive on a connection that stores no copy of the file.
         let unread = connection(`${facet}-unread`, binding);
@@ -9479,7 +9488,7 @@ describe("Google Doc edits through a read and write Drive binding", () => {
       });
 
       it("removes the stored copy, and keeps nothing of the document just fetched, when the file leaves while it is fetched", async () => {
-        let { docs, move, refused, lookups } = twoDocs();
+        let { docs, move, refused, lookups } = watched();
         let facet = "drive-reach-left-mid-fetch";
         // A read-only connection's session has a source of its own, which fetches at its read.
         let files = connection(facet, READ_ONLY_FOLDER);
@@ -9501,7 +9510,7 @@ describe("Google Doc edits through a read and write Drive binding", () => {
       });
 
       it.each(BINDINGS)("asks Drive once, and keeps the copy, when the file moved to another folder of the binding (%s)", async (name, binding) => {
-        let { move, refused, lookups } = twoDocs(SUB);
+        let { move, refused, lookups } = watched(SUB);
         let files = connection(`drive-reach-moved-within-${name.length}`, binding);
         expect(await files.read([SUB])).toBe("Draft\n");
         let stored = await files.stored();
@@ -9516,7 +9525,7 @@ describe("Google Doc edits through a read and write Drive binding", () => {
       });
 
       it("asks nothing of other files", async () => {
-        let { drive, move, refused } = twoDocs();
+        let { drive, move, refused } = watched();
         move("doc-2", SUB);
         let files = connection("drive-reach-other-files", FOLDER);
         expect(await files.read()).toBe("Draft\n");
@@ -9542,7 +9551,7 @@ describe("Google Doc edits through a read and write Drive binding", () => {
         ["in the trash", "trashed", (drive: DriveFiles) => { drive.files.get("doc-1")!.trashed = true; }],
         ["the account cannot see", "invisible", (drive: DriveFiles) => { drive.files.delete("doc-1"); }],
       ] as const)("removes the copy of a file %s with no lookup", async (_name, reason, change) => {
-        let { drive, refused } = twoDocs();
+        let { drive, refused } = watched();
         let facet = `drive-reach-${reason}`;
         let files = connection(facet, READ_ONLY_FOLDER);
         for (let file of ["doc-1", "doc-2", "doc-2"]) await files.read([], file);
@@ -9558,7 +9567,7 @@ describe("Google Doc edits through a read and write Drive binding", () => {
       });
 
       it("removes the copy, with pending edits, of a file that left, and refuses the edit's approval while the file is away", async () => {
-        let { docs, move, refused, lookups } = twoDocs();
+        let { docs, move, refused, lookups } = watched();
         let files = connection("drive-reach-pending", FOLDER);
         let { actionId, error } = await files.call("appendText", ["More"]);
         expect(error).toBeUndefined();
@@ -9579,7 +9588,7 @@ describe("Google Doc edits through a read and write Drive binding", () => {
       });
 
       it("makes a file's pending edit again, from one fetch, when the file comes back", async () => {
-        let { docs, move, refused } = twoDocs();
+        let { docs, move, refused } = watched();
         let files = connection("drive-reach-came-back-pending", FOLDER);
         let { actionId, error } = await files.call("appendText", ["More"]);
         expect(error).toBeUndefined();
@@ -9708,34 +9717,9 @@ describe("Google Doc edits through a read and write Drive binding", () => {
                c.approved + ${DOC_COPY_APPROVAL_GRAIN_MS}, c.made, ?2, '[]', '[]', '[]'
         FROM n, doc_copy AS c WHERE c.doc = ?3`;
       const NO_ROW = { "doc_copy of the file": 0, "doc_version of the file": 0 };
-      let info: MockInstance<typeof console.info>;
-      /** The removals the connection logged, each line whole. */
-      const removals = () => info.mock.calls.map(([line]) => line as Record<string, unknown>)
-        .filter(line => String(line.event).startsWith("google.doc.copy."));
-      const evicted = (fileId: string, reason: string) => ({
-        component: "gatekeeper.google.drive.editors", vendorId: "google",
-        event: "google.doc.copy.evicted", fileId, reason,
-        message: "removed a Google Doc's stored copy",
-      });
+      const evicted = (fileId: string, reason: string) => removal("evicted", fileId, reason);
       const copies = async (files: ReturnType<typeof connection>) =>
         (await files.exec("SELECT doc FROM doc_copy ORDER BY doc")).map(row => row.doc);
-
-      /**
-       * `library()`, with a second Doc, doc-2, reading "Second", in the bound folder (`second`
-       * is its model), and the clock held in one hour.
-       */
-      function twoDocs() {
-        vi.useFakeTimers({ toFake: ["Date"] });
-        vi.setSystemTime(Date.UTC(2026, 0, 1, 10, 20));
-        info = vi.spyOn(console, "info").mockImplementation(() => {});
-        let fakes = library();
-        let second = new DocsModel();
-        second.documentId = "doc-2";
-        second.setText(MAIN_TAB, "Second");
-        fakes.drive.files.set("doc-2", { name: "Second", mimeType: DRIVE_DOC_MIME, parents: [ROOT] });
-        serveFakes([fakes.drive, docsProvider(fakes.docs, second)]);
-        return { ...fakes, second };
-      }
 
       it.each([BINDINGS[0]])("a keep that brings %s to 201 documents removes the copy read first", async (name, binding) => {
         let { docs, second } = twoDocs();
@@ -9826,7 +9810,6 @@ describe("Google Doc edits through a read and write Drive binding", () => {
         ["a read and write binding", FOLDER],
         ["a read-only connection", READ_ONLY_FOLDER],
       ] as const;
-      const START = Date.UTC(2026, 0, 1, 10, 20);
       const HOUR = DOC_COPY_APPROVAL_GRAIN_MS, DAY = 24 * HOUR;
       /** Seven days and an hour: past the expiry of a copy approved in the hour of `START`. */
       const PAST = DRIVE_DOC_COPY_EXPIRY_MS + HOUR;
@@ -9836,32 +9819,8 @@ describe("Google Doc edits through a read and write Drive binding", () => {
         doc_copy: 0, doc_md: 0, doc_result: 0, doc_run: 0, doc_seq: 0, doc_version: 0,
         "doc_copy of the file": 0, "doc_version of the file": 0,
       };
-      let info: MockInstance<typeof console.info>;
-      /** The removals the connection logged, each line whole. */
-      const removals = () => info.mock.calls.map(([line]) => line as Record<string, unknown>)
-        .filter(line => String(line.event).startsWith("google.doc.copy."));
-      const expired = (fileId: string) => ({
-        component: "gatekeeper.google.drive.editors", vendorId: "google",
-        event: "google.doc.copy.expired", fileId, reason: "unapproved",
-        message: "removed a Google Doc's stored copy",
-      });
-
-      /**
-       * `library()`, with a second Doc, doc-2, reading "Second", in the bound folder (`second`
-       * is its model), and the clock at `START`.
-       */
-      function aged() {
-        vi.useFakeTimers({ toFake: ["Date"] });
-        vi.setSystemTime(START);
-        info = vi.spyOn(console, "info").mockImplementation(() => {});
-        let fakes = library();
-        let second = new DocsModel();
-        second.documentId = "doc-2";
-        second.setText(MAIN_TAB, "Second");
-        fakes.drive.files.set("doc-2", { name: "Second", mimeType: DRIVE_DOC_MIME, parents: [ROOT] });
-        serveFakes([fakes.drive, docsProvider(fakes.docs, second), COMMENTS]);
-        return { ...fakes, second };
-      }
+      const expired = (fileId: string) => removal("expired", fileId, "unapproved");
+      const aged = () => twoDocs(ROOT, COMMENTS);
       /** A Drive that takes a comment on any file, and answers it as posted. */
       const COMMENTS: ProviderFake = {
         async handle(request) {

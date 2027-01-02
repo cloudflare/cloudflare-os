@@ -16,6 +16,7 @@ import {
   RENDER_LIMITS, type PdfDocument, type PdfRendering, type RenderedPage, type RenderRefusalReason,
   type RenderRefused,
 } from "@gadgets/pdf-renderer/api";
+import { chunkedStream } from "./byte-stream";
 import { summedInto } from "./call-metrics";
 import { FILE_CHANGED } from "./drive-file-read";
 import { PDF_MIME_TYPE } from "./drive-session";
@@ -331,8 +332,6 @@ const BANDS = 4;
  * keeps its four bands.
  */
 const DENSE_LINES = 14;
-/** Bytes of a rendered band's rows handed to its PNG at a time. */
-const BAND_STEP_BYTES = 64 * 1024;
 
 /**
  * Why a scanned PDF cannot be transcribed, in our words. It says things of the file's content
@@ -561,47 +560,30 @@ export function pdfUpload(
   read: () => Promise<ReadableStreamReadResult<Uint8Array>> = () => download.read(),
 ): { pdf: ReadableStream<Uint8Array>; whole: () => boolean } {
   let whole = false;
-  let cancelled = false;
-  let pdf = new ReadableStream<Uint8Array>({
-    async pull(controller) {
-      let chunk = await read();
-      if (cancelled) return;
-      if (chunk.done) {
-        whole = true;
-        controller.close();
-      } else {
-        controller.enqueue(chunk.value);
-      }
-    },
-    cancel: reason => {
-      cancelled = true;
-      return download.cancel(reason);
-    },
-  }, { highWaterMark: 0 });
+  let pdf = relayed(download, { read, onEnd: () => { whole = true; } });
   return { pdf, whole: () => whole };
 }
 
 /**
- * `pdf`, with each chunk shown to `onChunk` as it is read and `onEnd` called at its end, which
- * being cancelled is not. With `tally`, a request that reading `pdf` makes is summed into it,
- * whoever reads what is returned.
+ * What `reader` gives, asked for with `read` only as the result is read, with each chunk shown to
+ * `onChunk` and `onEnd` called at the end, which being cancelled is not.
  */
-function watched(
-  pdf: ReadableStream<Uint8Array>, onChunk: (chunk: Uint8Array) => void, onEnd: () => void,
-  tally?: SubserviceTally,
-): ReadableStream<Uint8Array> {
-  let reader = pdf.getReader();
+function relayed(reader: ReadableStreamDefaultReader<Uint8Array>, { read = () => reader.read(), onChunk, onEnd }: {
+  read?: () => Promise<ReadableStreamReadResult<Uint8Array>>;
+  onChunk?: (chunk: Uint8Array) => void;
+  onEnd?: () => void;
+} = {}): ReadableStream<Uint8Array> {
   let cancelled = false;
   return new ReadableStream<Uint8Array>({
     async pull(controller) {
-      let chunk = await (tally ? summedInto(tally, () => reader.read()) : reader.read());
-      // Cancelling ends a read in progress the way the PDF's own end does.
+      let chunk = await read();
+      // Cancelling ends a read in progress the way the source's own end does.
       if (cancelled) return;
       if (chunk.done) {
-        onEnd();
+        onEnd?.();
         controller.close();
       } else {
-        onChunk(chunk.value);
+        onChunk?.(chunk.value);
         controller.enqueue(chunk.value);
       }
     },
@@ -610,6 +592,19 @@ function watched(
       return reader.cancel(reason);
     },
   }, { highWaterMark: 0 });
+}
+
+/**
+ * `pdf` {@link relayed}. With `tally`, a request that reading `pdf` makes is summed into it,
+ * whoever reads what is returned.
+ */
+function watched(
+  pdf: ReadableStream<Uint8Array>, onChunk: (chunk: Uint8Array) => void, onEnd: () => void,
+  tally?: SubserviceTally,
+): ReadableStream<Uint8Array> {
+  let reader = pdf.getReader();
+  let read = tally && (() => summedInto(tally, () => reader.read()));
+  return relayed(reader, { read, onChunk, onEnd });
 }
 
 /**
@@ -1035,7 +1030,7 @@ function renderedPdf(
   /** Has the model read one band, from a PNG deflated as the request reads it. */
   let call: BandCall = ({ pixels, rows }, width, signal) => transcribeImage(ai, gatewayId, {
     mimeType: "image/png",
-    body: pngFromSamples(inSteps(pixels!), { width, height: rows },
+    body: pngFromSamples(chunkedStream(pixels!), { width, height: rows },
       { colorType: 0, bitDepth: 8, rowBytes: width, filtered: false }, MAX_IMAGE_BYTES),
   }, signal, { band: true, record: made => countCall(tally, source, "workers-ai", "vision.band", made) });
 
@@ -1638,19 +1633,6 @@ function mixedPages(
   };
 }
 
-/** `bytes` as a stream that hands them over {@link BAND_STEP_BYTES} at a time, as they are read. */
-function inSteps(bytes: Uint8Array): ReadableStream<Uint8Array> {
-  let at = 0;
-  return new ReadableStream<Uint8Array>({
-    pull(controller) {
-      let end = Math.min(bytes.byteLength, at + BAND_STEP_BYTES);
-      controller.enqueue(bytes.subarray(at, end));
-      at = end;
-      if (at === bytes.byteLength) controller.close();
-    },
-  }, { highWaterMark: 0 });
-}
-
 /**
  * The transcription of a scanned PDF's `pages`, as UTF-8 Markdown under the "### Page N" headings
  * a conversion gives, numbered as `pages` orders them. Nothing is done until it is read, and
@@ -1825,20 +1807,7 @@ export function releasedAtEnd(
 ): ReadableStream<Uint8Array> {
   let reader = text.getReader();
   void reader.closed.then(release, release);
-  let cancelled = false;
-  return new ReadableStream<Uint8Array>({
-    async pull(controller) {
-      let chunk = await reader.read();
-      // Cancelled while the text was being waited on.
-      if (cancelled) return;
-      if (chunk.done) controller.close();
-      else controller.enqueue(chunk.value);
-    },
-    cancel(reason) {
-      cancelled = true;
-      return reader.cancel(reason);
-    },
-  }, { highWaterMark: 0 });
+  return relayed(reader);
 }
 
 /**

@@ -15,12 +15,12 @@ import {
 import { buildDescription, codeSpan } from "@gadgets/gatekeeper-kit/action-description";
 import type { ActionKind } from "@gadgets/workshop-shared/gatekeeper";
 import {
-  FOLDER_MIME_TYPE, isInsufficientScope, isListableFolderNode, type DriveScopeNode,
+  FOLDER_MIME_TYPE, isInsufficientScope, type DriveScopeNode,
 } from "./drive-api";
 import { isDirectChild } from "./drive-folder-scope";
 import {
-  driveRefusal, provePath, requireWritable, sendOnce, waitWhileRefused, type DriveWritesHost,
-  type QueuedWrite, type RefusalRow,
+  destinationRefusals, driveRefusal, proveDestination, requireWritable, sendOnce, waitWhileRefused,
+  type DriveWritesHost, type QueuedWrite, type RefusalRow,
 } from "./drive-writes";
 import { obsContext } from "./observability";
 
@@ -110,7 +110,6 @@ const MOVE_REFUSALS: readonly RefusalRow[] = [
     message: "Google Drive refused this move as invalid. A folder cannot be moved into itself " +
       "or into a folder inside it.",
   },
-  { status: 403, reason: "parentNotAFolder", message: "The destination is not a folder." },
   {
     status: 404, reason: "notFound",
     message: "Google Drive no longer shows the file or the destination folder to the connected " +
@@ -125,14 +124,7 @@ const MOVE_REFUSALS: readonly RefusalRow[] = [
     status: 403, reason: "teamDriveHierarchyTooDeep",
     message: "That would nest folders deeper than a shared drive allows.",
   },
-  {
-    status: 403, reason: "teamDriveFileLimitExceeded",
-    message: "That shared drive already holds as many items as Google allows.",
-  },
-  {
-    status: 403, reason: "storageQuotaExceeded",
-    message: "There is no Drive storage left for this move.",
-  },
+  ...destinationRefusals("move"),
 ];
 
 /** Whether `entry` is a move: one queued under a move definition's name. */
@@ -149,6 +141,21 @@ export function hasPendingMove(
 ): boolean {
   return pending.some(entry =>
     isMoveEntry(entry) && fileIds.includes(entry.action.payload.fileId));
+}
+
+/**
+ * The refusal, on a folder binding, of a write whose proof at approval a move in `pending` would
+ * undo: one of its file, of a folder on the saved path to it, or of the folder it goes into, which
+ * is proved from that path. An account or file binding proves no path.
+ */
+export function moveAhead(
+  target: { fileId?: string; folderIds?: readonly string[]; toFolderId?: string },
+  pending: readonly QueuedWrite[],
+): string | undefined {
+  let { fileId, folderIds, toFolderId } = target;
+  if (!folderIds) return undefined;
+  if (hasPendingMove(fileId ? [...folderIds, fileId] : folderIds, pending)) return MOVE_WAITING;
+  return toFolderId && hasPendingMove([toFolderId], pending) ? MOVE_DESTINATION_WAITING : undefined;
 }
 
 /** Where a move's file was found, with the nodes that prove it. */
@@ -173,32 +180,21 @@ type ProvedMove =
 export async function proveMove(
   host: Pick<DriveWritesHost, "api" | "scope">, payload: DriveMoveActions["moveFile"],
 ): Promise<ProvedMove | undefined> {
-  let { fileId, fromFolderId, toFolderId, folderIds } = payload;
-  let scope = host.scope();
-  // A single-file binding holds no folder to move its file between.
-  if (scope.kind === "file") return undefined;
-
-  if (scope.kind === "account") {
-    let [file, source, destination] =
-      await host.api.getScopeNodes([fileId, fromFolderId, toFolderId]);
-    if (!file || !source || !destination) return undefined;
+  let { fileId, fromFolderId, toFolderId } = payload;
+  let account = host.scope().kind === "account";
+  let proved = await proveDestination(
+    host, payload, account ? [fileId, fromFolderId] : [fileId]);
+  if (!proved) return undefined;
+  let { destination, nodes: [file, source = proved.positioned] } = proved;
+  if (!file || !source || source.id !== fromFolderId || destination.id === source.id) {
+    return undefined;
+  }
+  if (account) {
     let parent = file.parents?.length === 1 ? file.parents[0] : undefined;
     if (parent === fromFolderId) return { at: "source", file, source, destination };
     if (parent === toFolderId) return { at: "destination", file, source, destination };
     return { at: "elsewhere" };
   }
-
-  let proved = await provePath(host, folderIds, [fileId, toFolderId]);
-  if (!proved) return undefined;
-  let { path, extras: [file, child] } = proved;
-  let source = path.at(-1);
-  if (!file || !source || source.id !== fromFolderId) return undefined;
-  // Up, into the folder the positioned one was opened from, which the path has proved; or down,
-  // into a child folder of the positioned one. Nothing above the bound root is on the path.
-  let destination = folderIds?.at(-2) === toFolderId ? path.at(-2)
-    : child && isListableFolderNode(child) && isDirectChild(child, source) ? child
-    : undefined;
-  if (!destination) return undefined;
   if (isDirectChild(file, source)) return { at: "source", file, source, destination };
   if (isDirectChild(file, destination)) return { at: "destination", file, source, destination };
   // In neither folder, or in the trash: outside what the saved path proves.

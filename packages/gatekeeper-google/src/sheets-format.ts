@@ -12,6 +12,8 @@
  * component reads as `round(component * 255)`, and a missing one as 0.
  */
 
+import { hexColor } from "./docs-table-look";
+import type { Rect } from "./sheets-model";
 import type {
   SheetBorder, SheetBorderStyle, SheetCellFormat, SheetColor, SheetNumberFormat,
 } from "./sheets-read-types";
@@ -23,12 +25,12 @@ export const THEME_COLORS: readonly string[] = [
 ];
 
 /** The border styles an agent may read and set. */
-export const BORDER_STYLES: readonly SheetBorderStyle[] = [
+const BORDER_STYLES: readonly SheetBorderStyle[] = [
   "SOLID", "SOLID_MEDIUM", "SOLID_THICK", "DOTTED", "DASHED", "DOUBLE",
 ];
 
 /** The number format types an agent may read and set. */
-export const NUMBER_FORMAT_TYPES: readonly SheetNumberFormat["type"][] = [
+const NUMBER_FORMAT_TYPES: readonly SheetNumberFormat["type"][] = [
   "TEXT", "NUMBER", "PERCENT", "CURRENCY", "DATE", "TIME", "DATE_TIME", "SCIENTIFIC",
 ];
 
@@ -80,6 +82,14 @@ export type RestGridRange = {
   startColumnIndex?: number;
   endColumnIndex?: number;
 };
+
+/** A `GridRange` as a rectangle, whose end is `Infinity` where Google leaves it unbounded. */
+export function rectOf(range: RestGridRange | undefined): Rect {
+  return {
+    startRow: range?.startRowIndex ?? 0, endRow: range?.endRowIndex ?? Infinity,
+    startColumn: range?.startColumnIndex ?? 0, endColumn: range?.endColumnIndex ?? Infinity,
+  };
+}
 
 /** One sheet of a `spreadsheets.get` or `spreadsheets:getByDataFilter` answer with grid data. */
 export type RestFormatSheet = {
@@ -137,23 +147,15 @@ export const DEFAULT_ROW_HEIGHT = 21;
 export const DEFAULT_COLUMN_WIDTH = 100;
 
 /** Whether `color` is `#rrggbb` or a theme colour's name. */
-export function isSheetColor(color: unknown): color is SheetColor {
-  return typeof color === "string" && (HEX_COLOR.test(color) || THEME_COLORS.includes(color));
-}
-
-function hexByte(component: number | undefined): string {
-  return Math.round(Math.min(Math.max(component ?? 0, 0), 1) * 255).toString(16).padStart(2, "0");
-}
-
-function hex(color: RestColor): SheetColor {
-  return `#${hexByte(color.red)}${hexByte(color.green)}${hexByte(color.blue)}`;
+export function isSheetColor(color: SheetColor): boolean {
+  return HEX_COLOR.test(color) || THEME_COLORS.includes(color);
 }
 
 /** A colour as an agent reads it: the style's when there is one, else the legacy colour's. */
 export function sheetColor(style?: RestColorStyle, legacy?: RestColor): SheetColor | undefined {
   if (style?.themeColor !== undefined && THEME_COLORS.includes(style.themeColor)) return style.themeColor;
-  if (style?.rgbColor) return hex(style.rgbColor);
-  return legacy ? hex(legacy) : undefined;
+  if (style?.rgbColor) return hexColor(style.rgbColor);
+  return legacy ? hexColor(legacy) : undefined;
 }
 
 /** `color` as Sheets' `ColorStyle`, each RGB component `n / 255`. */

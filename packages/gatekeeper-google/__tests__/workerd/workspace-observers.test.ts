@@ -3,30 +3,23 @@
 // addObserver() still enforces. Google is faked at the fetch layer, answering each file lookup by
 // the caller's token, and the observers' accounts are real UserAccounts.
 
-import {env} from "cloudflare:workers";
 import {runInDurableObject} from "cloudflare:test";
 import {afterEach, describe, expect, it, vi} from "vitest";
+import type {GoogleDocGatekeeperImplProps} from "../../src/docs";
 import type {GoogleDriveSession} from "../../src/drive-types";
-import {GatekeeperUserImpl} from "../../src/google";
+import {GatekeeperUserImpl, type GoogleDriveGatekeeperImplProps} from "../../src/google";
 import {
   DRIVE_WRITES_GRANT, GOOGLE_DRIVE_RESOURCE, resourceUrlPatternsToOAuthScopes,
 } from "../../src/resources";
+import type {GoogleSheetsGatekeeperImplProps} from "../../src/sheets";
+import type {GoogleSlidesGatekeeperImplProps} from "../../src/slides";
 import {docsGetResponse} from "../docs-fields";
+import {batchAnswer, batchIds, DOC_MIME, FOLDER_MIME, SHEET_MIME, SLIDES_MIME} from "../drive-files";
 import {presentation, shape, slide, text} from "../slides-fixture";
-import type {TestHooks, UserAccount, WorkspaceBinding} from "./worker";
-
-const testEnv = env as unknown as {
-  GoogleDocGatekeeperImpl: DurableObjectNamespace;
-  UserAccount: DurableObjectNamespace<UserAccount>;
-  TestHooks: DurableObjectNamespace<TestHooks>;
-};
+import {connectAccount, expectSixAtOnce, holdGoogle, json, testEnv} from "./connected-account";
+import type {TestFacet, TestHooks, UserAccount} from "./worker";
 
 const OWNER_TOKEN = "owner-token";
-
-const DOC_MIME = "application/vnd.google-apps.document";
-const SHEET_MIME = "application/vnd.google-apps.spreadsheet";
-const SLIDES_MIME = "application/vnd.google-apps.presentation";
-const FOLDER_MIME = "application/vnd.google-apps.folder";
 
 const DOC = "doc-1";
 const SHEET = "sheet-1";
@@ -39,9 +32,6 @@ const OPEN = "open-folder";
 const RESTRICTED = "restricted-file";
 /** A file its viewers can download. */
 const REPORT = "report-file";
-
-const json = (value: unknown, status = 200) =>
-  new Response(JSON.stringify(value), {status, headers: {"Content-Type": "application/json"}});
 
 type FileNode = {
   id: string;
@@ -119,27 +109,6 @@ const OWNER_PERMISSION = {
   permissionDetails: [{permissionType: "file", role: "owner", inherited: false}],
 };
 
-/** One multipart `files.get` batch answer: each requested file, or a 404 for one not visible. */
-function batchResponse(ids: string[], visible: (id: string) => FileNode | undefined): Response {
-  const boundary = "workspace_batch";
-  const parts = ids.map((id, index) => {
-    const node = visible(id);
-    return [
-      `--${boundary}`,
-      "Content-Type: application/http",
-      `Content-ID: <response-item-${index}>`,
-      "",
-      node ? "HTTP/1.1 200 OK" : "HTTP/1.1 404 Not Found",
-      "Content-Type: application/json",
-      "",
-      node ? JSON.stringify(node) : JSON.stringify({error: {code: 404, message: "File not found"}}),
-    ].join("\r\n");
-  });
-  return new Response(`${parts.join("\r\n")}\r\n--${boundary}--\r\n`, {
-    headers: {"Content-Type": `multipart/mixed; boundary=${boundary}`},
-  });
-}
-
 /** Every file Drive holds; the owner can open each. */
 const FILES: Record<string, FileNode> = {
   [DOC]: {id: DOC, name: "Plan", mimeType: DOC_MIME, trashed: false},
@@ -192,11 +161,10 @@ function workspaceBackend(): WorkspaceBackend {
     const observer = token !== OWNER_TOKEN;
     if (url.hostname === "oauth2.googleapis.com" && url.pathname === "/revoke") return json({});
     if (url.pathname === "/batch/drive/v3") {
-      const ids = [...String(init.body).matchAll(/GET \/drive\/v3\/files\/([^?]+)\?/g)]
-        .map(match => decodeURIComponent(match[1]));
+      const ids = batchIds(String(init.body));
       if (observer) state.lookups.push(...ids.map(id => `${token} drive ${id}`));
       if (state.failing.has(token)) return json({error: {code: 500, message: "Backend error"}}, 500);
-      return batchResponse(ids, id => visible(token, id));
+      return batchAnswer(ids.map(id => visible(token, id)));
     }
     if (/^\/drive\/v3\/files\/[^/]+\/comments$/.test(url.pathname)) return json({comments: []});
     if (/^\/drive\/v3\/files\/[^/]+\/permissions$/.test(url.pathname)) {
@@ -246,49 +214,44 @@ function workspaceBackend(): WorkspaceBackend {
   return {state, fetch: fetchImpl};
 }
 
+type WorkspaceProps = {
+  doc: GoogleDocGatekeeperImplProps;
+  sheets: GoogleSheetsGatekeeperImplProps;
+  slides: GoogleSlidesGatekeeperImplProps;
+  drive: GoogleDriveGatekeeperImplProps;
+};
+const GATEKEEPER = {
+  doc: "GoogleDocGatekeeperImpl", sheets: "GoogleSheetsGatekeeperImpl",
+  slides: "GoogleSlidesGatekeeperImpl", drive: "GoogleDriveGatekeeperImpl",
+};
 type Ownerless<P> = P extends {userObjectId: string} ? Omit<P, "userObjectId"> : P;
 /** What a binding of `K` is made with, less the owner's account, which the harness supplies. */
-type Scope<K extends WorkspaceBinding["kind"]> = Ownerless<Extract<WorkspaceBinding, {kind: K}>["props"]>;
-type PropsOf<K extends WorkspaceBinding["kind"]> = Extract<WorkspaceBinding, {kind: K}>["props"];
+type Scope<K extends keyof WorkspaceProps> = Ownerless<WorkspaceProps[K]>;
 
 /** A binding of `kind` over `scope`, whose owner's account holds `ownerGrants`: none unless given. */
-function workspaceHarness<K extends WorkspaceBinding["kind"]>(
+function workspaceHarness<K extends keyof WorkspaceProps>(
     backend: WorkspaceBackend, kind: K, scope: Scope<K>, ownerGrants?: string[],
 ) {
   vi.stubGlobal("fetch", async (input: string | URL | Request, init: RequestInit = {}) =>
     backend.fetch(new URL(typeof input === "string" || input instanceof URL ? input : input.url), init));
   const name = `workspace-test-${crypto.randomUUID()}`;
   const hook = testEnv.TestHooks.get(testEnv.TestHooks.idFromName(name));
-  // A facet's ID only names its storage, so one namespace serves every kind.
-  const id = testEnv.GoogleDocGatekeeperImpl.idFromName(name).toString();
-  const facetName = `${kind}-${name}`;
   const queueId = `queue-${name}`;
   /** A connected Google account whose stored access token is `token`, with any `resources` granted. */
-  const account = async (token: string, resources?: string[]): Promise<string> => {
-    const accountId = testEnv.UserAccount.idFromName(`${name}-${token}`);
-    await runInDurableObject(testEnv.UserAccount.get(accountId), (_instance: unknown, state: DurableObjectState) => {
-      state.storage.kv.put("refreshToken", `${token}-refresh`);
-      state.storage.kv.put("accessToken", {token, expires: new Date(Date.now() + 3_600_000)});
-      if (resources) {
-        state.storage.kv.put("grantedResources", resources);
-        state.storage.kv.put("grantedScopes", resourceUrlPatternsToOAuthScopes(resources));
-      }
+  const account = (token: string, resources?: string[]) =>
+    connectAccount(`${name}-${token}`, token, resources && {
+      grantedResources: resources, grantedScopes: resourceUrlPatternsToOAuthScopes(resources),
     });
-    return accountId.toString();
-  };
   const unowned = scope as object;
-  const binding = account(OWNER_TOKEN, ownerGrants).then(userObjectId =>
-    ({kind, props: "creation" in unowned ? unowned : {userObjectId, ...unowned}}) as WorkspaceBinding);
-  const propsOf = async <B extends WorkspaceBinding["kind"]>(expected: B): Promise<PropsOf<B>> => {
-    const bound = await binding;
-    if (bound.kind !== expected) throw new Error(`This harness binds ${bound.kind}, not ${expected}.`);
-    return bound.props as PropsOf<B>;
-  };
+  const facet = account(OWNER_TOKEN, ownerGrants).then((userObjectId): TestFacet => ({
+    gatekeeper: GATEKEEPER[kind], facetName: `${kind}-${name}`,
+    props: "creation" in unowned ? unowned : {userObjectId, ...unowned},
+  }));
   return {
-    docSession: async () => hook.openDocSession(facetName, id, await propsOf("doc"), queueId),
-    sheetsSession: async () => hook.openSheetsSession(facetName, id, await propsOf("sheets"), queueId),
-    slidesSession: async () => hook.openSlidesSession(facetName, id, await propsOf("slides"), queueId),
-    driveSession: async () => hook.openDriveSession(facetName, id, await propsOf("drive"), queueId),
+    docSession: async () => hook.openDocSession(await facet, queueId),
+    sheetsSession: async () => hook.openSheetsSession(await facet, queueId),
+    slidesSession: async () => hook.openSlidesSession(await facet, queueId),
+    driveSession: async () => hook.openDriveSession(await facet, queueId),
     /**
      * An observer's account, which Google lets open `files`, holding a Drive grant only with
      * `drive`, and able to comment on those files unless `canComment` is false, and to share them
@@ -307,9 +270,9 @@ function workspaceHarness<K extends WorkspaceBinding["kind"]>(
       testEnv.UserAccount.get(testEnv.UserAccount.idFromName(`${name}-${OWNER_TOKEN}`)),
       (instance: UserAccount) => instance.revoke()),
     addObserver: async (observerId: string, userObjectId: string) =>
-      hook.workspaceAddObserver(facetName, id, await binding, queueId, observerId, userObjectId),
+      hook.addObserver(await facet, observerId, userObjectId, queueId),
     verify: async (observers: Array<{id: string; userObjectId: string}>, subresources: string[]) =>
-      hook.workspaceVerifyObserverAccess(facetName, id, await binding, observers, subresources),
+      hook.verifyObserverAccess(await facet, observers, subresources),
     observations: async (): Promise<Observation[]> => {
       const {observations} = await runInDurableObject(hook, (instance: TestHooks) => instance.readQueue(queueId));
       return observations as Observation[];
@@ -633,6 +596,26 @@ describe("Drive, Docs, Sheets and Slides verifyObserverAccess", () => {
 
     backend.state.stalled.clear();
     expect(await doc.verify(observers, [`docs/document/${DOC}`])).toEqual({allowedObserverIds: ["reader"]});
+  });
+
+  it("checks six native files at a time", async () => {
+    const drive = workspaceHarness(workspaceBackend(), "drive", {scope: {kind: "account"}});
+    const observers = [{id: "reader", userObjectId: await drive.observer("reader-token", [])}];
+    const docs = Array.from({length: 8}, (_, i) => `docs/document/other-doc-${i}`);
+
+    await expectSixAtOnce(url => url.hostname === "docs.googleapis.com", () => drive.verify(observers, docs));
+  });
+
+  it("reports one native file's failed check while another's is unanswered", async () => {
+    const backend = workspaceBackend();
+    const drive = workspaceHarness(backend, "drive", {scope: {kind: "account"}});
+    const observers = [{id: "reader", userObjectId: await drive.observer("reader-token", [DOC, SHEET])}];
+    backend.state.refusals.set("reader-token", "ACCESS_TOKEN_SCOPE_INSUFFICIENT");
+    const held = holdGoogle(url => url.hostname === "docs.googleapis.com");
+
+    await expect(drive.verify(observers, [`docs/document/${DOC}`, `sheets/spreadsheet/${SHEET}`]))
+      .rejects.toThrow(/http=403/);
+    expect(held).toHaveLength(1);
   });
 
   it("fails the whole call when Drive cannot tell", async () => {

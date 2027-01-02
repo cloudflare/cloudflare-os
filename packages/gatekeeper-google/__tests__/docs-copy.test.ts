@@ -9,8 +9,8 @@ import {
 import type { GoogleDocsTab } from "../src/docs-api";
 import {
   DOC_COPY_EXPIRY_PASS_KEY, DRIVE_DOC_COPY_EXPIRY_MS, driveDocCopies, DriveDocCopyLimits,
-  inHandDocCopies, lazyDocStore, removeUnreadDocCopyKeys, storedDocCopy,
-  StoredDocCopy, storedIn, unkeptDocCopy,
+  lazyDocStore, removeUnreadDocCopyKeys, storedDocCopy,
+  StoredDocCopy, unkeptDocCopy,
   type DocCopy, type HeldDocCopy, type StoredDocCopyOptions,
 } from "../src/docs-copy";
 import { docEditKey, docEditResult, type DocEdit } from "../src/docs-replay";
@@ -57,7 +57,7 @@ const named = (...ids: string[]): GoogleDocsTab[] =>
 /** Tab `tabId` of a stored copy, decoded; `undefined` for none, and for no copy. */
 function tabIn(copy: DocCopy | undefined, tabId: string): GoogleDocsTab | undefined {
   let version = copy?.tab(tabId);
-  return copy && version && storedIn(copy).store.tab(version);
+  return copy && version && copy.stored.store.tab(version);
 }
 /** Every tab of a copy, in order, or `undefined` when the copy serves one of them no more. */
 const whole = (held: HeldDocCopy | undefined): GoogleDocsTab[] | undefined => {
@@ -1470,7 +1470,6 @@ describe("a view of a stored copy", () => {
     expect(() => copy.markdown(version)).toThrow(DOC_COPY_UNREADABLE);
     expect(() => copy.runs(version)).toThrow(DOC_COPY_UNREADABLE);
     expect(docStoreCost.runsDecoded).toBe(runsDecoded);
-    expect(storedIn(copy)).toBe(copy.stored);
     store.sweep(DOC, { edits: [], roots: [] });
     expect(storage.rows()).toEqual(before);
   });
@@ -1777,92 +1776,6 @@ describe("driveDocCopies", () => {
   });
 });
 
-describe("inHandDocCopies", () => {
-  it("reads a document in hand: its outline and its tabs", () => {
-    let document = toKeep(1, ["one", "two"]);
-    let copy = inHandDocCopies().keep(document)!;
-    expect(copy.outline).toEqual(document.tabs.map(tab => tab.identity));
-    // A handle made of the tab in hand, which names no stored version.
-    expect(copy.tab("t.0")).toEqual({
-      ...document.tabs[0].identity, id: "t.0", doc: "", exact: false, writeMarkers: [],
-      bodyEndIndex: pruneTab(fetched("one")[0]).body.content.at(-1)!.endIndex,
-    });
-    expect(copy.outline.map(({ tabId }) => copy.markdown(copy.tab(tabId)!))).toEqual(["one\n", "two\n"]);
-    expect(copy.tab("t.other")).toBeUndefined();
-    expect(copy.held()).toBe(true);
-    expect(copy.stored).toBeUndefined();
-    expect(() => storedIn(copy)).toThrow("read in hand");
-    copy.sweep();
-  });
-
-  it("keeps no rendering of a tab in hand", () => {
-    let copy = inHandDocCopies().keep(toKeep(1, ["one"]))!;
-    let { runsDecoded, runsRendered } = docStoreCost;
-    copy.markdown(copy.tab("t.0")!);
-    copy.markdown(copy.tab("t.0")!);
-    // The tab is one run: each read decodes it from the held bytes and renders it.
-    expect(docStoreCost.runsDecoded - runsDecoded).toBe(2);
-    expect(docStoreCost.runsRendered - runsRendered).toBe(2);
-  });
-
-  it("reads of a tab in hand the writes it is marked with", () => {
-    let marked: GoogleDocsTab = {
-      ...tabOf("t.marked", "marked"),
-      namedRanges: {
-        "gadgets-write-first": { namedRanges: [
-          { namedRangeId: "range.1", name: "gadgets-write-first" },
-          { namedRangeId: "range.2", name: "gadgets-write-first" },
-        ] },
-        "gadgets-write-second": { namedRanges: [
-          { namedRangeId: "range.3", name: "gadgets-write-second" },
-        ] },
-      },
-    };
-    let copy = inHandDocCopies().keep(inHandDocCopies().hold(
-      { documentId: DOC, title: "Plan", revisionId: "r1", tabs: [marked, tabOf("t.plain", "plain")] }, 1))!;
-
-    expect(copy.tab("t.marked")?.writeMarkers).toEqual([
-      { writeId: "first", id: "range.1" },
-      { writeId: "first", id: "range.2" },
-      { writeId: "second", id: "range.3" },
-    ]);
-    expect(copy.tab("t.plain")?.writeMarkers).toEqual([]);
-  });
-
-  it("answers the same copy for a trial, an unkept and a kept document, and stores nothing", () => {
-    let storage = fakeDocStorage();
-    let store = new DocStore(storage);
-    let statements = storage.statements();
-    let rows = storage.rows();
-    let copies = inHandDocCopies();
-    let document = toKeep(1, ["one"]);
-    // The same document as Google answers it, for the copy that is read off the answer.
-    let answer = { documentId: DOC, title: "Plan", revisionId: "r1", tabs: fetched("one") };
-    let { content } = answer.tabs[0].body;
-    let views = [
-      copies.unkept(document), copies.keep(document, "f1")!, copies.trial(document, copy => copy),
-      copies.tryFetched(answer, 1, copy => copy),
-    ];
-    // The answer was emptied as it was read: the copy holds its runs' bytes, not the answer.
-    expect(answer.tabs).toEqual([undefined]);
-    expect(content).toEqual(content.map(() => undefined));
-    expect(content).not.toEqual([]);
-    for (let view of views) {
-      expect(view.markdown(view.tab("t.0")!)).toBe("one\n");
-      expect(view.held()).toBe(true);
-      view.sweep();
-    }
-    copies.approvedUnder("f1");
-    copies.wrote();
-    copies.sweep();
-    copies.tend();
-    // A store beside it is asked nothing.
-    expect(storage.statements()).toEqual(statements);
-    expect(storage.rows()).toEqual(rows);
-    expect(store.head(DOC)).toBeUndefined();
-  });
-});
-
 /** The body of the `at`-th tab of a document of one tab per text, as it is stored. */
 const bodyOf = (at: number, ...texts: string[]) => kept(...texts)[at].body.content;
 
@@ -1895,19 +1808,6 @@ describe("a copy's runs", () => {
     expect(store.head(DOC)).toBeUndefined();
   });
 
-  it("a copy read in hand decodes its held tab's runs", () => {
-    let copy = inHandDocCopies().keep(toKeep(1, ["one", "two"]))!;
-    let version = copy.tab("t.1")!;
-    let { runsDecoded } = docStoreCost;
-
-    expect([...copy.runs(version)].flat()).toEqual(bodyOf(1, "one", "two"));
-    expect([...copy.runs(version)].flat()).toEqual(bodyOf(1, "one", "two"));
-
-    // The tab is one run, decoded from the held bytes at each read: none is kept.
-    expect(docStoreCost.runsDecoded - runsDecoded).toBe(2);
-    expect(() => copy.runs({ ...version, tabId: "t.other" })).toThrow(new Error(DOC_COPY_UNREADABLE));
-  });
-
   /** Every tab of every recording, with fields the copy does not keep, as Google sends a tab. */
   const RECORDED_TABS = readFixtures()
     .flatMap(({ before, steps }) => [before, ...steps.map(step => step.after)])
@@ -1918,35 +1818,27 @@ describe("a copy's runs", () => {
     let compared = 0, found = 0;
     let tabs = [...QUOTED_TABS, ...RECORDED_TABS.map(tab => ({ tab, quotes: [] }))];
     for (let [index, { tab, quotes }] of tabs.entries()) {
-      // A document of its own for each reading: it is emptied as it is read.
-      let held = () => heldDoc(DOC, fetchedDoc(
+      // A document of its own: it is emptied as it is read.
+      let held = heldDoc(DOC, fetchedDoc(
         { documentId: DOC, title: "Plan", revisionId: `r${index}`, tabs: [structuredClone(tab)] }, index + 1));
-      let copies: [string, (use: (copy: DocCopy) => void) => void][] = [
-        ["a stored copy", use => use(storedDocCopy(store, DOC, store.keep(DOC, held(), NONE)))],
-        ["a copy in hand", use => use(inHandDocCopies().keep(held())!)],
-      ];
       let sample = [...new Set([...quotes, ...drawnQuotes(tab, diceOf(104_729 + index), QUOTE_DRAWS)])];
       // The search of the tab whole, over the tab as Google sent it.
       let searches = sample.flatMap(quote => [false, true].map(wholeChips => ({
         quote, wholeChips, expected: outcome(() => locateQuoteWhole(tab, quote, { wholeChips })),
       })));
       found += searches.filter(({ expected }) => typeof expected !== "string").length;
-      for (let [name, reading] of copies) {
-        reading(copy => {
-          let saved = savedDoc(copy);
-          for (let { quote, wholeChips, expected } of searches) {
-            let answered = outcome(() => saved.locate(tab.tabId, quote, { wholeChips }));
-            if (JSON.stringify(answered) !== JSON.stringify(expected)) {
-              expect(answered, `${JSON.stringify(quote)} in tab ${index} through ${name}, ` +
-                `wholeChips ${wholeChips}`).toEqual(expected);
-            }
-            compared++;
-          }
-        });
+      let saved = savedDoc(storedDocCopy(store, DOC, store.keep(DOC, held, NONE)));
+      for (let { quote, wholeChips, expected } of searches) {
+        let answered = outcome(() => saved.locate(tab.tabId, quote, { wholeChips }));
+        if (JSON.stringify(answered) !== JSON.stringify(expected)) {
+          expect(answered, `${JSON.stringify(quote)} in tab ${index}, wholeChips ${wholeChips}`)
+            .toEqual(expected);
+        }
+        compared++;
       }
     }
 
-    expect(compared).toBeGreaterThan(5_000);
+    expect(compared).toBeGreaterThan(2_500);
     expect(found).toBeGreaterThan(1_000);
   });
 });

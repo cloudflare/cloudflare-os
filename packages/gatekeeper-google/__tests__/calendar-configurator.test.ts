@@ -7,7 +7,7 @@ import type {
   CalendarConfiguratorRpc, CalendarConfiguratorValues, ConfiguratorOption,
 } from "../src/configurator/calendar-configurator-types";
 import { GOOGLE_CALENDAR_RESOURCE, parseResourceUrl } from "../src/resources";
-import { nodes } from "./configurator-tree";
+import { answered, nodes } from "./configurator-tree";
 
 vi.mock("@gadgets/configurator-ui", () => ({
   h: (component: unknown, props: unknown, ...children: unknown[]) => ({
@@ -31,10 +31,6 @@ type Spec = {
     setValues(patch: Partial<CalendarConfiguratorValues>): void;
     ui: CalendarConfiguratorRpc;
   }): unknown;
-};
-
-const answered = async () => {
-  for (let turn = 0; turn < 10; turn++) await Promise.resolve();
 };
 
 const CALENDARS: ConfiguratorOption[] = [

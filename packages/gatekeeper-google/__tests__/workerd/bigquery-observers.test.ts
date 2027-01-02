@@ -2,22 +2,13 @@
 // subresources, how verifyObserverAccess() answers for them, and what addObserver() still enforces.
 // BigQuery is faked at the fetch layer, answering each dataset lookup by the caller's token.
 
-import {env} from "cloudflare:workers";
 import {runInDurableObject} from "cloudflare:test";
 import {afterEach, describe, expect, it, vi} from "vitest";
-import type {BigQueryGatekeeperImpl, BigQueryGatekeeperImplProps} from "../../src/google";
-import type {TestHooks} from "./worker";
-
-const testEnv = env as unknown as {
-  BigQueryGatekeeperImpl: DurableObjectNamespace<BigQueryGatekeeperImpl>;
-  UserAccount: DurableObjectNamespace;
-  TestHooks: DurableObjectNamespace<TestHooks>;
-};
+import type {BigQueryGatekeeperImplProps} from "../../src/google";
+import {connectAccount, expectSixAtOnce, holdGoogle, json, testEnv} from "./connected-account";
+import type {TestFacet, TestHooks} from "./worker";
 
 const OWNER_TOKEN = "owner-token";
-
-const json = (value: unknown, status = 200) =>
-  new Response(JSON.stringify(value), {status, headers: {"Content-Type": "application/json"}});
 
 type TableRef = {projectId: string; datasetId: string; tableId: string};
 
@@ -126,39 +117,33 @@ function bigQueryHarness(
     backend.fetch(new URL(typeof input === "string" || input instanceof URL ? input : input.url), init));
   const name = `bigquery-test-${crypto.randomUUID()}`;
   const hook = testEnv.TestHooks.get(testEnv.TestHooks.idFromName(name));
-  const id = testEnv.BigQueryGatekeeperImpl.idFromName(name).toString();
-  const facetName = `bigquery-${name}`;
   const queueId = `queue-${name}`;
   /** A connected Google account whose stored access token is `token`. */
-  const account = async (token: string): Promise<string> => {
-    const accountId = testEnv.UserAccount.idFromName(`${name}-${token}`);
-    await runInDurableObject(testEnv.UserAccount.get(accountId), (_instance: unknown, state: DurableObjectState) => {
-      state.storage.kv.put("refreshToken", `${token}-refresh`);
-      state.storage.kv.put("accessToken", {token, expires: new Date(Date.now() + 3_600_000)});
-    });
-    return accountId.toString();
-  };
-  const props = account(OWNER_TOKEN).then(async userObjectId => {
-    const bindingProps: BigQueryGatekeeperImplProps = {userObjectId, ...scope};
-    await hook.bigQueryStartSession(facetName, id, bindingProps, queueId);
-    return bindingProps;
-  });
+  const account = (token: string) => connectAccount(`${name}-${token}`, token);
+  const facet = account(OWNER_TOKEN).then((userObjectId): TestFacet => ({
+    gatekeeper: "BigQueryGatekeeperImpl", facetName: `bigquery-${name}`,
+    props: {userObjectId, ...scope} satisfies BigQueryGatekeeperImplProps,
+  }));
   return {
-    session: async () => hook.openBigQuerySession(facetName, id, await props, queueId),
-    describe: async () => hook.bigQueryDescribe(facetName, id, await props),
+    session: async () => hook.openBigQuerySession(await facet, queueId),
+    describe: async () => hook.describe(await facet),
     /** An observer's account, which BigQuery lets open `datasets` (each `project/dataset`). */
     observer: (token: string, datasets: string[]): Promise<string> => {
       backend.state.access.set(token, datasets);
       return account(token);
     },
     addObserver: async (observerId: string, userObjectId: string) =>
-      hook.bigQueryAddObserver(facetName, id, await props, queueId, observerId, userObjectId),
+      hook.addObserver(await facet, observerId, userObjectId, queueId),
     verify: async (observers: Array<{id: string; userObjectId: string}>, subresources: string[]) =>
-      hook.bigQueryVerifyObserverAccess(facetName, id, await props, observers, subresources),
+      hook.verifyObserverAccess(await facet, observers, subresources),
     recordLegacyDataset: async (encoded: string) =>
-      hook.bigQueryApplyStorage(facetName, id, await props, [{
+      hook.applyStorage(await facet, [{
         kind: "put", key: `observedDataset:${encoded}`, value: "observed",
       }]),
+    /** How often every stub of the queue, the gatekeeper's copy included, has been let go. */
+    letGo: async () => {
+      return (await runInDurableObject(hook, (instance: TestHooks) => instance.readQueue(queueId))).disposals;
+    },
     observations: async (): Promise<Observation[]> => {
       const {observations} = await runInDurableObject(hook, (instance: TestHooks) => instance.readQueue(queueId));
       return observations as Observation[];
@@ -176,6 +161,16 @@ function bigQueryHarness(
 
 afterEach(() => {
   vi.unstubAllGlobals();
+});
+
+it("lets go of the approval queue with the BigQuery session", async () => {
+  const bigQuery = bigQueryHarness(bigQueryBackend(), {scopedProjectId: "proj"});
+  {
+    using session = await bigQuery.session();
+    await session.getProject();
+    expect(await bigQuery.letGo()).toBe(0);
+  }
+  await vi.waitFor(async () => expect(await bigQuery.letGo()).toBe(1));
 });
 
 describe("BigQuery observations", () => {
@@ -399,6 +394,37 @@ describe("BigQuery addObserver", () => {
     backend.state.refusals.set("analyst-token proj/sales", {status: 403, reason: "rateLimitExceeded"});
 
     await expect(bigQuery.addObserver("analyst", analyst)).rejects.toThrow(/http=403.*rateLimitExceeded/);
+  });
+
+  it("names the dataset refused, not another it checked", async () => {
+    const bigQuery = bigQueryHarness(bigQueryBackend(), {scopedProjectId: "proj"});
+    await bigQuery.recordLegacyDataset("proj/sales");
+    await bigQuery.recordLegacyDataset("proj/web");
+
+    await expect(bigQuery.addObserver("analyst", await bigQuery.observer("analyst-token", ["proj/sales"])))
+      .rejects.toThrow("does not have access to the BigQuery dataset `proj.web`");
+  });
+
+  it("checks six recorded datasets at a time", async () => {
+    const bigQuery = bigQueryHarness(bigQueryBackend(), {scopedProjectId: "proj"});
+    const datasets = Array.from({length: 8}, (_, i) => `proj/d${i}`);
+    for (const dataset of datasets) await bigQuery.recordLegacyDataset(dataset);
+    const analyst = await bigQuery.observer("analyst-token", datasets);
+
+    await expectSixAtOnce(url => url.pathname.includes("/datasets/"), () => bigQuery.addObserver("analyst", analyst));
+  });
+
+  it("reports one recorded dataset's failed check while another's is unanswered", async () => {
+    const backend = bigQueryBackend();
+    const bigQuery = bigQueryHarness(backend, {scopedProjectId: "proj"});
+    await bigQuery.recordLegacyDataset("proj/sales");
+    await bigQuery.recordLegacyDataset("proj/web");
+    const analyst = await bigQuery.observer("analyst-token", ["proj/sales", "proj/web"]);
+    backend.state.refusals.set("analyst-token proj/web", {status: 403, reason: "rateLimitExceeded"});
+    const held = holdGoogle(url => url.pathname.endsWith("/datasets/sales"));
+
+    await expect(bigQuery.addObserver("analyst", analyst)).rejects.toThrow(/http=403.*rateLimitExceeded/);
+    expect(held).toHaveLength(1);
   });
 });
 

@@ -151,8 +151,12 @@ export type LiveCalendarEvent = CalendarEvent & {
   etag?: string;
 };
 
-export function encodeCalendarId(calendarId: string): string {
-  return encodeURIComponent(calendarId);
+function eventsPath(calendarId: string): string {
+  return `/calendars/${encodeURIComponent(calendarId)}/events`;
+}
+
+function eventPath(calendarId: string, eventId: string): string {
+  return `${eventsPath(calendarId)}/${encodeURIComponent(eventId)}`;
 }
 
 function calendarTimeFromGoogle(value: GoogleCalendarTime | undefined): CalendarTime {
@@ -176,10 +180,7 @@ function calendarTimeToGoogle(value: CalendarTime): GoogleCalendarTime {
   };
 }
 
-export function calendarEventFromGoogle(
-  event: GoogleCalendarEvent,
-  opts?: { includeDescriptions?: boolean; pending?: boolean },
-): CalendarEvent {
+function calendarEventFromGoogle(event: GoogleCalendarEvent, includeDescriptions = true): CalendarEvent {
   return {
     id: event.id,
     title: event.summary ?? "(no title)",
@@ -187,21 +188,17 @@ export function calendarEventFromGoogle(
     end: calendarTimeFromGoogle(event.end),
     status: event.status ?? "confirmed",
     ...(event.location ? { location: event.location } : {}),
-    ...(opts?.includeDescriptions && event.description ? { description: event.description } : {}),
+    ...(includeDescriptions && event.description ? { description: event.description } : {}),
     ...(event.attendees ? { attendees: event.attendees } : {}),
     ...(event.htmlLink ? { htmlLink: event.htmlLink } : {}),
     ...(event.transparency ? { transparency: event.transparency } : {}),
     ...(event.visibility ? { visibility: event.visibility } : {}),
     ...(event.colorId ? { colorId: event.colorId } : {}),
     ...(event.recurringEventId ? { recurringEventId: event.recurringEventId } : {}),
-    ...(opts?.pending ? { pending: true } : {}),
   };
 }
 
-export function googleEventFromDraft(event: CalendarEventDraft): Partial<GoogleCalendarEvent> & {
-  start: GoogleCalendarTime;
-  end: GoogleCalendarTime;
-} {
+function googleEventFromDraft(event: CalendarEventDraft): Partial<GoogleCalendarEvent> {
   return {
     summary: event.title,
     start: calendarTimeToGoogle(event.start),
@@ -272,21 +269,23 @@ export class GoogleCalendarApiError extends Error {
   }
 }
 
+function isNotFound(error: unknown): boolean {
+  return error instanceof GoogleCalendarApiError && error.status === 404;
+}
+
 export class GoogleCalendarApi {
   constructor(private getAccessToken: AccessTokenProvider) {}
 
-  async #fetch<T>(path: string, init?: RequestInit): Promise<T> {
-    // Built from the caller's headers so anything they set wins; these are only defaults. Note a
-    // plain `{...init?.headers}` would silently drop everything if a caller passed a Headers.
-    let headers = new Headers(init?.headers);
-    if (!headers.has("Accept")) headers.set("Accept", "application/json");
-    if (init?.body && !headers.has("Content-Type")) {
-      headers.set("Content-Type", "application/json");
-    }
-
+  async #fetch<T>(
+      path: string,
+      init: {method?: string; body?: unknown; headers?: Record<string, string>} = {}): Promise<T> {
+    let {method, body, headers} = init;
     let response = await fetchWithAuthRetry(`${CALENDAR_API_BASE}${path}`, {
-      ...init,
-      headers,
+      method,
+      headers: {
+        Accept: "application/json", ...(body ? { "Content-Type": "application/json" } : {}), ...headers,
+      },
+      ...(body ? { body: JSON.stringify(body) } : {}),
     }, this.getAccessToken);
 
     if (!response.ok) {
@@ -335,13 +334,14 @@ export class GoogleCalendarApi {
    * can't open it.
    */
   async getCalendar(calendarId: string, {listedOnly = false} = {}): Promise<GoogleCalendarInfo> {
-    let id = encodeCalendarId(calendarId);
-    let cal = await this.#fetch<GoogleCalendarInfo>(`/users/me/calendarList/${id}`).catch(async error => {
-      if (listedOnly || !(error instanceof GoogleCalendarApiError && error.status === 404)) throw error;
+    let cal = await this.#fetch<GoogleCalendarInfo>(
+      `/users/me/calendarList/${encodeURIComponent(calendarId)}`,
+    ).catch(async error => {
+      if (listedOnly || !isNotFound(error)) throw error;
       return {
         id: calendarId,
         ...await this.#fetch<Omit<GoogleCalendarInfo, "id">>(
-          `/calendars/${id}/events?maxResults=1&fields=summary,description,timeZone,accessRole`),
+          `${eventsPath(calendarId)}?maxResults=1&fields=summary,description,timeZone,accessRole`),
       };
     });
     return {
@@ -360,7 +360,7 @@ export class GoogleCalendarApi {
    */
   async findCalendar(calendarId: string, opts?: {listedOnly?: boolean}): Promise<GoogleCalendarInfo | undefined> {
     return this.getCalendar(calendarId, opts).catch(error => {
-      if (error instanceof GoogleCalendarApiError && error.status === 404) return undefined;
+      if (isNotFound(error)) return undefined;
       throw error;
     });
   }
@@ -391,16 +391,14 @@ export class GoogleCalendarApi {
       if (pageToken) params.set("pageToken", pageToken);
 
       let body = await this.#fetch<{items?: GoogleCalendarEvent[]; nextPageToken?: string} & CalendarRole>(
-        `/calendars/${encodeCalendarId(calendarId)}/events?${params}`);
+        `${eventsPath(calendarId)}?${params}`);
       let items = body.items ?? [];
       if (events.length + items.length > MAX_LIST_EVENTS) {
         throw new Error(
           "Too many events in the requested window. Narrow timeMin/timeMax and try again.");
       }
       for (let event of items) {
-        events.push(calendarEventFromGoogle(event, {
-          includeDescriptions: opts.includeDescriptions,
-        }));
+        events.push(calendarEventFromGoogle(event, opts.includeDescriptions ?? false));
         sharing.set(event.id, eventSharing(event, body, opts.includeDescriptions));
       }
       pageToken = body.nextPageToken;
@@ -422,12 +420,12 @@ export class GoogleCalendarApi {
       calendars?: Record<string, { busy?: { start: string; end: string }[]; errors?: {reason?: string; domain?: string}[] }>;
     }>("/freeBusy", {
       method: "POST",
-      body: JSON.stringify({
+      body: {
         timeMin: opts.timeMin.toISOString(),
         timeMax: opts.timeMax.toISOString(),
         ...(opts.timeZone ? { timeZone: opts.timeZone } : {}),
         items: opts.people.map(id => ({ id })),
-      }),
+      },
     });
 
     let calendars = body.calendars ?? {};
@@ -474,10 +472,10 @@ export class GoogleCalendarApi {
     sendUpdates: CalendarSendUpdates = "all",
   ): Promise<CalendarEvent> {
     let created = await this.#fetch<GoogleCalendarEvent>(
-      `/calendars/${encodeCalendarId(calendarId)}/events?sendUpdates=${encodeURIComponent(sendUpdates)}`,
-      { method: "POST", body: JSON.stringify(googleEventFromDraft(event)) },
+      `${eventsPath(calendarId)}?sendUpdates=${encodeURIComponent(sendUpdates)}`,
+      { method: "POST", body: googleEventFromDraft(event) },
     );
-    return calendarEventFromGoogle(created, { includeDescriptions: true });
+    return calendarEventFromGoogle(created);
   }
 
   /**
@@ -492,14 +490,10 @@ export class GoogleCalendarApi {
     ifMatch?: string,
   ): Promise<CalendarEvent> {
     let updated = await this.#fetch<GoogleCalendarEvent>(
-      `/calendars/${encodeCalendarId(calendarId)}/events/${encodeURIComponent(eventId)}?sendUpdates=${encodeURIComponent(sendUpdates)}`,
-      {
-        method: "PATCH",
-        body: JSON.stringify(patch),
-        ...(ifMatch ? { headers: { "If-Match": ifMatch } } : {}),
-      },
+      `${eventPath(calendarId, eventId)}?sendUpdates=${encodeURIComponent(sendUpdates)}`,
+      { method: "PATCH", body: patch, ...(ifMatch ? { headers: { "If-Match": ifMatch } } : {}) },
     );
-    return calendarEventFromGoogle(updated, { includeDescriptions: true });
+    return calendarEventFromGoogle(updated);
   }
 
   /**
@@ -508,11 +502,9 @@ export class GoogleCalendarApi {
    */
   async getEvent(calendarId: string, eventId: string, role: CalendarRole = {})
       : Promise<LiveCalendarEvent & {sharing: EventSharing}> {
-    let event = await this.#fetch<GoogleCalendarEvent>(
-      `/calendars/${encodeCalendarId(calendarId)}/events/${encodeURIComponent(eventId)}`,
-    );
+    let event = await this.#fetch<GoogleCalendarEvent>(eventPath(calendarId, eventId));
     return {
-      ...calendarEventFromGoogle(event, { includeDescriptions: true }),
+      ...calendarEventFromGoogle(event),
       ...(event.eventType ? { eventType: event.eventType } : {}),
       ...(event.eventLabelId ? { eventLabelId: event.eventLabelId } : {}),
       ...(event.attendeesOmitted ? { attendeesOmitted: true } : {}),
@@ -529,10 +521,9 @@ export class GoogleCalendarApi {
    */
   async readersSeeAsMuch(calendarId: string, eventId: string): Promise<boolean> {
     let event = await this.#fetch<GoogleCalendarEvent>(
-      `/calendars/${encodeCalendarId(calendarId)}/events/${encodeURIComponent(eventId)}` +
-      "?fields=status,visibility,guestsCanSeeOtherGuests,recurringEventId",
+      `${eventPath(calendarId, eventId)}?fields=status,visibility,guestsCanSeeOtherGuests,recurringEventId`,
     ).catch(error => {
-      if (error instanceof GoogleCalendarApiError && (error.status === 404 || error.status === 410)) return undefined;
+      if (isNotFound(error) || (error instanceof GoogleCalendarApiError && error.status === 410)) return undefined;
       throw error;
     });
     // Google also answers 404 for a calendar the account can no longer read, and for a private
@@ -549,7 +540,7 @@ export class GoogleCalendarApi {
     sendUpdates: CalendarSendUpdates = "all",
   ): Promise<void> {
     await this.#fetch<void>(
-      `/calendars/${encodeCalendarId(calendarId)}/events/${encodeURIComponent(eventId)}?sendUpdates=${encodeURIComponent(sendUpdates)}`,
+      `${eventPath(calendarId, eventId)}?sendUpdates=${encodeURIComponent(sendUpdates)}`,
       { method: "DELETE" },
     );
   }

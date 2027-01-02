@@ -4,7 +4,7 @@ import {
   MAX_GMAIL_QUERY_BYTES, MAX_GMAIL_RECIPIENTS, MAX_GMAIL_SUBJECT_BYTES, validateGmailAddress,
   validateGmailBody, validateGmailBodyAlternatives, validateGmailGroupQuery, validateGmailLabelName,
   validateGmailQueryForGrouping,
-  validateGmailRecipientCount, validateOutboundInput,
+  validateGmailRecipientCount, validateOutboundFields,
 } from "../src/gmail-validate";
 
 // Multi-byte, so a byte limit and a length limit can be told apart.
@@ -154,19 +154,21 @@ describe("validateGmailRecipientCount", () => {
     });
 });
 
-describe("validateOutboundInput", () => {
+describe("validateOutboundFields", () => {
+  const to = (...addresses: string[]) => ({ to: addresses, cc: [], bcc: [] });
+
   it("accepts a well-formed message", () => {
-    expect(() => validateOutboundInput(["a@b.com"], "Subject", "Body")).not.toThrow();
+    expect(() => validateOutboundFields(to("a@b.com"), "Subject", "Body")).not.toThrow();
   });
 
   it("rejects an empty recipient among valid ones", () => {
-    expect(() => validateOutboundInput(["a@b.com", ""], "s", "b")).toThrow();
+    expect(() => validateOutboundFields(to("a@b.com", ""), "s", "b")).toThrow();
   });
 
   it("applies the subject limit in bytes", () => {
-    expect(() => validateOutboundInput(["a@b.com"], wide(MAX_GMAIL_SUBJECT_BYTES), "b"))
+    expect(() => validateOutboundFields(to("a@b.com"), wide(MAX_GMAIL_SUBJECT_BYTES), "b"))
       .not.toThrow();
-    expect(() => validateOutboundInput(["a@b.com"], wide(MAX_GMAIL_SUBJECT_BYTES + 2), "b"))
+    expect(() => validateOutboundFields(to("a@b.com"), wide(MAX_GMAIL_SUBJECT_BYTES + 2), "b"))
       .toThrow(/subject/);
   });
 });

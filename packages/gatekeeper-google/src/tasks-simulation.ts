@@ -137,30 +137,10 @@ export function canonicalListId(
 
 /** True when any pending action references `"@default"` as a source, destination, or target list. */
 export function pendingReferencesDefaultList(pending: readonly PendingTasksRecord[]): boolean {
-  for (const { action } of pending) {
-    switch (action.kind) {
-      case "renameList":
-      case "deleteList":
-      case "createTask":
-      case "updateTask":
-      case "updateTaskManual":
-      case "deleteTask":
-      case "clearCompleted":
-        if (action.payload.listId === "@default") return true;
-        break;
-      case "moveTask":
-      case "moveTaskManual":
-      case "moveTaskCrossList":
-      case "moveTaskCrossListManual":
-        if (action.payload.sourceListId === "@default" || action.payload.destinationListId === "@default") {
-          return true;
-        }
-        break;
-      default:
-        break;
-    }
-  }
-  return false;
+  return pending.some(({ action: { payload } }) =>
+    ("listId" in payload && payload.listId === "@default") ||
+    ("sourceListId" in payload &&
+      (payload.sourceListId === "@default" || payload.destinationListId === "@default")));
 }
 
 function parseSubmittedAt(iso: string | undefined, fallback: Date): Date {
@@ -184,6 +164,8 @@ function cloneTaskInfo(info: GoogleTaskInfo): GoogleTaskInfo {
 }
 
 // -- Task list simulation ---------------------------------------------------
+
+const NO_EFFECT = { kind: "known-no-effect" } as const;
 
 /** Indexes pending list-level actions by canonical list ID. */
 export function createListSimulationView(
@@ -209,17 +191,13 @@ export function pendingCreatedListIds(
   pending: readonly PendingTasksRecord[],
   ids: TasksIdResolver,
 ): string[] {
-  const out: string[] = [];
-  const seen = new Set<string>();
+  const out = new Set<string>();
   for (const { action } of pending) {
     if (action.kind !== "createList") continue;
     const id = action.payload.provisionalListId;
-    if (!ids.isResolved(id) && !seen.has(id)) {
-      seen.add(id);
-      out.push(id);
-    }
+    if (!ids.isResolved(id)) out.add(id);
   }
-  return out;
+  return [...out];
 }
 
 /** Simulation store folding `createList`, `renameList`, and `deleteList` over one list row. */
@@ -234,7 +212,7 @@ export function createListSimulationStore(
       const { action } = record;
       switch (action.kind) {
         case "createList": {
-          if (entity !== undefined) return { kind: "known-no-effect" };
+          if (entity !== undefined) return NO_EFFECT;
           return {
             kind: "applied",
             value: {
@@ -245,10 +223,7 @@ export function createListSimulationStore(
           };
         }
         case "renameList": {
-          if (entity === undefined) return { kind: "known-no-effect" };
-          if (canonicalListId(action.payload.listId, ids, defaultListId) !== entity.id) {
-            return { kind: "known-no-effect" };
-          }
+          if (canonicalListId(action.payload.listId, ids, defaultListId) !== entity?.id) return NO_EFFECT;
           return {
             kind: "applied",
             value: {
@@ -259,14 +234,11 @@ export function createListSimulationStore(
           };
         }
         case "deleteList": {
-          if (entity === undefined) return { kind: "known-no-effect" };
-          if (canonicalListId(action.payload.listId, ids, defaultListId) !== entity.id) {
-            return { kind: "known-no-effect" };
-          }
+          if (canonicalListId(action.payload.listId, ids, defaultListId) !== entity?.id) return NO_EFFECT;
           return { kind: "deleted" };
         }
         default:
-          return { kind: "known-no-effect" };
+          return NO_EFFECT;
       }
     },
   });
@@ -280,15 +252,8 @@ export function isListPendingDeleted(
   defaultListId?: string,
 ): boolean {
   const target = canonicalListId(listId, ids, defaultListId);
-  for (const { action } of pending) {
-    if (
-      action.kind === "deleteList" &&
-      canonicalListId(action.payload.listId, ids, defaultListId) === target
-    ) {
-      return true;
-    }
-  }
-  return false;
+  return pending.some(({ action }) =>
+    action.kind === "deleteList" && canonicalListId(action.payload.listId, ids, defaultListId) === target);
 }
 
 /** Folds pending list actions onto `base` (or `undefined` for an unresolved provisional list). */
@@ -354,20 +319,16 @@ export function pendingCreatedTaskIds(
   defaultListId?: string,
 ): string[] {
   const target = listId !== undefined ? canonicalListId(listId, ids, defaultListId) : undefined;
-  const out: string[] = [];
-  const seen = new Set<string>();
+  const out = new Set<string>();
   for (const { action } of pending) {
     if (action.kind !== "createTask") continue;
     if (target !== undefined && canonicalListId(action.payload.listId, ids, defaultListId) !== target) {
       continue;
     }
     const id = action.payload.provisionalTaskId;
-    if (!ids.isResolved(id) && !seen.has(id)) {
-      seen.add(id);
-      out.push(id);
-    }
+    if (!ids.isResolved(id)) out.add(id);
   }
-  return out;
+  return [...out];
 }
 
 /** Simulation store folding all task and list-wide actions over one `GoogleTaskInfo` row. */
@@ -382,9 +343,9 @@ export function createTaskSimulationStore(
       const { action } = record;
       switch (action.kind) {
         case "createTask": {
-          if (entity !== undefined) return { kind: "known-no-effect" };
+          if (entity !== undefined) return NO_EFFECT;
           const createdId = ids.resolve(action.payload.provisionalTaskId);
-          if (createdId !== ctx.id) return { kind: "known-no-effect" };
+          if (createdId !== ctx.id) return NO_EFFECT;
           const ts = parseSubmittedAt(action.payload.submittedAt, fallbackNow);
           const parentId = action.payload.parentId !== undefined
             ? ids.resolve(action.payload.parentId)
@@ -405,12 +366,12 @@ export function createTaskSimulationStore(
         }
         case "updateTask":
         case "updateTaskManual": {
-          if (entity === undefined) return { kind: "known-no-effect" };
-          if (ids.resolve(action.payload.taskId) !== entity.id) {
-            return { kind: "known-no-effect" };
-          }
-          if (canonicalListId(action.payload.listId, ids, defaultListId) !== entity.listId) {
-            return { kind: "known-no-effect" };
+          if (
+            entity === undefined ||
+            ids.resolve(action.payload.taskId) !== entity.id ||
+            canonicalListId(action.payload.listId, ids, defaultListId) !== entity.listId
+          ) {
+            return NO_EFFECT;
           }
           const ts = parseSubmittedAt(action.payload.submittedAt, fallbackNow);
           const next = cloneTaskInfo(entity);
@@ -438,13 +399,13 @@ export function createTaskSimulationStore(
         }
         case "moveTask":
         case "moveTaskManual": {
-          if (entity === undefined) return { kind: "known-no-effect" };
+          if (entity === undefined) return NO_EFFECT;
           const targetTaskId = ids.resolve(action.payload.taskId);
-          if (entity.id !== targetTaskId) return { kind: "known-no-effect" };
+          if (entity.id !== targetTaskId) return NO_EFFECT;
           const sourceList = canonicalListId(action.payload.sourceListId, ids, defaultListId);
           const destList = canonicalListId(action.payload.destinationListId, ids, defaultListId);
           if (sourceList !== entity.listId || destList !== entity.listId) {
-            return { kind: "known-no-effect" };
+            return NO_EFFECT;
           }
           const ts = parseSubmittedAt(action.payload.submittedAt, fallbackNow);
           const next = cloneTaskInfo(entity);
@@ -459,10 +420,10 @@ export function createTaskSimulationStore(
           return { kind: "applied", value: next };
         }
         case "clearCompleted": {
-          if (entity === undefined) return { kind: "known-no-effect" };
+          if (entity === undefined) return NO_EFFECT;
           const targetList = canonicalListId(action.payload.listId, ids, defaultListId);
           if (entity.listId !== targetList || entity.status !== "completed") {
-            return { kind: "known-no-effect" };
+            return NO_EFFECT;
           }
           const next = cloneTaskInfo(entity);
           next.hidden = true;
@@ -470,26 +431,20 @@ export function createTaskSimulationStore(
           return { kind: "applied", value: next };
         }
         case "deleteTask": {
-          if (entity === undefined) return { kind: "known-no-effect" };
+          if (entity === undefined) return NO_EFFECT;
           if (canonicalListId(action.payload.listId, ids, defaultListId) !== entity.listId) {
-            return { kind: "known-no-effect" };
+            return NO_EFFECT;
           }
           const targetTaskId = ids.resolve(action.payload.taskId);
-          if (entity.id === targetTaskId || entity.parentId === targetTaskId) {
-            return { kind: "deleted" };
-          }
-          return { kind: "known-no-effect" };
+          return entity.id === targetTaskId || entity.parentId === targetTaskId
+            ? { kind: "deleted" } : NO_EFFECT;
         }
         case "deleteList": {
-          if (entity === undefined) return { kind: "known-no-effect" };
-          const targetList = canonicalListId(action.payload.listId, ids, defaultListId);
-          if (entity.listId === targetList) {
-            return { kind: "deleted" };
-          }
-          return { kind: "known-no-effect" };
+          return canonicalListId(action.payload.listId, ids, defaultListId) === entity?.listId
+            ? { kind: "deleted" } : NO_EFFECT;
         }
         default:
-          return { kind: "known-no-effect" };
+          return NO_EFFECT;
       }
     },
   });
@@ -543,8 +498,7 @@ export function collectInListEditedConcreteTasks(
 
   const canonicalTarget = canonicalListId(targetListId, ids, defaultListId);
   if (!ids.isResolved(canonicalTarget)) return [];
-  const out: string[] = [];
-  const seen = new Set<string>();
+  const out = new Set<string>();
   for (const { action } of pending) {
     if (action.kind === "updateTask" || action.kind === "updateTaskManual") {
       if (!ids.isResolved(action.payload.taskId)) continue;
@@ -555,24 +509,16 @@ export function collectInListEditedConcreteTasks(
         (needsDue && typeof action.payload.due === "string") ||
         (needsCompleted && action.payload.status === "completed");
       if (!couldMatch) continue;
-      const taskId = ids.resolve(action.payload.taskId);
-      if (!seen.has(taskId)) {
-        seen.add(taskId);
-        out.push(taskId);
-      }
+      out.add(ids.resolve(action.payload.taskId));
     } else if (needsUpdated && (action.kind === "moveTask" || action.kind === "moveTaskManual")) {
       if (!ids.isResolved(action.payload.taskId)) continue;
       const source = canonicalListId(action.payload.sourceListId, ids, defaultListId);
       const dest = canonicalListId(action.payload.destinationListId, ids, defaultListId);
       if (source !== canonicalTarget || dest !== canonicalTarget) continue;
-      const taskId = ids.resolve(action.payload.taskId);
-      if (!seen.has(taskId)) {
-        seen.add(taskId);
-        out.push(taskId);
-      }
+      out.add(ids.resolve(action.payload.taskId));
     }
   }
-  return out;
+  return [...out];
 }
 
 /**
@@ -587,15 +533,8 @@ export function hasPendingClearCompleted(
   defaultListId?: DefaultListIdSource,
 ): boolean {
   const canonicalTarget = canonicalListId(targetListId, ids, defaultListId);
-  for (const { action } of pending) {
-    if (
-      action.kind === "clearCompleted" &&
-      canonicalListId(action.payload.listId, ids, defaultListId) === canonicalTarget
-    ) {
-      return true;
-    }
-  }
-  return false;
+  return pending.some(({ action }) =>
+    action.kind === "clearCompleted" && canonicalListId(action.payload.listId, ids, defaultListId) === canonicalTarget);
 }
 
 /**

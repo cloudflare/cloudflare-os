@@ -1,11 +1,21 @@
 import { describe, expect, it } from "vitest";
 import {
-  IDENTITY, inverse, matrixFor, multiply, placementOf, roundedPlacement, type Box, type Placement,
+  IDENTITY, matrixFor, multiply, placementOf, roundedPlacement, type Box, type Matrix, type Placement,
 } from "../src/slides-geometry";
 
 function placed(m: Parameters<typeof placementOf>[0], box: Box): Placement | undefined {
   let exact = placementOf(m, box);
   return exact && roundedPlacement(exact);
+}
+
+/** The matrix undoing `m`, which must not collapse. */
+function inverse(m: Matrix): Matrix {
+  let det = m.a * m.d - m.b * m.c;
+  let a = m.d / det;
+  let b = -m.b / det;
+  let c = -m.c / det;
+  let d = m.a / det;
+  return { a, b, c, d, tx: -(a * m.tx + c * m.ty), ty: -(b * m.tx + d * m.ty) };
 }
 
 describe("Slides geometry", () => {

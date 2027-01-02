@@ -8,12 +8,7 @@ import ts from "typescript6";
 import { docTabToMarkdown } from "../src/markdown-converter";
 import { RENDER_LIMITS } from "@gadgets/pdf-renderer/api";
 import { READ_AHEAD } from "../src/pdf-read-ahead";
-import {
-  DOCS_TYPES_MODULE_PREFIX, DRIVE_READ_TYPES_MODULE_PREFIX, DRIVE_TYPES_MODULE_PREFIX,
-  GMAIL_TYPES_MODULE_PREFIX, SHEETS_RENDERING_TYPES_MODULE_PREFIX, SHEETS_TYPES_MODULE_PREFIX,
-  SLIDES_RENDERING_TYPES_MODULE_PREFIX, SLIDES_TYPES_MODULE_PREFIX, stripTypeModulePrefix,
-  TASK_LIST_TYPES_MODULE_PREFIX, TASKS_TYPES_MODULE_PREFIX,
-} from "../src/type-bundle";
+import { stripTypeModulePrefix } from "../src/type-bundle";
 import { buildTab } from "./doc-fixture";
 
 const SOURCE_DIR = join(dirname(fileURLToPath(import.meta.url)), "../src");
@@ -254,7 +249,7 @@ function docBundle(): string {
   return [
     source("docs-read-types.txt"),
     source("comment-types.txt"),
-    stripTypeModulePrefix(source("docs-types.txt"), DOCS_TYPES_MODULE_PREFIX),
+    stripTypeModulePrefix(source("docs-types.txt")),
   ].join("\n");
 }
 
@@ -265,7 +260,7 @@ function driveReadBundle(): string {
     source("sheets-read-types.txt"),
     source("slides-read-types.txt"),
     source("comment-types.txt"),
-    stripTypeModulePrefix(source("drive-read-types.txt"), DRIVE_READ_TYPES_MODULE_PREFIX),
+    stripTypeModulePrefix(source("drive-read-types.txt")),
   ].join("\n");
 }
 
@@ -273,24 +268,24 @@ function driveReadBundle(): string {
 function driveWriteBundle(): string {
   return [
     driveReadBundle(),
-    stripTypeModulePrefix(source("docs-types.txt"), DOCS_TYPES_MODULE_PREFIX),
-    stripTypeModulePrefix(source("sheets-types.txt"), SHEETS_TYPES_MODULE_PREFIX),
-    stripTypeModulePrefix(source("slides-types.txt"), SLIDES_TYPES_MODULE_PREFIX),
-    stripTypeModulePrefix(source("drive-types.txt"), DRIVE_TYPES_MODULE_PREFIX),
+    stripTypeModulePrefix(source("docs-types.txt")),
+    stripTypeModulePrefix(source("sheets-types.txt")),
+    stripTypeModulePrefix(source("slides-types.txt")),
+    stripTypeModulePrefix(source("drive-types.txt")),
   ].join("\n");
 }
 
 function sheetsBundle(): string {
   return [
     source("sheets-read-types.txt"),
-    stripTypeModulePrefix(source("sheets-types.txt"), SHEETS_TYPES_MODULE_PREFIX),
+    stripTypeModulePrefix(source("sheets-types.txt")),
   ].join("\n");
 }
 
 function slidesBundle(): string {
   return [
     source("slides-read-types.txt"),
-    stripTypeModulePrefix(source("slides-types.txt"), SLIDES_TYPES_MODULE_PREFIX),
+    stripTypeModulePrefix(source("slides-types.txt")),
   ].join("\n");
 }
 
@@ -301,19 +296,19 @@ function taskListBundle(): string {
 function tasksBundle(): string {
   return [
     source("task-list-types.txt"),
-    stripTypeModulePrefix(source("tasks-types.txt"), TASKS_TYPES_MODULE_PREFIX),
+    stripTypeModulePrefix(source("tasks-types.txt")),
   ].join("\n");
 }
 
 /** The vendor's flat declaration bundle, composed as `GatekeeperVendor.getTypeScriptTypes()` does. */
 function vendorBundle(): string {
   return [
-    stripTypeModulePrefix(source("types.txt"), GMAIL_TYPES_MODULE_PREFIX), docBundle(),
+    stripTypeModulePrefix(source("types.txt")), docBundle(),
     sheetsBundle(), slidesBundle(), source("calendar-types.txt"), source("bigquery-types.txt"),
-    stripTypeModulePrefix(source("drive-read-types.txt"), DRIVE_READ_TYPES_MODULE_PREFIX),
-    stripTypeModulePrefix(source("drive-types.txt"), DRIVE_TYPES_MODULE_PREFIX),
+    stripTypeModulePrefix(source("drive-read-types.txt")),
+    stripTypeModulePrefix(source("drive-types.txt")),
     source("chat-types.txt"),
-    stripTypeModulePrefix(tasksBundle(), TASK_LIST_TYPES_MODULE_PREFIX),
+    stripTypeModulePrefix(tasksBundle()),
   ].join("\n");
 }
 
@@ -806,7 +801,7 @@ const stamped: DriveCommentReply = { id: "r", author: { displayName: "A", me: fa
     ]) {
       expect(writeTypes.split(signature), signature).toHaveLength(2);
     }
-    expect(topLevelNames(stripTypeModulePrefix(source("drive-types.txt"), DRIVE_TYPES_MODULE_PREFIX)))
+    expect(topLevelNames(stripTypeModulePrefix(source("drive-types.txt"))))
       .toEqual([
         "DriveCommentOptions", "DriveSuggestEditOptions", "DriveCommentWrites",
         "DriveShareRole",
@@ -1063,13 +1058,13 @@ folder.rename("file-1", "Budget 2027");
   });
 
   it("declares what renders a document, a spreadsheet or a presentation apart from its bundle, which it compiles against", () => {
-    for (const [bundle, name, prefix, read] of [
+    for (const [bundle, name, read] of [
       // The document's declares every type it names, so it has no module prefix.
-      [docBundle, "docs-rendering-types.txt", "", "readDrawing(tabId"],
-      [sheetsBundle, "sheets-rendering-types.txt", SHEETS_RENDERING_TYPES_MODULE_PREFIX, "readDrawing(range"],
-      [slidesBundle, "slides-rendering-types.txt", SLIDES_RENDERING_TYPES_MODULE_PREFIX, "readSlideDrawings(slideIds"],
+      [docBundle, "docs-rendering-types.txt", "readDrawing(tabId"],
+      [sheetsBundle, "sheets-rendering-types.txt", "readDrawing(range"],
+      [slidesBundle, "slides-rendering-types.txt", "readSlideDrawings(slideIds"],
     ] as const) {
-      let rendering = stripTypeModulePrefix(source(name), prefix);
+      let rendering = bundle === docBundle ? source(name) : stripTypeModulePrefix(source(name));
       expect(bundle(), name).toContain("getRenderingTypes(): Promise<string>;");
       expect(bundle(), name).not.toContain(read);
       expect(rendering, name).toContain(read);

@@ -10,6 +10,7 @@
 // saved: text of a pending change is not yet approved.
 
 import {
+  atFoot, copyWithoutJoiners,
   dataUrl, flash, fontReader, leaveOutline, lift, lineIcon, loadOnRefresh, make, markChanges, miss, motion, onReaderMove,
   outline, outlineList, outOfView, page, partNavigator, picking, press, quote, reportSpot, segmented, setOutline,
   showError, showLoading, showPage, showStale, status, takesIn, SYSTEM_FONT,
@@ -876,10 +877,9 @@ function markSlide() {
   const listed = marks.on() ? rows : rows.filter(row => row.slide);
   const nodes = listed.map(({ id }) => cards.get(id).node);
   const boxes = nodes.map(node => node.getBoundingClientRect());
-  const { scrollTop, clientHeight, scrollHeight } = document.scrollingElement;
   const far = boxes.findLastIndex(({ top }) => top <= innerHeight / 3);
   const under = boxes.findIndex(({ top, bottom }) => top + bottom > 2 * HEAD);
-  const foot = under < 0 || scrollTop > 0 && scrollTop + clientHeight >= scrollHeight - 1;
+  const foot = under < 0 || atFoot();
   const at = listed.findIndex(row => row.id === led);
   const on = at < 0 ? Math.max(0, foot ? far : Math.min(under, far)) : at;
   // Numbered as the filmstrip numbers them: a slide to be deleted goes by none.
@@ -1392,11 +1392,7 @@ export default {
       showPictures();
       void drawNear();
     });
-    // Text is copied as the deck has it, without the joiners slide.js sets its lines with.
-    addEventListener('copy', event => {
-      event.clipboardData.setData('text/plain', String(getSelection()).replaceAll('\u2060', ''));
-      event.preventDefault();
-    });
+    copyWithoutJoiners();
     // The slides are drawn after they are laid out, which moves those under them.
     new ResizeObserver(() => markSlide()).observe(page);
     loadOnRefresh(load);

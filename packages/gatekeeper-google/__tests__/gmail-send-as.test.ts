@@ -1,5 +1,6 @@
 import {afterEach, describe, expect, it, vi} from "vitest";
-import {buildEncodedEmail, GmailApi, GmailApiError, parseMimeMessage, usableGmailSendAs} from "../src/google-api";
+import { buildEncodedEmail, parseMimeMessage, usableGmailSendAs } from "../src/gmail-mime";
+import {GmailApi, GmailApiError} from "../src/google-api";
 import {chooseSender, type GmailSendAs} from "../src/gmail-send-as";
 
 const api = () => new GmailApi("me@example.com", async () => "token");

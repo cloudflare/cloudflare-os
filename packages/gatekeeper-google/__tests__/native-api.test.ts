@@ -779,6 +779,36 @@ function answerAsGoogle(body: unknown): string[] {
   return urls;
 }
 
+describe("merges without an end index", () => {
+  const sheets = new GoogleSheetsApi(token);
+  const sheetHolding = (merge: object) =>
+    ({ sheets: [{ properties: { sheetId: 0, title: "Data" }, merges: [merge], data: [{}] }] });
+
+  // Neither case names an unbounded column, whose letters would never end.
+  it("reads one as covering no cells", async () => {
+    answerAsGoogle(sheetHolding({ startRowIndex: 1, startColumnIndex: 1 }));
+
+    expect(await sheets.getMerges("sheet-1", [0]))
+      .toEqual(new Map([[0, [{ startRow: 1, endRow: 0, startColumn: 1, endColumn: 0 }]]]));
+  });
+
+  it("leaves one out of a range's formats", async () => {
+    answerAsGoogle(sheetHolding({ startRowIndex: 1, startColumnIndex: 1, endColumnIndex: 3 }));
+
+    expect(await sheets.readFormats("sheet-1", "Data!A1:D4")).not.toHaveProperty("merges");
+  });
+
+  // Asked of `getMerges`, which names no column, so an unbounded one fails here rather than never ends.
+  it.each(["startRow", "endRow", "startColumn", "endColumn"])("reads a null %sIndex as it reads none, as 0", async side => {
+    const merge = { startRowIndex: 1, endRowIndex: 3, startColumnIndex: 1, endColumnIndex: 4 };
+    const read = { startRow: 1, endRow: 3, startColumn: 1, endColumn: 4, [side]: 0 };
+    for (const index of [null, undefined]) {
+      answerAsGoogle(sheetHolding({ ...merge, [`${side}Index`]: index }));
+      expect(await sheets.getMerges("sheet-1", [0])).toEqual(new Map([[0, [read]]]));
+    }
+  });
+});
+
 describe("compact JSON", () => {
   const slides = new GoogleSlidesApi(token);
   const sheets = new GoogleSheetsApi(token);

@@ -7,7 +7,7 @@
 import type {
   Border, Bullet, Dimension, DrawnDocumentTab, DrawnElement, DrawnParagraphStyle, DrawnTextStyle,
   EmbeddedObject, OptionalColor, Paragraph, ParagraphElement, Positioning, SectionStyle, Table,
-  TableCell, TextStyle,
+  TableCell,
 } from "./docs-api";
 import type { ChangedElements } from "./docs-changed-elements";
 import type {
@@ -16,7 +16,8 @@ import type {
   GoogleDocPendingDrawing, GoogleDocPendingParagraphLook, GoogleDocPendingTextLook, GoogleDocRun,
   GoogleDocSection, GoogleDocTable, GoogleDocTextLook,
 } from "./docs-rendering-types";
-import type { SuggestionMark } from "./markdown-converter";
+import { colorOf } from "./docs-table-look";
+import { docsLinkDestination, suggestionMark } from "./markdown-converter";
 
 /**
  * How far a header starts below the top of the page, how far a footer ends above its foot, and
@@ -41,14 +42,6 @@ const UNRETURNED = "unreturned";
 /** A length in points. Google leaves a zero out of its JSON, so one that is absent is zero. */
 const points = (length: Dimension | undefined) => length && (length.magnitude ?? 0);
 
-/** A color as `#rrggbb`, a channel Google leaves out being zero. */
-function cssColor(color: OptionalColor | undefined): string | undefined {
-  let rgb = color?.color?.rgbColor;
-  if (!rgb) return undefined;
-  let channel = (value = 0) => Math.round(value * 255).toString(16).padStart(2, "0");
-  return `#${channel(rgb.red)}${channel(rgb.green)}${channel(rgb.blue)}`;
-}
-
 const WHITE = "#ffffff";
 
 /**
@@ -57,7 +50,7 @@ const WHITE = "#ffffff";
  * white one, which shows only where what is behind it is not white.
  */
 const fill = (color: OptionalColor | undefined, behind: string | undefined) => {
-  let css = cssColor(color);
+  let css = colorOf(color);
   return css === behind ? undefined : css;
 };
 
@@ -99,7 +92,7 @@ function border(edge: Border | undefined, fallback?: number): GoogleDocBorder | 
   if (!width) return undefined;
   return set({
     width,
-    color: cssColor(edge?.color) ?? "#000000",
+    color: colorOf(edge?.color) ?? "#000000",
     dash: DASH[edge?.dashStyle as keyof typeof DASH],
     padding: points(edge?.padding),
   });
@@ -122,7 +115,7 @@ function textLook(style: DrawnTextStyle, behind: string | undefined): GoogleDocT
     strikethrough: style.strikethrough || undefined,
     smallCaps: style.smallCaps || undefined,
     baseline: ({ SUPERSCRIPT: "super", SUBSCRIPT: "sub" } as const)[style.baselineOffset as "SUPERSCRIPT"],
-    color: cssColor(style.foregroundColor),
+    color: colorOf(style.foregroundColor),
     highlight: fill(style.backgroundColor, behind),
   } satisfies { [key in keyof GoogleDocTextLook]: unknown }) as GoogleDocTextLook;
 }
@@ -134,7 +127,7 @@ const statedTextLook = (style: DrawnTextStyle): GoogleDocPendingTextLook => set(
   underline: style.underline,
   strikethrough: style.strikethrough,
   fontSize: points(style.fontSize),
-  color: cssColor(style.foregroundColor),
+  color: colorOf(style.foregroundColor),
 });
 
 const ALIGNMENT = { CENTER: "center", END: "end", JUSTIFIED: "justify" } as const;
@@ -332,18 +325,6 @@ const withoutInsertions = (content: DrawnElement[]): DrawnElement[] => content.f
     : [{ ...element, tableOfContents: { ...tableOfContents, content: withoutInsertions(tableOfContents.content ?? []) } }];
 });
 
-/** Where a link leads: an address, or a place in the document. */
-function linkDestination(link: TextStyle["link"]): string | undefined {
-  if (!link) return undefined;
-  if ("url" in link) return link.url;
-  let place = (kind: "bookmark" | "heading", id: string, tabId?: string) =>
-    `${tabId ? `?tab=${encodeURIComponent(tabId)}` : ""}#${kind}=${encodeURIComponent(id)}`;
-  if ("tabId" in link) return `?tab=${encodeURIComponent(link.tabId)}`;
-  if ("bookmark" in link) return place("bookmark", link.bookmark.id, link.bookmark.tabId);
-  if ("heading" in link) return place("heading", link.heading.id, link.heading.tabId);
-  return "bookmarkId" in link ? place("bookmark", link.bookmarkId) : place("heading", link.headingId);
-}
-
 /**
  * What draws elements of `tab` as blocks, and holds what the blocks name: each paragraph's look
  * as `paragraphLook` makes it of its style and each text's as `textLook` does, over the color
@@ -421,12 +402,11 @@ function drawer<P, T>(
     let look = (style: DrawnTextStyle | undefined) => textPlace(textLook({ ...base, ...style }, behind));
     let { textRun } = element;
     if (textRun) {
-      let { textStyle, suggestedInsertionIds: inserted, suggestedDeletionIds: deleted } = textRun;
-      let link = linkDestination(textStyle.link);
+      let { textStyle } = textRun;
+      let link = docsLinkDestination(textStyle.link);
       // The paragraph's own end is not text.
       let text = last ? textRun.content.replace(/\n$/, "") : textRun.content;
-      let suggested: SuggestionMark | undefined =
-        inserted?.length ? deleted?.length ? "both" : "insertion" : deleted?.length ? "deletion" : undefined;
+      let suggested = suggestionMark(textRun);
       return text ? [{ look: look(textStyle), text, ...link ? { link } : {}, ...suggested ? { suggested } : {} }] : [];
     }
     if (element.inlineObjectElement) {
@@ -631,7 +611,7 @@ function drawer<P, T>(
 /** The drawing of `tab` as the document Google Docs names `version` holds it. */
 export function docTabDrawing(tab: DrawnDocumentTab, version?: string): GoogleDocDrawing {
   let document = tab.documentStyle ?? {};
-  let page = cssColor(document.background?.color) ?? WHITE;
+  let page = colorOf(document.background?.color) ?? WHITE;
   let draw = drawer(tab, paragraphLook, textLook, page);
   let { sections, objects } = draw;
   let blocks = draw.blocks(tab.body?.content ?? [], true);

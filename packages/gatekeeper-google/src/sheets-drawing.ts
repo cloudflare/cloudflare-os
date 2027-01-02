@@ -15,7 +15,7 @@
 
 import type { SheetArea } from "./sheets-api";
 import {
-  DEFAULT_COLUMN_WIDTH, DEFAULT_ROW_HEIGHT, projectFormat, sheetColor, type Axis, type BaseFormats,
+  DEFAULT_COLUMN_WIDTH, DEFAULT_ROW_HEIGHT, projectFormat, rectOf, sheetColor, type Axis, type BaseFormats,
   type RestCellFormat, type RestColorStyle, type RestGridRange,
 } from "./sheets-format";
 import { isCellChange, isLayoutChange, isRangeChange } from "./sheets-input";
@@ -26,7 +26,7 @@ import {
 import { cellKey, lineKey, mergedSheets, planSheet } from "./sheets-plan";
 import type { SheetCellFormat, SheetColor } from "./sheets-read-types";
 import {
-  formulaAt, insertedLine, MAX_READ_PIECES, rangesToFetch, replayChanges, simulatedFormats, simulatedRange, textBudget,
+  formulaAt, insertedLine, MAX_READ_PIECES, rangesToFetch, replayQueue, simulatedFormats, simulatedRange, textBudget,
   type BaseCells,
   type BaseRead, type Grid, type PlannedChange, type QueuedChange, type SheetMeta, type SimSheet, type SimulatedArea,
 } from "./sheets-simulation";
@@ -329,14 +329,6 @@ function drawnFormat(format: DrawnLook, theme: BaseDrawing["theme"]): SheetDrawn
   return Object.fromEntries(Object.entries(look).filter(([, value]) => value !== undefined && value !== false));
 }
 
-// A `GridRange` as a rectangle. Google leaves out an index that is 0, and an end that is unbounded.
-function rectOf(range: RestGridRange | undefined): Rect {
-  return {
-    startRow: range?.startRowIndex ?? 0, endRow: range?.endRowIndex ?? Infinity,
-    startColumn: range?.startColumnIndex ?? 0, endColumn: range?.endColumnIndex ?? Infinity,
-  };
-}
-
 // The positions lines `start` to `end - 1` of the sheet Google holds span in `lines`, or
 // undefined when none is left.
 function spanIn(lines: Lines, start: number, end: number): [number, number] | undefined {
@@ -414,7 +406,7 @@ function textLines(text: string, { wrap, fontSize = 10, bold }: SheetDrawnFormat
 }
 
 /** The family Google Fonts would know a cell's font by: the first that its `fontFamily` lists. */
-export const fontFamilyOf = (named: string) => named.split(",")[0].replace(/["']/g, "").trim();
+const fontFamilyOf = (named: string) => named.split(",")[0].replace(/["']/g, "").trim();
 
 /** The font families the cells of `rests` are set in, as Google holds them. */
 export function fontFamiliesOf(rests: readonly RestDrawing[]): string[] {
@@ -719,10 +711,9 @@ const touching = (change: PlannedChange) =>
 export function pendingChangesOf(
   base: Grid, pending: readonly QueuedChange[], name: string,
 ): SpreadsheetPendingChanges | undefined {
-  let replay = replayChanges(base, pending);
-  let grid = replay.kind === "complete" ? replay.value : replay.partial;
+  let { entity: grid, stopped } = replayQueue(base, pending);
   // The first change that no longer applies stops the replay, so it and those after it are stale.
-  let fits = replay.kind === "complete" ? pending.length : pending.indexOf(replay.unsupported);
+  let fits = stopped ? pending.indexOf(stopped.record) : pending.length;
   let sheetId = (findSheet(grid.sheets, name) ?? findSheet(base.sheets, name))?.id;
   if (sheetId === undefined) return undefined;
   let touches = (change: PlannedChange) => touching(change).includes(sheetId);

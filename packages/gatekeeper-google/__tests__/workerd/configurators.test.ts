@@ -20,6 +20,7 @@ import {
   OFFICE_IMPORT_GRANT, SUPPORTED_RESOURCES,
   SHARED_DRIVES_GRANT, resourceUrlPatternsToOAuthScopes,
 } from "../../src/resources";
+import { FakeDrive, type FakeFile } from "../office-drive";
 
 const token = (value: string): GoogleAccessToken => ({
   token: value,
@@ -847,88 +848,6 @@ const OFFICE_KIND_CASES: OfficeKindCase[] = [
   },
 ];
 
-type FakeFile = {
-  id: string;
-  name: string;
-  mimeType: string;
-  trashed?: boolean;
-  parents?: string[];
-  canCopy?: boolean;
-  createdTime?: string;
-  modifiedTime?: string;
-  /** Whether the account may edit it; another user's copy reads as not. Defaults to true. */
-  canEdit?: boolean;
-  appProperties?: Record<string, string>;
-};
-
-const notFound = () =>
-  Response.json({ error: { code: 404, errors: [{ reason: "notFound" }] } }, { status: 404 });
-
-/** Drive as the configurators reach it: file reads, listings, about, and copies, each recorded. */
-class FakeDrive {
-  files = new Map<string, FakeFile>();
-  writableFolders = new Set<string>(["folder-1"]);
-  readonly requests: { method: string; url: URL; body?: any }[] = [];
-
-  constructor(...files: FakeFile[]) {
-    for (let file of files) this.files.set(file.id, file);
-  }
-
-  get copies() {
-    return this.requests.filter(request => request.method === "POST");
-  }
-
-  install(): this {
-    vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
-      let url = new URL(input instanceof Request ? input.url : input.toString());
-      let method = init?.method ?? "GET";
-      let body = init?.body === undefined ? undefined : JSON.parse(String(init.body));
-      this.requests.push({ method, url, ...(body === undefined ? {} : { body }) });
-      return this.#answer(method, url, body);
-    }));
-    return this;
-  }
-
-  #answer(method: string, url: URL, body: any): Response {
-    if (url.hostname !== "www.googleapis.com") throw new Error(`Unexpected request: ${url}`);
-    let path = url.pathname.replace("/drive/v3", "");
-    if (path === "/about") return Response.json({ maxImportSizes: {} });
-    if (path === "/files") {
-      let q = url.searchParams.get("q") ?? "";
-      let sourceId = /appProperties has \{ key='gadgetsConvertedFrom' and value='([^']+)' \}/.exec(q)?.[1];
-      let files = [...this.files.values()].filter(file => sourceId === undefined
-        ? q.includes(`mimeType = '${file.mimeType}'`)
-        : file.appProperties?.gadgetsConvertedFrom === sourceId && !file.trashed);
-      return Response.json({ files: files.map(file => this.#fields(file)) });
-    }
-    let copy = /^\/files\/([^/]+)\/copy$/.exec(path);
-    if (copy && method === "POST") {
-      let made: FakeFile = {
-        id: `copy-of-${copy[1]}`, name: body.name, mimeType: body.mimeType, trashed: false,
-        parents: body.parents, createdTime: "2026-10-15T10:00:00.000Z",
-        appProperties: body.appProperties,
-      };
-      this.files.set(made.id, made);
-      return Response.json(this.#fields(made));
-    }
-    let id = /^\/files\/([^/]+)$/.exec(path)?.[1];
-    if (url.searchParams.get("fields") === "capabilities(canAddChildren)") {
-      return Response.json({ capabilities: { canAddChildren: this.writableFolders.has(id!) } });
-    }
-    let file = id === undefined ? undefined : this.files.get(id);
-    return file ? Response.json(this.#fields(file)) : notFound();
-  }
-
-  #fields(file: FakeFile) {
-    return {
-      id: file.id, name: file.name, mimeType: file.mimeType, trashed: file.trashed ?? false,
-      parents: file.parents, createdTime: file.createdTime, modifiedTime: file.modifiedTime,
-      appProperties: file.appProperties,
-      capabilities: { canCopy: file.canCopy ?? true, canEdit: file.canEdit ?? true },
-    };
-  }
-}
-
 /**
  * A connected account whose recorded grant is `granted`, and the configurator its gatekeeper starts
  * for the kind's type, reached through the RPC stub the iframe holds.
@@ -1046,6 +965,8 @@ describe.each(OFFICE_KIND_CASES)("the $title type's Office files", testCase => {
   it("copies an Office file beside the original once the grant is held", async () => {
     let info = vi.spyOn(console, "info").mockImplementation(() => {});
     let drive = new FakeDrive(officeSource(testCase)).install();
+    drive.writableFolders.add("folder-1");
+    drive.nextCopyId = "copy-of-source-1";
     let { ui } = await startOfficeConfigurator(testCase, [OFFICE_IMPORT_GRANT]);
 
     await expect(ui.convertFile("source-1")).resolves.toEqual({

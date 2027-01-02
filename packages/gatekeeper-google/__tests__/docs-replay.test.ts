@@ -6,7 +6,7 @@ import {
 } from "@gadgets/gatekeeper-kit/simulation-store";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  blankDocTabToKeep, googleDocDisplayLimit, logModelRefusal, type GoogleDocAddTabAction,
+  blankDocTabToKeep, googleDocDisplayLimit, logDocRefusal, type GoogleDocAddTabAction,
 } from "../src/doc-actions";
 import { blankDocsTab } from "../src/docs-api";
 import type { GoogleDocsRequest, GoogleDocsTab } from "../src/docs-api";
@@ -28,10 +28,8 @@ import { storedDocCopy } from "../src/docs-copy";
 import { DocReadingFault, storedTabReading } from "../src/docs-reading";
 import { DOC_COPY_UNREADABLE, pruneTab } from "../src/docs-replica";
 import { cutRuns, RUN_SIZES } from "../src/docs-runs";
-import {
-  DOC_ROW_BYTES, DocPieceError, DocRowTooLargeError, DocStore, docStoreCost,
-} from "../src/docs-store";
-import type { DocStoreCost, DocVersion } from "../src/docs-store";
+import { DOC_ROW_BYTES, DocPieceError, DocRowTooLargeError, DocStore } from "../src/docs-store";
+import type { DocVersion } from "../src/docs-store";
 import { prepareTextReplacement } from "../src/docs-table-actions";
 import {
   closesTableGate, tableChangeRequests, tableGateRefusal, tableIdentity, textReplacementRequests,
@@ -40,7 +38,7 @@ import {
   docTabToMarkdown, markdownToDocRequests, MARKDOWN_RENDERING_VERSION,
 } from "../src/markdown-converter";
 import type { DocTabSnapshot } from "../src/markdown-converter";
-import { buildTab, diceOf, grid, para, tableAt, thrownMessage } from "./doc-fixture";
+import { buildTab, diceOf, grid, para, storeCost, tableAt, thrownMessage } from "./doc-fixture";
 import { fakeDocStorage, fakeDocStore, type FakeDocStorage } from "./doc-store-fake";
 import { CUTS } from "./docs-fetched-corpus";
 import { fuzzedTabs, recordedTabs, throughJson, type NamedTab } from "./render-run-tabs";
@@ -66,6 +64,13 @@ function thrownBy(run: () => unknown): unknown {
     return error;
   }
   throw new Error("Expected a throw");
+}
+
+/** What `run` throws, which must be a refusal of the edit. */
+function refusalOf(run: () => unknown): DocEditRefusedError {
+  let thrown = thrownBy(run);
+  expect(thrown).toBeInstanceOf(DocEditRefusedError);
+  return thrown as DocEditRefusedError;
 }
 
 const PROSE = () => buildTab([para("Hello world"), para("End")]);
@@ -567,26 +572,10 @@ function foldOf(stored: Stored, records: readonly QueuedDocRecord[], tabId = TAB
 }
 
 /** What the store spends while `run` runs. */
-function spent(
-  run: () => unknown,
-): Omit<
-  DocStoreCost, "ingestPeakBufferedBytes" | "viewWidenings" | "pieceWidenings" | "spanCharsCompared"
-> {
-  let before = { ...docStoreCost };
-  docStoreCost.peakRunBytesInHand = 0;
-  docStoreCost.peakMarkdownCharsInHand = 0;
-  run();
-  return {
-    runsDecoded: docStoreCost.runsDecoded - before.runsDecoded,
-    runsRendered: docStoreCost.runsRendered - before.runsRendered,
-    runsKeyed: docStoreCost.runsKeyed - before.runsKeyed,
-    peakRunBytesInHand: docStoreCost.peakRunBytesInHand,
-    peakMarkdownCharsInHand: docStoreCost.peakMarkdownCharsInHand,
-    rowsWritten: docStoreCost.rowsWritten - before.rowsWritten,
-    resultsStored: docStoreCost.resultsStored - before.resultsStored,
-    resultsFound: docStoreCost.resultsFound - before.resultsFound,
-  };
-}
+const spent = (run: () => unknown) => storeCost([
+  "runsDecoded", "runsRendered", "runsKeyed", "peakRunBytesInHand", "peakMarkdownCharsInHand",
+  "rowsWritten", "resultsStored", "resultsFound",
+], run);
 
 /** `value` with every object, array, map and set in it frozen. */
 function deepFreeze<T>(value: T): T {
@@ -975,12 +964,6 @@ describe("docEditResult", () => {
     ...structuredClone(edit), ...CURRENT, tabId: TAB, writeId: "w1", submittedAt: 3,
     display: { title: "Card" },
   });
-  /** What `run` throws, which must be a refusal of the edit. */
-  const refusalOf = (run: () => unknown): DocEditRefusedError => {
-    let thrown = thrownBy(run);
-    expect(thrown).toBeInstanceOf(DocEditRefusedError);
-    return thrown as DocEditRefusedError;
-  };
 
   it("makes an edit once and finds it stored after", () => {
     let { store, base } = storedTabs(PROSE());
@@ -1608,12 +1591,6 @@ describe("a batch that reaches past the piece it was built from", () => {
   });
   afterEach(() => vi.restoreAllMocks());
 
-  /** What `run` throws, which must be a refusal of the edit. */
-  const refusalOf = (run: () => unknown): DocEditRefusedError => {
-    let thrown = thrownBy(run);
-    expect(thrown).toBeInstanceOf(DocEditRefusedError);
-    return thrown as DocEditRefusedError;
-  };
   /** The words of a fault of the model for a replacement, as the suite's own fault words it. */
   function modelFault(): string {
     let { store, base } = storedTabs(PROSE());
@@ -1697,7 +1674,7 @@ describe("a batch that reaches past the piece it was built from", () => {
     let thrown = refusalOf(() => docEditResult(store, base(), replaceWorld));
     faulty = undefined;
 
-    logModelRefusal("replaceText", thrown);
+    logDocRefusal("prepare", { operation: "replaceText" }, docRefusal(thrown));
 
     expect(logged(error, "google.doc.piece.overreach")).toEqual([{
       component: "gatekeeper.google", vendorId: "google", event: "google.doc.piece.overreach",

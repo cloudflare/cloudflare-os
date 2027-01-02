@@ -1,9 +1,6 @@
+import type { ApprovalQueue } from "@gadgets/workshop-shared/gatekeeper";
 import { env } from "cloudflare:test";
-import { RpcStub, RpcTarget } from "cloudflare:workers";
-import type {
-  ActionDescription, ApprovalQueue, BranchView, GitCache, HookController, HookDescription,
-  ObservationDescription,
-} from "@gadgets/workshop-shared/gatekeeper";
+import { RpcStub } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { unguardedNativeRead } from "../../src/drive-session";
 import { GoogleSheetsApi } from "../../src/sheets-api";
@@ -15,60 +12,11 @@ import { FORMAT_AREAS_READ_FIELDS, FORMAT_LINES_READ_FIELDS, FORMAT_READ_FIELDS 
 import { parseRange } from "../../src/sheets-model";
 import { seeded } from "../doc-fixture";
 import type { PlannedChange, QueuedChange } from "../../src/sheets-simulation";
-import type { GoogleSpreadsheetSession } from "../../src/sheets-types";
+import type { GoogleSpreadsheetSession, SheetChange } from "../../src/sheets-types";
+import { ObservationQueue } from "../approval-queue";
 import {
   byDataFilter, ENTERED_READS, formatSheet, protectedRange, rect, sheet, spreadsheetMetadata, type FixtureGridRange,
 } from "../sheets-fixture";
-
-class TestApprovalQueue extends RpcTarget implements ApprovalQueue {
-  readonly observations: ObservationDescription[] = [];
-  /** Set to refuse every observation. */
-  refuses = false;
-
-  async authorizeObservation(description: ObservationDescription): Promise<void> {
-    if (this.refuses) throw new Error("Observation refused");
-    this.observations.push(description);
-  }
-
-  async getGitCache(): Promise<GitCache> {
-    throw new Error("Unexpected git cache access");
-  }
-
-  async submitAction(_action: number, _description: ActionDescription): Promise<void> {
-    throw new Error("Unexpected action submission");
-  }
-
-  async bindHook<Hook extends RpcTarget>(
-    _controller: Fetcher<HookController<Hook>>, _callback: RpcStub<Hook>,
-    _description: HookDescription,
-  ): Promise<void> {
-    throw new Error("Unexpected hook binding");
-  }
-
-  // The session never ends in this test.
-  async requireLive(): Promise<void> {}
-
-  async watchSession(): Promise<RpcStub<RpcTarget>> {
-    return new RpcStub(new (class extends RpcTarget {})());
-  }
-
-  async getExecutionId(): Promise<string | undefined> {
-    return undefined;
-  }
-
-  async getBranch(): Promise<BranchView> {
-    return { branch: null };
-  }
-
-  async holdsAction(): Promise<boolean> {
-    return false;
-  }
-
-  // No test here fetches through the session's caller's policy.
-  async getFetcher(): Promise<Fetcher> {
-    throw new Error("getFetcher() is not supported by this fake queue.");
-  }
-}
 
 const METADATA = spreadsheetMetadata("sheet-1", "Budget", [
   { ...sheet(0, "Sales"), protectedRanges: [protectedRange(1, { sheetId: 0, startRowIndex: 0, endRowIndex: 1 })] },
@@ -299,7 +247,7 @@ function queuedBatch(id: number, changes: PlannedChange[]): QueuedChange {
 const SHEET_FILE = [{ kind: "spreadsheet", fileId: "sheet-1" }] as const;
 
 function newSession(pending: QueuedChange[] = []) {
-  let queue = new TestApprovalQueue();
+  let queue = new ObservationQueue();
   let queueStub: RpcStub<ApprovalQueue> = new RpcStub(queue);
   let session = new RpcStub(new GoogleSpreadsheetSessionImpl(
     new GoogleSheetsApi(async () => "access-token"), "sheet-1", queueStub,
@@ -395,6 +343,53 @@ describe("Google Sheets spreadsheet session", () => {
     expect(providerFetches).toEqual([]);
   });
 
+  // `prepareChanges()` relies on this: it checks no type, literal or missing field of its own.
+  it("refuses a change or a range of the wrong type before its method runs", async () => {
+    let { session } = newSession();
+    using _session = session;
+    let format = (value: unknown) => ({ op: "formatCells", range: "Sales!A1", format: value });
+    let malformed: unknown[] = [
+      "clearRange", null, { range: "Sales!A1" }, { op: "sortRange", range: "Sales!A1" },
+      { op: "clearRange" }, { op: "clearRange", range: 1 },
+      { op: "writeCells", range: "Sales!A1" }, { op: "writeCells", range: "Sales!A1", values: "x" },
+      { op: "writeCells", range: "Sales!A1", values: ["x"] },
+      { op: "writeCells", range: "Sales!A1", values: [[undefined]] },
+      { op: "writeCells", range: "Sales!A1", values: [[{}]] },
+      { op: "mergeCells", range: "Sales!A1:B2", merge: "all" },
+      { op: "mergeCells", range: "Sales!A1:B2", merge: null },
+      { op: "addSheet" }, { op: "addSheet", title: "A", index: "1" }, { op: "addSheet", title: "A", rowCount: null },
+      { op: "renameSheet", sheet: "Sales", title: 5 }, { op: "duplicateSheet", sheet: "Sales", title: null },
+      { op: "deleteSheet" }, { op: "deleteSheet", sheet: 0 }, { op: "deleteSheet", sheet: null },
+      { op: "insertRows", sheetId: 0, at: 1 }, { op: "deleteRows", sheet: "Sales", at: "3" },
+      { op: "insertColumns", sheet: "Sales", at: 3 }, { op: "insertRows", sheet: "Sales", at: 1, count: "2" },
+      { op: "resizeRows", sheet: "Sales", at: 1, height: "40" }, { op: "resizeColumns", sheet: "Sales", at: "A" },
+      { op: "resizeColumns", sheet: "Sales", at: 1, width: 50 }, { op: "freeze", sheet: "Sales", rows: "1" },
+      ...[undefined, null, "bold", [{ bold: true }]].map(format),
+      ...[
+        { bold: "yes" }, { italic: 1 }, { underline: 1 }, { strikethrough: 1 }, { fontSize: "12" },
+        { textColor: 0xff0000 }, { fillColor: {} }, { horizontalAlignment: "JUSTIFY" },
+        { verticalAlignment: "middle" }, { wrap: "OVERFLOW_CELL" }, { numberFormat: "CURRENCY" },
+        { numberFormat: { pattern: "0.00" } }, { numberFormat: { type: "BOOLEAN" } },
+        { numberFormat: { type: "NUMBER", pattern: 0 } }, { borders: null }, { borders: "SOLID" },
+        { borders: { top: "SOLID" } }, { borders: { top: { color: "#ff0000" } } },
+        { borders: { bottom: { style: "NONE" } } }, { borders: { left: { style: "SOLID", color: 1 } } },
+      ].map(format),
+    ];
+    let calls: [unknown, () => Promise<unknown>][] = [
+      ...malformed.map(change => [change, () => session.updateSpreadsheet([change as SheetChange])] as
+        [unknown, () => Promise<unknown>]),
+      ["changes", () => session.updateSpreadsheet("clearRange" as unknown as SheetChange[])],
+      ["ranges", () => session.readRanges("Sales!A1" as unknown as string[])],
+      ["mode", () => session.readRange("Sales!A1", { valueMode: "display" as "raw" })],
+    ];
+
+    for (let [given, call] of calls) {
+      let refusal = await call().then(() => "accepted", (error: Error) => `${error.name}: ${error.message}`);
+      expect.soft(refusal, JSON.stringify(given)).toMatch(/^TypeError: capnweb-validate: /);
+    }
+    expect(providerFetches).toEqual([]);
+  });
+
   it("never asks Google who may edit a protected range", async () => {
     let { session } = newSession([queued(1, 0, rect(0, 1), [[1]])]);
     using _session = session;
@@ -461,7 +456,7 @@ describe("Google Sheets spreadsheet session", () => {
   });
 
   it("gives a spreadsheet opened read-only no write method", async () => {
-    let queue = new TestApprovalQueue();
+    let queue = new ObservationQueue();
     let queueStub: RpcStub<ApprovalQueue> = new RpcStub(queue);
     using session = new RpcStub(new GoogleSpreadsheetReadSessionImpl(
       new GoogleSheetsApi(async () => "access-token"), "sheet-1", queueStub,
@@ -564,6 +559,23 @@ describe("Google Sheets entered values", () => {
 
     await expect(api.readEntered("sheet-1", areas))
       .rejects.toThrow("Google Sheets did not return every range it was asked for.");
+  });
+
+  it.each([{ sheets: null }, { sheets: [{ properties: {}, data: null }] }])("refuses %j as it does an answer without them", async answer => {
+    answering(answer);
+    await expect(api.readEntered("sheet-1", areas))
+      .rejects.toThrow("Google Sheets did not return every range it was asked for.");
+    answering(answer);
+    await expect(api.readFormatAreas("sheet-1", areas))
+      .rejects.toThrow("Google Sheets did not return every range it was asked for.");
+  });
+
+  it.each(["startRow", "startColumn"])("reads a null %s of a block as it reads none, as 0", async side => {
+    answering({ sheets: [{ properties: {}, data: [
+      { startRow: 0, startColumn: 0, [side]: null, rowData: [{ values: [{ userEnteredFormat: { textFormat: { bold: true } } }] }] },
+    ] }] });
+    let { formats } = await api.readFormatAreas("sheet-1", [{ sheetId: 0, rect: rect(0, 0, 1, 1) }]);
+    expect(formats(0, 0, 0)).toMatchObject({ bold: true });
   });
 
   it("places a returned cell in every range that holds it", async () => {
@@ -823,7 +835,7 @@ describe("Google Sheets format reads", () => {
   });
 
   it("reads a spreadsheet opened read-only by A1 range", async () => {
-    let queue = new TestApprovalQueue();
+    let queue = new ObservationQueue();
     let queueStub: RpcStub<ApprovalQueue> = new RpcStub(queue);
     using session = new RpcStub(new GoogleSpreadsheetReadSessionImpl(
       new GoogleSheetsApi(async () => "access-token"), "sheet-1", queueStub,

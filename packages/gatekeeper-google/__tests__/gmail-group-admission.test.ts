@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   admittedGroupMessages, groupStanding, type GmailGroupIdentity,
 } from "../src/gmail-group-admission";
-import type { GmailMessageFull } from "../src/google-api";
+import type { GmailMessageFull } from "../src/gmail-mime";
 
 const GROUP: GmailGroupIdentity = {
   address: "team@example.com", aliases: ["team-alias@example.com"], createdAt: Date.parse("2020-01-01T00:00:00Z"),

@@ -1,23 +1,20 @@
+import type { ObserverKv } from "@gadgets/gatekeeper-kit/observers";
 import type { DriveBindingScope } from "./drive-session";
-import { ObserverTracker, type ObserverBatchResult, type ObserverKv } from "./observers";
+import type { GoogleVerifierApi } from "./google-verifier-types";
+import { recordedUnits } from "./observers";
 
 /** Key prefix for Drive disclosure units. */
 export const DRIVE_OBSERVATION_PREFIX = "observedDriveFile:";
-
-/** Refusal when a joining collaborator holds no Google Drive grant. */
-export const DRIVE_BASELINE_DENIED_MESSAGE =
-  "This collaborator has not granted Google Drive access, so they cannot observe this binding.";
 
 /** Data access needed to observe a Drive disclosure. */
 export type DriveObservation =
   | { kind: "file"; fileId: string }
   | { kind: "folder"; fileId: string };
 
-function encodeObservation(observation: DriveObservation): string {
-  let id = encodeURIComponent(observation.fileId);
-  return observation.kind === "folder" ? `folder:${id}` : id;
-}
+/** Whether an observer holds a Drive grant, and whether their account reaches each unit asked. */
+export type DriveObserverVerdicts = { baselineAllowed: boolean; allowed: boolean[] };
 
+/** Files are recorded under their encoded ID alone, and folders after `folder:`. */
 function decodeObservation(value: string): DriveObservation {
   if (value.startsWith("folder:")) {
     return {kind: "folder", fileId: decodeURIComponent(value.slice("folder:".length))};
@@ -34,27 +31,28 @@ export function scopeRoot(scope: DriveBindingScope): DriveObservation | undefine
   }
 }
 
-/** Creates the observer tracker for one Drive binding. */
-export function driveObserverTracker<V>(
-  kv: ObserverKv,
-  scope: DriveBindingScope,
-  verifyBatch: (
-    verifier: V,
-    observations: DriveObservation[],
-  ) => Promise<ObserverBatchResult>,
-): ObserverTracker<DriveObservation, V> {
+/**
+ * Throws unless `verifier`'s account holds a Drive grant and reaches the binding's root and every
+ * unit earlier releases recorded, which hold the root too on the bindings they made.
+ */
+export async function requireDriveObserver(
+  kv: ObserverKv, scope: DriveBindingScope,
+  verifier: Pick<GoogleVerifierApi, "verifyDriveObservations">,
+): Promise<void> {
+  let units = recordedUnits(kv, DRIVE_OBSERVATION_PREFIX, decodeObservation);
   let root = scopeRoot(scope);
-  if (root) {
-    let key = `${DRIVE_OBSERVATION_PREFIX}${encodeObservation(root)}`;
-    if (kv.get(key) === undefined) kv.put(key, "observed");
+  if (root && !units.some(unit => unit.kind === root.kind && unit.fileId === root.fileId)) {
+    units.unshift(root);
   }
-  return new ObserverTracker<DriveObservation, V>(kv, {
-    setPrefix: DRIVE_OBSERVATION_PREFIX,
-    encode: encodeObservation,
-    decode: decodeObservation,
-    verifyBatch,
-    baselineDeniedMessage: DRIVE_BASELINE_DENIED_MESSAGE,
-    deniedMessage: () => "This collaborator cannot access Drive data this workspace has read.",
-    maxTrackedSets: 2000,
-  });
+  let { baselineAllowed, allowed } = await verifier.verifyDriveObservations(units);
+  if (allowed.length !== units.length) {
+    throw new Error("Drive observer verification must return one result per unit");
+  }
+  if (!baselineAllowed) {
+    throw new Error(
+      "This collaborator has not granted Google Drive access, so they cannot observe this binding.");
+  }
+  if (allowed.includes(false)) {
+    throw new Error("This collaborator cannot access Drive data this workspace has read.");
+  }
 }

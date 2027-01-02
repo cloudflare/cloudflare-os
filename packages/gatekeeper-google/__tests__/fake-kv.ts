@@ -1,4 +1,4 @@
-import type { ObserverKv } from "../src/observers";
+import type { ObserverKv } from "@gadgets/gatekeeper-kit/observers";
 
 /** An in-memory stand-in for a Durable Object's `ctx.storage.kv`.
  *

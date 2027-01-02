@@ -7,7 +7,7 @@ import type {
   ActionDescription, GatekeeperUserVerifier, SupportedResource,
 } from "@gadgets/workshop-shared/gatekeeper";
 import { buildDescription, sanitizeTitle } from "@gadgets/gatekeeper-kit/action-description";
-import { AccessTokenCache, type AccessTokenProvider } from "./auth-retry";
+import { AccessTokenCache, userAccount, type AccessTokenProvider } from "./auth-retry";
 import {
   DriveApi, isAddableFolderFile, isFileInvisible, isListableFolderFile, MY_DRIVE_ROOT, type DriveFile,
 } from "./drive-api";
@@ -190,7 +190,7 @@ const CREATED_FILE_KEY = "createdFile";
  * file's ID is logged once its create's reply arrives; an orphan whose reply was lost has to be
  * found in the approver's Drive.
  *
- * Callers serialize calls with a Mutex.
+ * Callers serialize calls with a SerialTaskQueue.
  */
 export async function createFileOnce(
   ctx: DurableObjectState<object>,
@@ -217,7 +217,7 @@ export async function createFileOnce(
       (placedIn === null || placedIn === MY_DRIVE_ROOT ? "." : `, or approve it for ${folderName(placedIn)}.`));
   }
 
-  let account = ctx.exports.UserAccount.get(ctx.exports.UserAccount.idFromString(userObjectId));
+  let account = userAccount(ctx.exports, userObjectId);
   let cache = new AccessTokenCache(opts => account.getAccessToken(opts));
   let getAccessToken: AccessTokenProvider = opts => cache.get(opts);
   let drive = new DriveApi(getAccessToken);

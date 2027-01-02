@@ -1,7 +1,6 @@
 // A Google Group binding, inside the gatekeeper worker: the owner's mailbox and Cloud Identity are
 // the fetch mock below, and members open it through a real GoogleVerifier with their own token.
 
-import {env} from "cloudflare:workers";
 import {runInDurableObject} from "cloudflare:test";
 import {afterEach, describe, expect, it, vi} from "vitest";
 import type {Cursor} from "@gadgets/workshop-shared/gatekeeper";
@@ -10,13 +9,8 @@ import type {
   GmailAttachment, GmailGroupMessage, GmailGroupMessageInfo, GmailGroupSession, GmailGroupThread, GmailGroupThreadEntry,
   GmailGroupThreadInfo,
 } from "../../src/types";
-import type {TestHooks} from "./worker";
-
-const testEnv = env as unknown as {
-  GmailGatekeeperImpl: DurableObjectNamespace;
-  UserAccount: DurableObjectNamespace;
-  TestHooks: DurableObjectNamespace<TestHooks>;
-};
+import {connectAccount, json, testEnv} from "./connected-account";
+import type {TestFacet, TestHooks} from "./worker";
 
 const GROUP = "team@example.com";
 const GROUP_NAME = "groups/0abc123";
@@ -29,9 +23,6 @@ const SIGNATURE = "J1MSAw4BYwbhRuTjoELVtm2BX1xZDrrrPB2pXf";
 const DMARC_PASS = "mx.google.com; dmarc=pass (p=REJECT) header.from=example.org";
 /** Authenticated as from the group's own domain: a colleague's mail. */
 const INSIDE_PASS = "mx.google.com; dmarc=pass (p=REJECT) header.from=example.com";
-
-const json = (value: unknown, status = 200) =>
-  new Response(JSON.stringify(value), {status, headers: {"Content-Type": "application/json"}});
 
 const day = (iso: string) => Date.parse(`${iso}T12:00:00Z`);
 
@@ -101,6 +92,8 @@ type Backend = {
   threads: Map<string, Message[]>;
   /** Status Cloud Identity's membership lookups answer with, when not 200. */
   membershipFailure?: number;
+  /** The body of the 403 Cloud Identity's membership lookups answer with, when they do. */
+  membershipRefusal?: () => BodyInit | null;
   /** Which tokens lack the scope Cloud Identity needs. */
   scopeInsufficient?: "owner" | "observer";
   /** Whether Google has verified the observer's address. */
@@ -110,6 +103,11 @@ type Backend = {
   /** How many times an attachment's bytes were fetched. */
   attachmentReads: number;
 };
+
+/** Google's body for a 403 with these reasons in `details`, and `errors` with those. */
+const refusedFor = (details: string[], errors: string[] = []) => JSON.stringify({error: {
+  code: 403, errors: errors.map(reason => ({reason})), details: details.map(reason => ({reason})),
+}});
 
 function harness(binding: Pick<GmailGatekeeperImplProps, "groupOutsideSenders"> = {}) {
   const backend: Backend = {
@@ -166,6 +164,7 @@ function harness(binding: Pick<GmailGatekeeperImplProps, "groupOutsideSenders"> 
         });
       }
       if (backend.membershipFailure) return json({error: {code: backend.membershipFailure}}, backend.membershipFailure);
+      if (backend.membershipRefusal) return new Response(backend.membershipRefusal(), {status: 403});
       if (path === `${GROUP_NAME}/memberships:lookup`) {
         // A member's own account asks after itself.
         if (who !== "observer") throw new Error("A membership was looked up with the owner's token.");
@@ -214,37 +213,32 @@ function harness(binding: Pick<GmailGatekeeperImplProps, "groupOutsideSenders"> 
 
   const name = `gmail-group-${crypto.randomUUID()}`;
   const hook = testEnv.TestHooks.get(testEnv.TestHooks.idFromName(name));
-  const id = testEnv.GmailGatekeeperImpl.idFromName(name).toString();
-  const facetName = `gmail-${name}`;
-  const props: GmailGatekeeperImplProps = {
-    userObjectId: testEnv.UserAccount.idFromName(name).toString(), groupAddress: GROUP, ...binding,
+  const facet: TestFacet = {
+    gatekeeper: "GmailGatekeeperImpl", facetName: `gmail-${name}`,
+    props: {
+      userObjectId: testEnv.UserAccount.idFromName(name).toString(), groupAddress: GROUP, ...binding,
+    } satisfies GmailGatekeeperImplProps,
   };
   const queueId = `queue-${crypto.randomUUID()}`;
   const observerId = testEnv.UserAccount.idFromName(`${name}-observer`);
-  const seed = (userObject: DurableObjectId, token: string) =>
-    runInDurableObject(testEnv.UserAccount.get(userObject), (_instance: unknown, state: DurableObjectState) => {
-      state.storage.kv.put("refreshToken", `${token}-refresh`);
-      state.storage.kv.put("accessToken", {token, expires: new Date(Date.now() + 3_600_000)});
-    });
-  const ready = seed(testEnv.UserAccount.idFromName(name), "access-token")
-    .then(() => seed(observerId, "observer-token"))
-    .then(() => hook.startSession(facetName, id, props, queueId));
+  const ready = connectAccount(name, "access-token")
+    .then(() => connectAccount(`${name}-observer`, "observer-token"));
   return {
     backend,
     session: () => ready.then(() =>
-      hook.openGmailSession(facetName, id, props, queueId)) as Promise<GmailGroupSession & Disposable>,
-    preflight: (ids: string[]) => ready.then(() => hook.gmailDescribeAccess(facetName, id, props, ids)),
+      hook.openGmailSession(facet, queueId)) as Promise<GmailGroupSession & Disposable>,
+    preflight: (ids: string[]) => ready.then(() => hook.gmailDescribeAccess(facet, ids)),
     /** Whether the observer's own account may read `subresources`, as the Workshop asks. */
     admits: (subresources = [GROUP_SUBRESOURCE]) => ready
-      .then(() => hook.gmailVerifyObserverAccess(
-        facetName, id, props, [{id: "viewer", userObjectId: observerId.toString()}], subresources))
+      .then(() => hook.verifyObserverAccess(
+        facet, [{id: "viewer", userObjectId: observerId.toString()}], subresources))
       .then(({allowedObserverIds}) => allowedObserverIds.includes("viewer")),
     screen: (messageId: string) => ready.then(() =>
-      hook.gmailScreen(facetName, id, props, messageId)),
+      hook.gmailScreen(facet, messageId)),
     deliver: (messageId: string) => ready.then(() =>
-      hook.gmailDeliverOnce(facetName, id, props, queueId, messageId)),
-    describe: () => ready.then(() => hook.describe(facetName, id, props)),
-    autoApprovable: () => ready.then(() => hook.getAutoApprovableActions(facetName, id, props)),
+      hook.gmailDeliverOnce(facet, queueId, messageId)),
+    describe: () => ready.then(() => hook.describe(facet)),
+    autoApprovable: () => ready.then(() => hook.getAutoApprovableActions(facet)),
     observations: () => ready.then(() => runInDurableObject(hook, (instance: TestHooks) => instance.readQueue(queueId)))
       .then(queue => queue.observations),
   };
@@ -561,6 +555,37 @@ describe("Gmail group members", () => {
     gmail.backend.members.add(MEMBER);
     gmail.backend.membershipFailure = 403;
     expect(await gmail.admits()).toBe(false);
+  });
+
+  it("takes a 403 for another reason as the group hiding its members", async () => {
+    const gmail = harness();
+    gmail.backend.members.add(MEMBER);
+    gmail.backend.membershipRefusal = () => refusedFor(["IAM_PERMISSION_DENIED"]);
+    expect(await gmail.admits()).toBe(false);
+  });
+
+  it.each([
+    ["the API is off", () => refusedFor(["SERVICE_DISABLED"]), /needs the Cloud Identity API/],
+    ["the API is off, after another reason", () => refusedFor(["SERVICE_DISABLED"], ["FORBIDDEN"]), /needs the Cloud Identity API/],
+    ["the account hasn't allowed group access, after another reason",
+      () => refusedFor(["ACCESS_TOKEN_SCOPE_INSUFFICIENT"], ["FORBIDDEN"]), /hasn't let this app see its groups/],
+    // The reason may be in what could not be read.
+    ["nothing", () => null, /memberships.lookup failed \[http=403\]/],
+    ["nothing in JSON", () => "<html>Forbidden</html>", /memberships.lookup failed \[http=403\]/],
+    ["nothing before it breaks off", () => new ReadableStream({
+      pull: controller => controller.error(new Error("connection reset")),
+    }), /memberships.lookup failed \[http=403\]/],
+    ["nothing in time", () => new ReadableStream({
+      start: controller => controller.enqueue(new TextEncoder().encode('{"error": {"code": 403')),
+    }), /memberships.lookup failed \[http=403\]/],
+  ])("fails the check on a 403 that says %s, and asks again next time", async (_what, body, message) => {
+    const gmail = harness();
+    gmail.backend.members.add(MEMBER);
+    gmail.backend.membershipRefusal = body;
+    await expect(gmail.admits()).rejects.toThrow(message);
+
+    gmail.backend.membershipRefusal = undefined;
+    expect(await gmail.admits()).toBe(true);
   });
 
   it("checks nothing but its own group: not the owner's mailbox, nor another product's resource", async () => {

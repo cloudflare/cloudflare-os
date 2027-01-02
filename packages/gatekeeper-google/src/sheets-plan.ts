@@ -13,6 +13,7 @@
 
 import { createHash } from "node:crypto";
 import { editorCost } from "./editor-cost";
+import { ChangeConflict } from "./queued-changes";
 import type { SheetArea, SheetProtection } from "./sheets-api";
 import { colorStyle, wrapStrategy, type Axis, type BorderSide, type FormatEntry } from "./sheets-format";
 import { canonicalFormula, compactFormula } from "./sheets-formula";
@@ -21,7 +22,7 @@ import {
   MAX_TITLE_LENGTH, type LineOp, type MergeType, type PreparedChange, type ResizeOp,
 } from "./sheets-input";
 import {
-  a1Of, cellName, columnLetters, findSheet, intersection, isFormula, rectName, type EnteredValue, type Rect,
+  a1Of, cellCount, cellName, columnLetters, findSheet, intersection, isFormula, rectName, type EnteredValue, type Rect,
 } from "./sheets-model";
 import type { SheetBorder, SheetColor } from "./sheets-read-types";
 import type {
@@ -31,12 +32,11 @@ import {
   baseIndexOf, deleteLines, insertLines, lineAt, lineCount, linesAt, positionOf, positionsIn, type Lines,
 } from "./sheets-structure";
 import type { SheetCellInput, SheetFormatChange } from "./sheets-types";
-import { ChangeConflict } from "./slides-text";
 
 /** The rows of a sheet added with none given, as in Google Sheets. */
-export const DEFAULT_ROW_COUNT = 1000;
+const DEFAULT_ROW_COUNT = 1000;
 /** The columns of a sheet added with none given, as in Google Sheets. */
-export const DEFAULT_COLUMN_COUNT = 26;
+const DEFAULT_COLUMN_COUNT = 26;
 /** The most cells a batch may overwrite or delete, which its guard covers. */
 export const MAX_GUARDED_CELLS = 50_000;
 /**
@@ -50,9 +50,10 @@ export const MAX_QUEUED_ENTRIES = 100_000;
  */
 export const MAX_QUEUED_STEPS = 50;
 /** The most cells a sheet deleted here may have, so the guard can cover them. */
-export const MAX_DELETED_SHEET_CELLS = 50_000;
+const MAX_DELETED_SHEET_CELLS = 50_000;
 
-function plural(count: number, noun: string): string {
+/** `count` and `noun`, plural unless one: "1 row", "1,000 rows". */
+export function plural(count: number, noun: string): string {
   return `${count.toLocaleString("en-US")} ${noun}${count === 1 ? "" : "s"}`;
 }
 
@@ -83,9 +84,22 @@ function lineName(axis: Axis, position: number): string {
   return axis === "rows" ? String(position + 1) : columnLetters(position);
 }
 
-// Lines by their names: "row 5", "rows 5 to 6", "column C".
-function band(axis: Axis, start: number, count: number): string {
-  let noun = axis === "rows" ? "row" : "column";
+/** What one line along `axis` is called. */
+export const lineNoun = (axis: Axis) => axis === "rows" ? "row" : "column";
+
+const linesOf = (sheet: SimSheet, axis: Axis): Lines => axis === "rows" ? sheet.rows : sheet.columns;
+
+// The identities of the rows and columns `rect` of `sheet` covers.
+function linesIn(sheet: SimSheet, rect: Rect) {
+  return {
+    rows: linesAt(sheet.rows, rect.startRow, rect.endRow),
+    columns: linesAt(sheet.columns, rect.startColumn, rect.endColumn),
+  };
+}
+
+/** Lines by their names: "row 5", "rows 5 to 6", "column C". */
+export function band(axis: Axis, start: number, count: number): string {
+  let noun = lineNoun(axis);
   return count === 1
     ? `${noun} ${lineName(axis, start)}`
     : `${noun}s ${lineName(axis, start)} to ${lineName(axis, start + count - 1)}`;
@@ -168,7 +182,7 @@ function sizeKeysOn(work: Working, sheetId: number): string[] {
 // How many of the lines a resize sets have no size queued yet.
 function sizesAdded(work: Working, sheet: SimSheet, change: Extract<PlannedChange, { op: ResizeOp }>): number {
   let axis = axisOf(change.op);
-  return linesAt(axis === "rows" ? sheet.rows : sheet.columns, change.start, change.start + change.count)
+  return linesAt(linesOf(sheet, axis), change.start, change.start + change.count)
     .filter(identity => identity !== undefined && !work.sizes.has(lineKey(sheet.id, axis, identity))).length;
 }
 
@@ -202,16 +216,15 @@ function entriesAdded(work: Working, change: PlannedChange): number {
   if (change.op === "unmergeCells") return 0;
   if (change.op === "mergeCells") {
     return mergeCleared(change.rect, change.merge).reduce((total, rect) => {
-      let rows = linesAt(sheet.rows, rect.startRow, rect.endRow);
-      let columns = linesAt(sheet.columns, rect.startColumn, rect.endColumn);
+      let { rows, columns } = linesIn(sheet, rect);
       return total + unentered(work.cells, sheet.id, rows, columns) + unentered(work.formats, sheet.id, rows, columns);
     }, 0);
   }
   if (!isRangeChange(change)) return 0;
   let { rect } = change;
   if (change.op === "formatCells") return formatsAdded(work, sheet, rect, change.format);
-  return unentered(work.cells, sheet.id,
-    linesAt(sheet.rows, rect.startRow, rect.endRow), linesAt(sheet.columns, rect.startColumn, rect.endColumn));
+  let { rows, columns } = linesIn(sheet, rect);
+  return unentered(work.cells, sheet.id, rows, columns);
 }
 
 // The cells beside `rect` of `sheet` whose facing border `format` clears, as `recordFormat` does:
@@ -238,8 +251,8 @@ function bordered(
 // How many cells formatting `rect` of `sheet` with `format` gives formats that have none yet: the
 // range's, and those beside it whose facing border it clears.
 function formatsAdded(work: Working, sheet: SimSheet, rect: Rect, format: SheetFormatChange): number {
-  let count = unentered(work.formats, sheet.id,
-    linesAt(sheet.rows, rect.startRow, rect.endRow), linesAt(sheet.columns, rect.startColumn, rect.endColumn));
+  let { rows, columns } = linesIn(sheet, rect);
+  let count = unentered(work.formats, sheet.id, rows, columns);
   bordered(sheet, rect, format, (row, column) => {
     if (!work.formats.has(cellKey(sheet.id, row, column))) count++;
   });
@@ -297,7 +310,7 @@ function contains(outer: Rect, inner: Rect): boolean {
 }
 
 /** The merged cells a merge of `rect` makes: the range whole, or each of its rows or columns. */
-export function mergeBlocks(rect: Rect, merge: MergeType): Rect[] {
+function mergeBlocks(rect: Rect, merge: MergeType): Rect[] {
   if (merge === "ALL") return [rect];
   let rows = merge === "ROWS";
   let [start, end] = rows ? [rect.startRow, rect.endRow] : [rect.startColumn, rect.endColumn];
@@ -309,7 +322,7 @@ export function mergeBlocks(rect: Rect, merge: MergeType): Rect[] {
  * The cells of `rect` a merge clears, as a scratch spreadsheet showed Google clearing them: every
  * cell of each merged block but its top-left, whose value the block shows.
  */
-export function mergeCleared(rect: Rect, merge: MergeType): Rect[] {
+function mergeCleared(rect: Rect, merge: MergeType): Rect[] {
   let below = { ...rect, startRow: rect.startRow + 1 };
   let right = { ...rect, startColumn: rect.startColumn + 1 };
   let pieces = merge === "ALL" ? [{ ...right, endRow: rect.startRow + 1 }, below] : merge === "ROWS" ? [right] : [below];
@@ -346,7 +359,7 @@ function unmergeable(sheet: SimSheet, rect: Rect, merge: MergeType): string | un
       let [start, end] = spanOf(block, axis);
       return start < frozen && frozen < end;
     })) {
-      return `"${sheet.title}" freezes its first ${plural(frozen, axis === "rows" ? "row" : "column")}, ` +
+      return `"${sheet.title}" freezes its first ${plural(frozen, lineNoun(axis))}, ` +
         `and merging ${rectName(rect)} would merge frozen ${axis} with others, which Google does not`;
     }
   }
@@ -413,7 +426,7 @@ function droppedWrite({ cell, merge }: { cell: string; merge: Rect }): string {
  */
 function unfreezable(sheet: SimSheet, axis: Axis, count: number): string | undefined {
   let size = axis === "rows" ? sheet.rowCount : sheet.columnCount;
-  let noun = axis === "rows" ? "row" : "column";
+  let noun = lineNoun(axis);
   if (count >= size) {
     return `"${sheet.title}" has ${plural(size, noun)}, and a sheet keeps at least one ${noun} unfrozen`;
   }
@@ -453,8 +466,7 @@ function afterDelete(sheet: SimSheet, axis: Axis, start: number, count: number):
   let merges = (sheet.merges ?? []).flatMap(merge => {
     let [from, to] = spanOf(merge, axis);
     let kept = withSpan(merge, axis, shrunk(from), shrunk(to));
-    let cells = (kept.endRow - kept.startRow) * (kept.endColumn - kept.startColumn);
-    return cells > 1 ? [kept] : [];
+    return cellCount(kept) > 1 ? [kept] : [];
   });
   return withLayout(sheet, axis, shrunk(frozenCount(sheet, axis)), merges);
 }
@@ -573,8 +585,7 @@ export function formatRequests(range: ReturnType<typeof gridRange>, format: Shee
  */
 function recordFormat(work: Working, sheet: SimSheet, rect: Rect, format: SheetFormatChange): void {
   let { borders = {}, ...set } = format;
-  let rows = linesAt(sheet.rows, rect.startRow, rect.endRow);
-  let columns = linesAt(sheet.columns, rect.startColumn, rect.endColumn);
+  let { rows, columns } = linesIn(sheet, rect);
   let update = (row: string, column: string, change: (entry: FormatEntry) => FormatEntry) => {
     let key = cellKey(sheet.id, row, column);
     enterFormat(work, sheet.id, key, change(work.formats.get(key) ?? { set: {}, borders: {} }));
@@ -619,6 +630,9 @@ function applyOne(work: Working, change: PlannedChange, by: number, conflict: (r
       throw conflict(`position ${index} is past the spreadsheet's ${plural(work.sheets.length, "sheet")}`);
     }
   };
+  let replace = (next: SimSheet) => {
+    work.sheets = work.sheets.map(sheet => sheet.id === next.id ? next : sheet);
+  };
   // Checked before the entries are made, so a replay that would grow past the limit stops short.
   let room = (added: number) => {
     let total = queued(work) + added;
@@ -637,8 +651,7 @@ function applyOne(work: Working, change: PlannedChange, by: number, conflict: (r
       let outside = outsideCell(sheet, rect);
       if (outside !== undefined) throw conflict(`${outside} is outside "${sheet.title}"`);
       let range = gridRange(change.sheetId, rect);
-      let rows = linesAt(sheet.rows, rect.startRow, rect.endRow);
-      let columns = linesAt(sheet.columns, rect.startColumn, rect.endColumn);
+      let { rows, columns } = linesIn(sheet, rect);
       if (change.op === "formatCells") {
         room(formatsAdded(work, sheet, rect, change.format));
         recordFormat(work, sheet, rect, change.format);
@@ -677,7 +690,7 @@ function applyOne(work: Working, change: PlannedChange, by: number, conflict: (r
       // Merges the range holds whole are replaced, or undone.
       let merges = (sheet.merges ?? []).filter(merge => !contains(rect, merge));
       if (change.op === "unmergeCells") {
-        work.sheets = work.sheets.map(candidate => candidate.id === sheet.id ? withMerges(candidate, merges) : candidate);
+        replace(withMerges(sheet, merges));
         // One request a merge it recorded, not one for the range: Google unmerges every merge a
         // range takes in, so a merge made in it after this was checked would go too, and a merge
         // that grew past the range is refused whole.
@@ -685,8 +698,8 @@ function applyOne(work: Working, change: PlannedChange, by: number, conflict: (r
       }
       room(entriesAdded(work, change));
       for (let cleared of mergeCleared(rect, change.merge)) {
-        let columns = linesAt(sheet.columns, cleared.startColumn, cleared.endColumn);
-        for (let row of linesAt(sheet.rows, cleared.startRow, cleared.endRow)) {
+        let { rows, columns } = linesIn(sheet, cleared);
+        for (let row of rows) {
           for (let column of columns) {
             let key = cellKey(sheet.id, row!, column!);
             enter(work, sheet.id, key, { input: null, at: work.log.length, by });
@@ -695,7 +708,7 @@ function applyOne(work: Working, change: PlannedChange, by: number, conflict: (r
         }
       }
       merges.push(...mergeBlocks(rect, change.merge));
-      work.sheets = work.sheets.map(candidate => candidate.id === sheet.id ? withMerges(candidate, merges) : candidate);
+      replace(withMerges(sheet, merges));
       return [{ mergeCells: { range, mergeType: `MERGE_${change.merge}` } }];
     }
     case "addSheet": {
@@ -714,7 +727,7 @@ function applyOne(work: Working, change: PlannedChange, by: number, conflict: (r
       let sheet = existing(change.sheetId);
       let other = findSheet(work.sheets, change.title);
       if (other && other.id !== sheet.id) throw conflict(`the spreadsheet already has a sheet titled "${other.title}"`);
-      work.sheets = work.sheets.map(candidate => candidate.id === sheet.id ? { ...candidate, title: change.title } : candidate);
+      replace({ ...sheet, title: change.title });
       work.log.push({ kind: "rename", sheetId: sheet.id, from: sheet.title, to: change.title });
       return [{ updateSheetProperties: { properties: { sheetId: sheet.id, title: change.title }, fields: "title" } }];
     }
@@ -769,10 +782,10 @@ function applyOne(work: Working, change: PlannedChange, by: number, conflict: (r
     case "resizeColumns": {
       let sheet = existing(change.sheetId);
       let axis = axisOf(change.op);
-      let lines = axis === "rows" ? sheet.rows : sheet.columns;
+      let lines = linesOf(sheet, axis);
       let count = lineCount(lines);
       if (change.start + change.count > count) {
-        throw conflict(`"${sheet.title}" has ${plural(count, axis === "rows" ? "row" : "column")}, so ` +
+        throw conflict(`"${sheet.title}" has ${plural(count, lineNoun(axis))}, so ` +
           `${band(axis, change.start, change.count)} cannot be resized`);
       }
       room(sizesAdded(work, sheet, change));
@@ -799,7 +812,7 @@ function applyOne(work: Working, change: PlannedChange, by: number, conflict: (r
         if (reason !== undefined) throw conflict(reason);
         frozen = withLayout(frozen, axis, count, [...frozen.merges ?? []]);
       }
-      work.sheets = work.sheets.map(candidate => candidate.id === sheet.id ? frozen : candidate);
+      replace(frozen);
       let gridProperties = {
         ...(change.rows === undefined ? {} : { frozenRowCount: change.rows }),
         ...(change.columns === undefined ? {} : { frozenColumnCount: change.columns }),
@@ -814,9 +827,9 @@ function applyOne(work: Working, change: PlannedChange, by: number, conflict: (r
     default: {
       let sheet = existing(change.sheetId);
       let axis = axisOf(change.op);
-      let lines = axis === "rows" ? sheet.rows : sheet.columns;
+      let lines = linesOf(sheet, axis);
       let count = lineCount(lines);
-      let noun = axis === "rows" ? "row" : "column";
+      let noun = lineNoun(axis);
       let range = {
         sheetId: sheet.id, dimension: axis === "rows" ? "ROWS" : "COLUMNS",
         startIndex: change.start, endIndex: change.start + change.count,
@@ -831,8 +844,7 @@ function applyOne(work: Working, change: PlannedChange, by: number, conflict: (r
         work.log.push({ kind: "insert", sheetId: sheet.id, title: sheet.title, axis, start: change.start, count: change.count });
         // New lines take the formatting of the line before them; Google refuses lines added after
         // the last unless they do.
-        work.sheets = work.sheets.map(candidate => candidate.id === sheet.id
-          ? withLines(afterInsert(candidate, axis, change.start, change.count), axis, next) : candidate);
+        replace(withLines(afterInsert(sheet, axis, change.start, change.count), axis, next));
         return [{ insertDimension: { range, inheritFromBefore: change.start > 0 } }];
       }
       if (change.start + change.count > count) {
@@ -864,8 +876,7 @@ function applyOne(work: Working, change: PlannedChange, by: number, conflict: (r
       }
       next = deleteLines(lines, change.start, change.count);
       work.log.push({ kind: "delete", sheetId: sheet.id, title: sheet.title, axis, start: change.start, count: change.count });
-      work.sheets = work.sheets.map(candidate => candidate.id === sheet.id
-        ? withLines(afterDelete(candidate, axis, change.start, change.count), axis, next) : candidate);
+      replace(withLines(afterDelete(sheet, axis, change.start, change.count), axis, next));
       return [{ deleteDimension: { range } }];
     }
   }
@@ -978,7 +989,7 @@ export function resolveChanges(
           let axis = axisOf(change.op);
           let count = axis === "rows" ? sheet.rowCount : sheet.columnCount;
           if (change.start + change.count > count) {
-            throw new Error(`${label}: "${sheet.title}" has ${plural(count, axis === "rows" ? "row" : "column")}, ` +
+            throw new Error(`${label}: "${sheet.title}" has ${plural(count, lineNoun(axis))}, ` +
               `so ${band(axis, change.start, change.count)} cannot be resized.`);
           }
           return { op: change.op, sheetId: sheet.id, start: change.start, count: change.count, size: change.size };
@@ -1079,7 +1090,7 @@ function resolveLines(
 ): PlannedChange {
   let axis = axisOf(change.op);
   let count = axis === "rows" ? sheet.rowCount : sheet.columnCount;
-  let noun = axis === "rows" ? "row" : "column";
+  let noun = lineNoun(axis);
   let { start } = change;
   if (change.op === "insertRows" || change.op === "insertColumns") {
     if (start > count) {
@@ -1115,7 +1126,7 @@ function resolveLines(
  * the Sheets requests that make them. Throws `ChangeConflict` for a change that no longer applies,
  * as `planSheet` does. The change that throws has written nothing, since each decides before it
  * writes, but the changes of the batch before it have: after a throw `work` may hold a part of
- * the batch, and its caller drops it or puts it back.
+ * the batch, and its caller drops it.
  */
 export function planInPlace(work: Working, changes: readonly PlannedChange[], by: number): unknown[] {
   try {
@@ -1208,8 +1219,7 @@ export function guardCells(grid: Grid, planned: readonly PlannedChange[]): Sheet
     }
     applyOne(work, change, 0, unexpected(i, change));
   });
-  let cells = areas.reduce((total, { rect }) =>
-    total + (rect.endRow - rect.startRow) * (rect.endColumn - rect.startColumn), 0);
+  let cells = areas.reduce((total, { rect }) => total + cellCount(rect), 0);
   if (cells > MAX_GUARDED_CELLS) {
     throw new Error(`These changes overwrite or delete ${cells.toLocaleString("en-US")} cells that are ` +
       `already there; one batch may overwrite or delete at most ${MAX_GUARDED_CELLS.toLocaleString("en-US")}.`);
@@ -1403,43 +1413,38 @@ export function checkProtections(
     let protections = locked.filter(protection => protection.area.sheetId === source);
     if (sheet && source !== undefined && protections.length > 0) {
       let title = metadata.sheets.find(candidate => candidate.id === source)?.title ?? sheet.title;
-      // Google freezes lines through a protected range, and resizes lines outside one (probe SH8).
-      if (change.op === "freeze") {
-        applyOne(work, change, 0, unexpected(i, change));
-        return;
-      }
+      let held = (lines: (string | undefined)[]) =>
+        lines.map(line => line === undefined ? undefined : baseIndexOf(line));
+      // Google resizes lines outside a protected range, and freezes lines through one.
       if (change.op === "resizeRows" || change.op === "resizeColumns") {
         let axis = axisOf(change.op);
-        let held = linesAt(axis === "rows" ? sheet.rows : sheet.columns, change.start, change.start + change.count)
-          .flatMap(line => {
-            let base = line === undefined ? undefined : baseIndexOf(line);
-            return base === undefined ? [] : [base];
-          });
-        let crossed = protections.find(({ area: { rect } }) => held.some(line => axis === "rows"
-          ? line >= rect.startRow && line < rect.endRow : line >= rect.startColumn && line < rect.endColumn));
+        let lines = held(linesAt(linesOf(sheet, axis), change.start, change.start + change.count));
+        let crossed = protections.find(({ area }) => {
+          let [start, end] = spanOf(area.rect, axis);
+          return lines.some(line => line !== undefined && line >= start && line < end);
+        });
         if (crossed) {
           throw new Error(`${label}: ${band(axis, change.start, change.count)} of "${sheet.title}" ` +
             `${change.count === 1 ? "crosses" : "cross"} ${protectionName(crossed, title)}, which the ` +
             "connected account may not edit.");
         }
-        applyOne(work, change, 0, unexpected(i, change));
-        return;
-      }
-      if (!isRangeChange(change)) {
+      } else if (isRangeChange(change)) {
+        let { rect } = change;
+        let lines = linesIn(sheet, rect);
+        let rows = held(lines.rows);
+        let columns = held(lines.columns);
+        for (let protection of protections) {
+          rows.forEach((row, r) => columns.forEach((column, c) => {
+            if (row === undefined || column === undefined || !within(protection.area.rect, row, column)) return;
+            let editable = protection.unprotected.some(area => area.sheetId === source && within(area.rect, row, column));
+            if (editable) return;
+            throw new Error(`${label}: ${cellName(rect.startRow + r, rect.startColumn + c)} is in ` +
+              `${protectionName(protection, title)}, which the connected account may not edit.`);
+          }));
+        }
+      } else if (change.op !== "freeze") {
         throw new Error(`${label}: "${sheet.title}" holds ${protectionName(protections[0], title)}, which ` +
           "the connected account may not edit, so its rows, columns and tab cannot be changed.");
-      }
-      let { rect } = change;
-      let rows = linesAt(sheet.rows, rect.startRow, rect.endRow).map(row => row === undefined ? undefined : baseIndexOf(row));
-      let columns = linesAt(sheet.columns, rect.startColumn, rect.endColumn).map(column => column === undefined ? undefined : baseIndexOf(column));
-      for (let protection of protections) {
-        rows.forEach((row, r) => columns.forEach((column, c) => {
-          if (row === undefined || column === undefined || !within(protection.area.rect, row, column)) return;
-          let editable = protection.unprotected.some(area => area.sheetId === source && within(area.rect, row, column));
-          if (editable) return;
-          throw new Error(`${label}: ${cellName(rect.startRow + r, rect.startColumn + c)} is in ` +
-            `${protectionName(protection, title)}, which the connected account may not edit.`);
-        }));
       }
     }
     applyOne(work, change, 0, unexpected(i, change));

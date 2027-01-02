@@ -3,14 +3,13 @@ import {
 } from "@gadgets/gatekeeper-kit/actions";
 import { describe, expect, it } from "vitest";
 import { MARKER_RETENTION_MS, SHEETS_ACTIONS, type MarkerEntry, type SheetsHost } from "../src/sheets-actions";
-import { SheetsWriteRefused, type GoogleSheetsApi, type SheetArea } from "../src/sheets-api";
+import { WriteRefused } from "../src/batch-update";
+import type { GoogleSheetsApi, SheetArea } from "../src/sheets-api";
 import type { EnteredValue } from "../src/sheets-model";
 import { guardDigest } from "../src/sheets-plan";
 import type { PlannedChange, SheetsAction } from "../src/sheets-simulation";
 import { FakeKv } from "./fake-kv";
-import { rect, sheet } from "./sheets-fixture";
-
-type BatchRequest = Record<string, any>;
+import { deletedBy, rect, sheet, type BatchRequest } from "./sheets-fixture";
 
 const T0 = Date.UTC(2026, 9, 10, 12);
 const B2 = rect(1, 1);
@@ -63,7 +62,7 @@ class FakeSheets {
         throw new Error("The operation was aborted due to timeout");
       }
       if (failure === "dropped") throw new Error("Network connection lost.");
-      if (!this.#commit(requests as BatchRequest[])) throw new SheetsWriteRefused(400);
+      if (!this.#commit(requests as BatchRequest[])) throw new WriteRefused("Google Sheets", 400);
     },
   };
 
@@ -98,12 +97,6 @@ class FakeSheets {
     this.markers = markers;
     return true;
   }
-}
-
-/** The markers a batch deletes, in order. */
-function deletedBy(batch: BatchRequest[]): number[] {
-  return batch.flatMap(request =>
-    request.deleteDeveloperMetadata ? [request.deleteDeveloperMetadata.dataFilter.developerMetadataLookup.metadataId] : []);
 }
 
 /** The Sheets action set over a fake spreadsheet, a journal, a stored marker list and a clock. */

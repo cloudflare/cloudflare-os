@@ -7,9 +7,9 @@ import type {
   TableCell, TextRun, TextStyle,
 } from "./docs-api";
 import {
-  atGraphemeBoundary, BULLET_PRESETS, CHIP_PLACEHOLDER, holdsOwnSuggestion, holdsSuggestion,
-  isGoogleDocsStrippedCharacter, joinsGraphemes, LIST_LEVELS, loneChipCopy, madeByPreset,
-  wholeFootnoteNumber,
+  atGraphemeBoundary, BULLET_PRESETS, CHIP_PLACEHOLDER, commonPrefix, commonSuffix,
+  holdsOwnSuggestion, holdsSuggestion, isGoogleDocsStrippedCharacter, isHighSurrogate,
+  isLowSurrogate, joinsGraphemes, LIST_LEVELS, loneChipCopy, madeByPreset, wholeFootnoteNumber,
 } from "./docs-content";
 import { lookOfTable, renderLook } from "./docs-table-look";
 import type { TableLook } from "./docs-table-look";
@@ -71,9 +71,9 @@ export type DocTabPart = {
 };
 
 /**
- * What the request builders, their checks and the cards ask of a tab AS A WHOLE, each
+ * What the request builders, their checks and the cards ask of a tab as a whole, each
  * answered without the tab's rendering in hand: from a whole rendering (`wholeTabReading`)
- * or from stored rows (`storedTabReading`). Made for ONE SYNCHRONOUS STRETCH. Every offset
+ * or from stored rows (`storedTabReading`). Made for one synchronous stretch. Every offset
  * and number it answers or is handed is the tab's own.
  */
 export type TabReading = {
@@ -338,13 +338,11 @@ class MarkdownWriter {
   /** Segments of the block being emitted; replaced at every block boundary. */
   segments: Segment[] = [];
   /**
-   * Whether text given since this was last cleared holds a character that is no line break;
-   * set until it is first cleared. Only a pass that tells its elements clears it
-   * (`ElementsTold`), and while it is set an emit tests nothing: a pass that tells none reads
-   * no text it writes. It is told from the text each emit is GIVEN and never from `text`:
-   * reading the Markdown written so far would copy it into one string at every element. The
-   * test copies a given text likewise where that is a concatenation, so an emit of one whose
-   * text is known sets this first (a structure's).
+   * Whether text given since this was last cleared holds a character that is no line break. Only a
+   * pass that tells its elements clears it (`ElementsTold`), and while it is set an emit tests
+   * nothing. It is told from the text each emit is given and never from `text`: reading the
+   * Markdown written so far would copy it into one string at every element. An emit of a
+   * concatenation whose text is known sets this first, for the same reason.
    */
   wroteText = true;
 
@@ -407,14 +405,11 @@ export function isBlankDocTab(render: Pick<DocTabSnapshot, "markdown" | "sourceM
 export type RenderContext = Pick<GoogleDocsTab, "lists" | "namedStyles">;
 
 /**
- * What the rendering of a tab carries from the elements before a run into the run: everything
- * an element reads of the elements before it, and nothing else. This is the carry AS A READER
- * IS HANDED IT: the carry of one pass over the tab's runs (`PassCarry`), which the pass moves
- * in place past each run. Whoever is handed it reads it before the pass moves again and keeps
- * nothing of it; what must outlive the move is taken then, as a copy of what it needs (a run's
- * key, `runCarryKey`, holds only what the run shows of the carry). Written one way:
- * `continuedListLevels` is empty without a `previousListId` and ends with no `false`; a list's
- * numbers end with no `null`, and a list with none is left out.
+ * What the rendering of a tab carries from the elements before a run into the run: everything an
+ * element reads of the elements before it, and nothing else. A pass moves its carry in place past
+ * each run (`PassCarry`), so whoever is handed it reads it before the pass moves again and keeps
+ * nothing of it. Written one way: `continuedListLevels` is empty without a `previousListId` and
+ * ends with no `false`; a list's numbers end with no `null`, and a list with none is left out.
  */
 export type RenderCarry = {
   /** Whether anything is written yet: what is written first takes no blank line before it. */
@@ -440,7 +435,7 @@ export type RenderCarry = {
 };
 
 /**
- * THE CARRY OF ONE PASS over a tab's runs, in order: made for the pass (`initialCarry`), owned
+ * The carry of one pass over a tab's runs, in order: made for the pass (`initialCarry`), owned
  * by it and moved in place past each run (`advanceCarry`), so that a run costs the lists it
  * counts in and never the lists counted so far. Its arrays (a list's numbers, the continued
  * levels) are replaced when they move and never changed in place.
@@ -542,13 +537,11 @@ export type ListEffect = {
 
 /**
  * What `renderRun` says of a run whatever is carried into it: what its rendering needs of the
- * carry, and what it does to the carry. A function of the run's elements and of the
- * definitions of the lists they name, and of nothing else: the same for a run wherever it
- * stands AND WHATEVER CARRY IT IS RENDERED WITH. It says what the run would show of any carry,
- * never what it showed of this one: a level is listed in `lead` whether or not this carry
- * continues it, and in `counters` whether or not this carry holds a number for it. So the
- * summary stored with one rendering of a run advances and keys every other carry the run is
- * ever entered with. Plain data that survives JSON.
+ * carry, and what it does to the carry. A function of the run's elements and of the definitions of
+ * the lists they name, and of nothing else, so the summary stored with one rendering of a run
+ * advances and keys every other carry the run is entered with: a level is listed in `lead` whether
+ * or not this carry continues it, and in `counters` whether or not this carry holds a number for
+ * it. Plain data that survives JSON.
  */
 export type RunSummary = {
   /** Whether the run writes anything. */
@@ -712,16 +705,14 @@ class ElementsTold implements RunElements {
 }
 
 /**
- * Renders `elements`, consecutive elements of a tab's body with the indexes they have in the
- * tab, given what the elements before them leave (`carry`) and where their Markdown starts
- * (`at`). The runs of a body rendered in order, each with the carry of the one before, give
- * `docTabToMarkdown` of the tab exactly: the Markdown joined, the source maps joined, and the
- * last protected range before a run that `extendsProtected` ended one character later. It
- * reads no element outside `elements`, changes none, and reads of `context` the definitions of
- * the lists the elements name and, for a subtitle, whether the named styles give one italic.
- * It changes nothing it is handed, the carry included: the carry after the run is the pass's
- * to make, from the run's summary (`advanceCarry`). Where `at.elements` asks, the same pass
- * says what each element writes; where it does not, nothing is made for it.
+ * Renders `elements`, consecutive elements of a tab's body with the indexes they have in the tab,
+ * given what the elements before them leave (`carry`) and where their Markdown starts (`at`). The
+ * runs of a body rendered in order, each with the carry of the one before, give `docTabToMarkdown`
+ * of the tab exactly: the Markdown joined, the source maps joined, and the last protected range
+ * before a run that `extendsProtected` ended one character later. It reads of `context` the
+ * definitions of the lists the elements name and, for a subtitle, whether the named styles give one
+ * italic. It changes nothing it is handed, the carry included (`advanceCarry`). Where `at.elements`
+ * asks, the same pass says what each element writes.
  */
 export function renderRun(
   elements: readonly StructuralElement[], context: RenderContext, carry: RenderCarry,
@@ -940,16 +931,11 @@ export function noRenderedRuns(mdStart = 0): JoinedRuns {
 }
 
 /**
- * Appends `run` to `joined`, IN PLACE, as `renderRun` says runs join: the Markdown, the three
- * lists of the source map in order, and the last protected range joined so far ended one
- * character later where the run `extendsProtected`. `run` was rendered with `mdStart` where
- * the joined Markdown ends (`joined.mdStart + joined.markdown.length`), so `joined.markdown[i]`
- * is the character at offset `joined.mdStart + i` of the Markdown the runs were placed in, and
- * the offsets of the source map and of the elements' starts stay as the runs were placed.
- * Joining a tab's runs in order, each rendered with the carry of the one before, gives
- * `docTabToMarkdown` of the tab. A run's `elements` are appended where it has them.
- * @throws For a run without `elements` joined to runs that had them, a fault of the caller,
- * before anything of the run is joined.
+ * Appends `run` to `joined`, in place, as `renderRun` says runs join. `run` was rendered with
+ * `mdStart` where the joined Markdown ends, and the offsets of the source map and of the elements'
+ * starts stay as the runs were placed. A run's `elements` are appended where it has them.
+ * @throws For a run without `elements` joined to runs that had them, a fault of the caller, before
+ * anything of the run is joined.
  */
 export function joinRenderedRun(joined: JoinedRuns, run: RenderedRun): void {
   if (!run.elements && joined.starts.length > 0) {
@@ -991,27 +977,24 @@ function movedBack(range: MarkdownRange, by: number): void {
 }
 
 /**
- * The rendering of elements `[from, to)` of `joined`, runs rendered in order with their
- * elements told and joined: their Markdown alone, and the entries of the source map that
- * are theirs, every Markdown offset counted from the piece's start. `mdStart` is where the
- * piece starts in the Markdown the runs were placed in and `tablesBefore` how many joined
- * tables stand before it. It is what the same elements read as in a rendering of the whole
- * tab, moved, with the one thing an element writes backwards kept true: a protected range
- * that the element after the piece ended one character later ends where the piece ends,
- * and where the piece's first element starts with the blank line that ends the protected
- * range before the piece, the piece holds that character as a protected range of its own,
- * first. A protected range that starts at the line break before its paragraph's blank line
- * starts there still: one character before the piece (-1) where that paragraph is the
- * piece's first. THE MIRROR OF THAT IS NOT KEPT: where such a paragraph is the element after
- * the piece, its range covers the piece's last character in the whole tab, and the piece,
- * which holds no entry of that element, protects it by none. Whether a piece's last line
- * break is protected is so not the tab's answer while the tab goes on after the piece: a
- * caller keeps what it asks about away from the piece's last element. IT TAKES `joined`: the
- * entries are moved in place, and `joined` is not read again. The answer's Markdown is a
- * slice of the joined runs' and may keep that string alive: a caller joins only the runs
- * that hold the range.
- * @throws Where `[from, to)` is no range of the joined elements, or the elements told do
- * not own the entries joined one for one (runs joined that told nothing of theirs).
+ * The rendering of elements `[from, to)` of `joined`, runs rendered in order with their elements
+ * told and joined: their Markdown alone, and the entries of the source map that are theirs, every
+ * Markdown offset counted from the piece's start. `mdStart` is where the piece starts in the
+ * Markdown the runs were placed in and `tablesBefore` how many joined tables stand before it.
+ *
+ * It is what the same elements read as in a rendering of the whole tab, moved. The one thing an
+ * element writes backwards is kept true at the start: a protected range that the element after the
+ * piece ended one character later ends where the piece ends; where the piece's first element starts
+ * with the blank line that ends the protected range before the piece, the piece holds that
+ * character as a protected range of its own; and a range that starts at the line break before its
+ * paragraph's blank line starts at -1 where that paragraph is the piece's first. It is not kept at
+ * the end: where such a paragraph is the element after the piece, the piece's last line break is
+ * not protected, so a caller keeps what it asks about away from the piece's last element.
+ *
+ * It takes `joined`: the entries are moved in place, and `joined` is not read again. The answer's
+ * Markdown is a slice of the joined runs' and may keep that string alive.
+ * @throws Where `[from, to)` is no range of the joined elements, or the elements told do not own
+ * the entries joined one for one.
  */
 export function pieceRendering(
   joined: JoinedRuns, from: number, to: number,
@@ -1117,18 +1100,16 @@ export function closureStart(
 }
 
 /**
- * The CLOSURE of an edit's own elements: the range of elements `[from, to)` a local
- * rendering must hold for the request builders to build from it what they build from the
- * whole tab. A step BACK from an element takes every element before it that writes nothing
- * or line breaks alone, and then the nearest that writes a character; a step FORWARD is the
- * same after it. The closure is two steps back from `own.first`; then, while its first
- * element is an item of a list at a level deeper than 0 (`ELEMENT_DEEP`), the element
- * before that one; and two steps forward from `own.last`. `flags` are those of runs joined
- * (`RunElements.flags`); `ends` says whether the first of them is the tab's first element
- * and the last the tab's last.
- * @returns The range, or `{ more }` where a step or the walk back through list items ran
- * out of the elements in hand on a side where the tab goes on: the caller loads more on
- * that side and asks again. `"before"` is answered first.
+ * The closure of an edit's own elements: the range of elements `[from, to)` a local rendering must
+ * hold for the request builders to build from it what they build from the whole tab. A step back
+ * from an element takes every element before it that writes nothing or line breaks alone, and then
+ * the nearest that writes a character; a step forward is the same after it. The closure is two
+ * steps back from `own.first`; then, while its first element is an item of a list at a level deeper
+ * than 0 (`ELEMENT_DEEP`), the element before that one; and two steps forward from `own.last`.
+ * `ends` says whether the first of `flags` is the tab's first element and the last the tab's last.
+ * @returns The range, or `{ more }` where a step or the walk back through list items ran out of the
+ * elements in hand on a side where the tab goes on: the caller loads more on that side and asks
+ * again. `"before"` is answered first.
  */
 export function closureOf(
   flags: ArrayLike<number>, own: OwnElements,
@@ -1164,12 +1145,9 @@ export function docTabToMarkdown(tab: GoogleDocsTab): DocTabSnapshot {
 }
 
 /**
- * Moves `carry` past a run, from the run's summary alone and with no element read: the pass's
- * carry is, after the call, what its next run is entered with. It reads and writes the lists
- * the run counts in (`summary.lists`) and no other, whatever the carry holds; a run that
- * writes nothing moves nothing. A list's numbers and the continued levels are replaced, never
- * changed in place, so whoever took one of those arrays before the move still holds what the
- * carry held then.
+ * Moves `carry` past a run, from the run's summary alone. A list's numbers and the continued levels
+ * are replaced, never changed in place, so whoever took one of those arrays before the move still
+ * holds what the carry held then.
  */
 export function advanceCarry(carry: PassCarry, summary: RunSummary): void {
   if (!summary.emits) return;
@@ -1219,25 +1197,21 @@ function canonicalJson(value: unknown): string {
 }
 
 /**
- * The normal form of `carry` for one run, as the text a stored rendering is keyed by: only
- * what the run's Markdown and counts show of the carry, so that two carries with one key give
- * the run one Markdown, and a carry that differs in something the run does not show has the
- * same key. Canonical JSON of the fields below with every key sorted, a field that holds its
- * initial value left out, and THE EMPTY STRING where none remains (so a run entered with
- * `initialCarry()` always has the key `""`):
+ * The normal form of `carry` for one run, as the text a stored rendering is keyed by: only what the
+ * run's Markdown and counts show of the carry. Canonical JSON of the fields below with every key
+ * sorted, a field that holds its initial value left out, and the empty string where none remains:
  * - `s: true` the first thing the run writes takes a blank line before it;
- * - `n` by list and level, the carried number of a level whose next number the run shows
- *   (0 where the level shows `1.` because the carried list continues at it), left out where
- *   it is the level's start less one;
- * - `l` the leading levels that show `1.` because the carried list continues at them while
- *   the run shows the carried number of the same level later (not where that number is 0:
- *   the leading item then shows `1.` continued or not, and `n` says it);
+ * - `n` by list and level, the carried number of a level whose next number the run shows (0 where
+ *   the level shows `1.` because the carried list continues at it), left out where it is the
+ *   level's start less one;
+ * - `l` the leading levels that show `1.` because the carried list continues at them while the run
+ *   shows the carried number of the same level later (not where that number is 0: the leading item
+ *   then shows `1.` continued or not, and `n` says it);
  * - `f` `carry.footnoteBase`, for a run that holds a numbered footnote, left out where 0.
- * What only a source map shows of the carry (whether the leading blank line joins the
- * protected range before) is not in it: a source map is never stored. WHERE THE RUN STANDS is
- * not in it either: the one element whose rendering depends on its place, the section break
- * that opens a body, is told from every other by its stored form (`cutRuns`), so a stored
- * run renders the same wherever a version lists it.
+ * What only a source map shows of the carry (whether the leading blank line joins the protected
+ * range before) is not in it: a source map is never stored. Nor is where the run stands: the one
+ * element whose rendering depends on its place, the section break that opens a body, is told from
+ * every other by its stored form (`cutRuns`).
  */
 export function runCarryKey(summary: RunSummary, carry: RenderCarry): string {
   if (!summary.emits) return "";
@@ -1280,7 +1254,7 @@ export function runCarryKey(summary: RunSummary, carry: RenderCarry): string {
 /**
  * What a run's rendering reads of `context`, as text: canonical JSON of the definitions of
  * the lists the run names (`null` for one the tab does not define) and, where the run holds a
- * subtitle, whether the named styles give one italic; THE EMPTY STRING for a run that names no
+ * subtitle, whether the named styles give one italic; the empty string for a run that names no
  * list and holds no subtitle. Two contexts with one text give the run one rendering and one
  * summary.
  */
@@ -1299,16 +1273,13 @@ function sameList<T>(left: readonly T[], right: readonly T[]): boolean {
 }
 
 /**
- * A SECOND CARRY BESIDE A PASS'S OWN, for a walk that moves two carries over two lists of
- * mostly the same runs and asks where the two are the same again (a version keyed beside
- * another): the other version's carry, held as WHAT DIFFERS from the pass's and never as a
- * copy. It is made where the two are the same carry; it holds the other's parts that are not
- * numbers, and the other's numbers for the lists at which the two differ, so it costs the
- * lists that differ, a move costs the lists the run counts in WHATEVER IS HELD APART (no
- * move and no `same` lists, scans or copies what differs), and `same` reads no number.
+ * A second carry beside a pass's own, for a walk that moves two carries over two lists of mostly
+ * the same runs and asks where the two are the same again: the other version's carry, held as what
+ * differs from the pass's and never as a copy. So it costs the lists that differ, a move costs the
+ * lists the run counts in, and `same` reads no number.
  *
- * THE RULE: from the moment it is made, the pass's carry moves ONLY through `advanceOurs`.
- * Moved any other way, the other carry is wrong at the lists moved.
+ * From the moment it is made, the pass's carry moves only through `advanceOurs`. Moved any other
+ * way, the other carry is wrong at the lists moved.
  */
 export class CarryBeside {
   /** The pass's carry, to read (a run's key, a rendering): moved by `advanceOurs` alone. */
@@ -1319,7 +1290,7 @@ export class CarryBeside {
    */
   readonly theirs: RenderCarry;
   readonly #ours: PassCarry;
-  // The other carry's parts that are not numbers, and in `listNumbers` WHAT DIFFERS: a list
+  // The other carry's parts that are not numbers, and in `listNumbers` what differs: a list
   // with no entry has, on the other side, the pass's numbers; a list with an entry has the
   // entry's, an empty array where the other side has none and the pass's has some.
   readonly #theirs: PassCarry;
@@ -1420,7 +1391,8 @@ function internalDocsDestination(kind: "bookmark" | "heading", id: string, tabId
   return `${tab}#${kind}=${encodeURIComponent(id)}`;
 }
 
-function docsLinkDestination(link: TextStyle["link"]): string | undefined {
+/** Where a link leads: an address, or a place in the document. */
+export function docsLinkDestination(link: TextStyle["link"]): string | undefined {
   if (!link) return undefined;
   if ("url" in link) return link.url;
   if ("tabId" in link) return `?tab=${encodeURIComponent(link.tabId)}`;
@@ -2122,7 +2094,7 @@ function escapeHtml(text: string): string {
 }
 
 /** Escape text for a double-quoted attribute value of the table markup. */
-export function escapeHtmlAttribute(text: string): string {
+function escapeHtmlAttribute(text: string): string {
   return escapeHtml(text).replaceAll('"', "&quot;");
 }
 
@@ -2285,7 +2257,7 @@ function emitParagraphContent(
 export type SuggestionMark = "insertion" | "deletion" | "both";
 
 /** What the text of `run` is as the rendering marks it; `undefined` for text it does not mark. */
-function suggestionMark(run: TextRun): SuggestionMark | undefined {
+export function suggestionMark(run: TextRun): SuggestionMark | undefined {
   let inserted = !!run.suggestedInsertionIds?.length;
   let deleted = !!run.suggestedDeletionIds?.length;
   return inserted && deleted ? "both" : inserted ? "insertion" : deleted ? "deletion" : undefined;
@@ -2673,9 +2645,7 @@ function markdownReplacementBounds(oldMarkdown: string, newMarkdown: string): {
 } {
   let oldTokenSplits = markdownTokenSplits(oldMarkdown);
   let newTokenSplits = markdownTokenSplits(newMarkdown);
-  let prefixLen = 0;
-  while (prefixLen < oldMarkdown.length && prefixLen < newMarkdown.length &&
-      oldMarkdown[prefixLen] === newMarkdown[prefixLen]) prefixLen++;
+  let prefixLen = commonPrefix(oldMarkdown, newMarkdown);
   while (prefixLen > 0 && (oldTokenSplits[prefixLen] || newTokenSplits[prefixLen] ||
       isHighSurrogate(oldMarkdown.charCodeAt(prefixLen - 1)) ||
       !atGraphemeBoundary(oldMarkdown, prefixLen) ||
@@ -2683,11 +2653,7 @@ function markdownReplacementBounds(oldMarkdown: string, newMarkdown: string): {
   let written = blockMarkerAround(newMarkdown, prefixLen, true);
   if (written && !blockMarkerAround(oldMarkdown, prefixLen, true)) prefixLen = written.start;
 
-  let suffixLen = 0;
-  while (suffixLen < oldMarkdown.length - prefixLen &&
-      suffixLen < newMarkdown.length - prefixLen &&
-      oldMarkdown[oldMarkdown.length - suffixLen - 1] ===
-        newMarkdown[newMarkdown.length - suffixLen - 1]) suffixLen++;
+  let suffixLen = commonSuffix(oldMarkdown, newMarkdown, prefixLen);
   let splitsToken = () => suffixLen > 0 &&
     (oldTokenSplits[oldMarkdown.length - suffixLen] ||
       newTokenSplits[newMarkdown.length - suffixLen] ||
@@ -2704,14 +2670,6 @@ function markdownReplacementBounds(oldMarkdown: string, newMarkdown: string): {
   }
 
   return { prefixLen, suffixLen };
-}
-
-function isHighSurrogate(code: number): boolean {
-  return code >= 0xd800 && code <= 0xdbff;
-}
-
-function isLowSurrogate(code: number): boolean {
-  return code >= 0xdc00 && code <= 0xdfff;
 }
 
 function canonicalizeMarkdownFragment(markdown: string): string {

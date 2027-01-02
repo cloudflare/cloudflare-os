@@ -4,7 +4,7 @@ import { DurableObject, RpcStub } from "cloudflare:workers";
 import { validateRpc } from "capnweb-validate";
 import type {
   ActionKind, ApplyActionsResult, ApprovalQueue, BranchView, Gatekeeper, GatekeeperUserVerifier,
-  GitCache, ObservationDescription, ResourceDescription,
+  GitCache, ResourceDescription,
 } from "@gadgets/workshop-shared/gatekeeper";
 import {
   ActionApplyError, ActionJournal, ActionOutcomeUnknownError, defineActions,
@@ -12,10 +12,10 @@ import {
 } from "@gadgets/gatekeeper-kit/actions";
 import { buildDescription, codeSpan } from "@gadgets/gatekeeper-kit/action-description";
 import { TokenCursor } from "@gadgets/gatekeeper-kit/cursors";
-import { ProvisionalIds, type SimulationView } from "@gadgets/gatekeeper-kit/simulation";
+import { ProvisionalIds } from "@gadgets/gatekeeper-kit/simulation";
 import { simulatedList } from "@gadgets/gatekeeper-kit/simulation-store";
 import { formatSubresourceId, parseSubresourceId } from "@gadgets/gatekeeper-kit/subresource-ids";
-import type { AccessTokenRequest } from "./auth-retry";
+import { userAccount, type AccessTokenRequest } from "./auth-retry";
 import { getGoogleAccountProfile, type GoogleAccessToken } from "./google-api";
 import { verifyGoogleSubresourceAccess } from "./google-verifier-types";
 import { GOOGLE_TASK_LIST_RESOURCE, GOOGLE_TASKS_RESOURCE } from "./resources";
@@ -40,7 +40,7 @@ import type {
   GoogleTaskListInfo, GoogleTaskPatch, GoogleTaskPosition, GoogleTaskStatus,
 } from "./task-list-types";
 import type { GoogleTasksSession } from "./tasks-types";
-import { stripTypeModulePrefix, TASKS_TYPES_MODULE_PREFIX } from "./type-bundle";
+import { stripTypeModulePrefix } from "./type-bundle";
 import TASK_LIST_TYPES_CODE from "./task-list-types.txt";
 import TASKS_TYPES_CODE from "./tasks-types.txt";
 
@@ -58,7 +58,7 @@ export function getGoogleTaskListTypesCode(): string {
 /** Combined self-contained agent declaration for an account-wide binding (`GoogleTasksSession`). */
 export function getGoogleTasksTypesCode(): string {
   return tasksAgentTypesCode ??=
-    `${TASK_LIST_TYPES_CODE}\n${stripTypeModulePrefix(TASKS_TYPES_CODE, TASKS_TYPES_MODULE_PREFIX)}`;
+    `${TASK_LIST_TYPES_CODE}\n${stripTypeModulePrefix(TASKS_TYPES_CODE)}`;
 }
 
 // -- Subresources (Strategy A: private to the connected Google account) -----
@@ -90,9 +90,6 @@ export function parseTasksSubresource(subresource: string): TasksSubresource {
   }
   return { kind: "tasksUser", subject: fragment.id };
 }
-
-/** Typed observation description requiring explicit `subresources` on every read. */
-type TasksReadObservation = ObservationDescription & { subresources: string[] };
 
 // -- Action kinds & definitions ---------------------------------------------
 
@@ -235,13 +232,8 @@ function assertListExistsInPending(
   }
 }
 
-/**
- * Classifies errors from non-idempotent or irreversible provider calls (`insert`, `clear`, `move`)
- * that have no client idempotency key: definite 4xx refusals never applied (`ActionApplyError`);
- * ambiguous 5xx / timeout / network errors after dispatch may have committed on Google's side
- * (`ActionOutcomeUnknownError`) so the journal will not blindly replay them.
- */
-function classifyIrreversibleError(error: unknown, operation: string): never {
+/** Throws for a failure known not to have been applied; returns for one that may have been. */
+function throwIfNotApplied(error: unknown, operation: string): void {
   if (error instanceof ActionApplyError || error instanceof ActionOutcomeUnknownError) {
     throw error;
   }
@@ -267,6 +259,16 @@ function classifyIrreversibleError(error: unknown, operation: string): never {
       throw new ActionApplyError(`Google Tasks rejected ${operation} [http=${error.status}].`, { cause: error });
     }
   }
+}
+
+/**
+ * Classifies errors from non-idempotent or irreversible provider calls (`insert`, `clear`, `move`)
+ * that have no client idempotency key: an ambiguous 5xx / timeout / network error after dispatch
+ * may have committed on Google's side (`ActionOutcomeUnknownError`), so the journal will not
+ * blindly replay it.
+ */
+function classifyIrreversibleError(error: unknown, operation: string): never {
+  throwIfNotApplied(error, operation);
   throw new ActionOutcomeUnknownError(
     `Google Tasks ${operation} failed with an uncertain outcome; check the list before retrying.`,
     { cause: error },
@@ -275,28 +277,7 @@ function classifyIrreversibleError(error: unknown, operation: string): never {
 
 /** Classifies errors from idempotent mutations or pre-dispatch reads. */
 function classifyMutationError(error: unknown, operation: string): never {
-  if (error instanceof ActionApplyError || error instanceof ActionOutcomeUnknownError) {
-    throw error;
-  }
-  if (error instanceof TasksTokenAcquisitionError) {
-    throw error.cause;
-  }
-  if (error instanceof TasksApiError) {
-    if (error.isRateLimited) throw error;
-    if (error.isPreconditionFailed) {
-      throw new ActionApplyError(
-        `Google Tasks ${operation} was aborted because the task changed before this action could apply. ` +
-        "Read the task again and resubmit if the change is still wanted.",
-        { cause: error },
-      );
-    }
-    if (error.isNotFound) {
-      throw new ActionApplyError("The target task or list no longer exists in Google Tasks.", { cause: error });
-    }
-    if (error.status >= 400 && error.status < 500 && error.status !== 408 && error.status !== 429) {
-      throw new ActionApplyError(`Google Tasks rejected ${operation} [http=${error.status}].`, { cause: error });
-    }
-  }
+  throwIfNotApplied(error, operation);
   throw error;
 }
 
@@ -304,17 +285,14 @@ function describeUpdateTask(payload: UpdateTaskPayload, mayReachSharedSurface = 
   // Neutral preview using caller-supplied inputs only (never provider-fetched facts).
   const builder = buildDescription();
   const listRef = displayListRef(payload.listId);
+  const onlyCompletes = payload.status === "completed" && payload.title === undefined &&
+    payload.notes === undefined && payload.due === undefined;
   const sharedSuffix = mayReachSharedSurface
     ? " If this task is assigned from Google Docs or Google Chat Spaces, this change also updates the shared task there."
     : "";
   if (payload.reopen) {
     builder.prose(`Reopen task ${codeSpan(payload.taskId)} in ${listRef}.${sharedSuffix}`);
-  } else if (
-    payload.status === "completed" &&
-    payload.title === undefined &&
-    payload.notes === undefined &&
-    payload.due === undefined
-  ) {
+  } else if (onlyCompletes) {
     builder.prose(`Complete task ${codeSpan(payload.taskId)} in ${listRef}.${sharedSuffix}`);
   } else {
     builder.prose(`Update task ${codeSpan(payload.taskId)} in ${listRef}.${sharedSuffix}`);
@@ -328,7 +306,7 @@ function describeUpdateTask(payload: UpdateTaskPayload, mayReachSharedSurface = 
 
   const title = payload.reopen
     ? "Reopen Google task"
-    : payload.status === "completed" && payload.title === undefined && payload.notes === undefined && payload.due === undefined
+    : onlyCompletes
       ? "Complete Google task"
       : "Update Google task";
   return { title, implementsRevert: false, ...builder.finish() };
@@ -369,12 +347,8 @@ async function applyUpdateTask(
 
   let ifMatch: string | undefined;
   if (enforcePersonalAndPreserveNotes) {
-    let live: LiveGoogleTask;
-    try {
-      live = await api.getTask(listId, taskId);
-    } catch (error) {
-      classifyMutationError(error, "tasks.get");
-    }
+    const live = await api.getTask(listId, taskId)
+      .catch(error => classifyMutationError(error, "tasks.get"));
     if (live.deleted) {
       throw new ActionApplyError("The target task has already been deleted.");
     }
@@ -520,6 +494,21 @@ async function applyMoveTask(
   }
 }
 
+const UPDATE_TASK = {
+  kind: MANAGE_TASKS_ACTION,
+  delivery: "continue-with-simulation",
+  claimBeforeApply: true,
+  dependsOn: (p: UpdateTaskPayload) => depsOf(p.listId, p.taskId),
+} as const;
+
+const MOVE_TASK = {
+  kind: MANAGE_TASKS_ACTION,
+  claimBeforeApply: true,
+  dependsOn: (p: MoveTaskPayload) =>
+    depsOf(p.sourceListId, p.destinationListId, p.taskId, p.parentId, p.afterTaskId),
+  describe: describeMoveTask,
+} as const;
+
 const TASKS_ACTIONS = defineActions<TasksActionHost, TasksActionPayloads>({
   createList: {
     kind: CREATE_TASK_LISTS_ACTION,
@@ -562,17 +551,9 @@ const TASKS_ACTIONS = defineActions<TasksActionHost, TasksActionPayloads>({
     }),
     apply: async (p, host, ctx) => {
       const { api, credentialsId } = await host.openApplyApi(ctx.fence);
-      let listId: string;
-      try {
-        listId = await host.resolveConcreteListId(api, p.listId, credentialsId);
-      } catch (error) {
-        classifyMutationError(error, "tasklists.get");
-      }
-      try {
-        await api.renameTaskList(listId, p.title);
-      } catch (error) {
-        classifyIrreversibleError(error, "tasklists.patch");
-      }
+      const listId = await host.resolveConcreteListId(api, p.listId, credentialsId)
+        .catch(error => classifyMutationError(error, "tasklists.get"));
+      await api.renameTaskList(listId, p.title).catch(error => classifyIrreversibleError(error, "tasklists.patch"));
     },
   },
 
@@ -597,21 +578,13 @@ const TASKS_ACTIONS = defineActions<TasksActionHost, TasksActionPayloads>({
     apply: async (p, host, ctx) => {
       const { api, credentialsId } = await host.openApplyApi(ctx.fence);
       const listId = await host.resolveConcreteListId(api, p.listId, credentialsId);
-      let defaultId: string;
-      try {
-        defaultId = await host.resolveConcreteListId(api, "@default", credentialsId);
-      } catch (error) {
-        classifyMutationError(error, "tasklists.get");
-      }
+      const defaultId = await host.resolveConcreteListId(api, "@default", credentialsId)
+        .catch(error => classifyMutationError(error, "tasklists.get"));
       if (listId === defaultId) {
         throw new ActionApplyError("The account's default Google Tasks list cannot be deleted.");
       }
       await refuseUnlessMovedOut(host, api, listId, p.movedOutTaskIds, () => true, "in this list", "delete");
-      try {
-        await api.deleteTaskList(listId);
-      } catch (error) {
-        classifyIrreversibleError(error, "tasklists.delete");
-      }
+      await api.deleteTaskList(listId).catch(error => classifyIrreversibleError(error, "tasklists.delete"));
     },
   },
 
@@ -661,68 +634,52 @@ const TASKS_ACTIONS = defineActions<TasksActionHost, TasksActionPayloads>({
   },
 
   updateTask: {
-    kind: MANAGE_TASKS_ACTION,
+    ...UPDATE_TASK,
     autoApprovable: true,
-    delivery: "continue-with-simulation",
-    claimBeforeApply: true,
-    dependsOn: p => depsOf(p.listId, p.taskId),
     describe: p => describeUpdateTask(p, false),
     apply: (p, host, ctx) => applyUpdateTask(p, host, ctx.fence, true),
   },
 
   updateTaskManual: {
-    kind: MANAGE_TASKS_ACTION,
+    ...UPDATE_TASK,
     // Rule 1 (clears notes) or Rule 2 (edits a task assigned from Docs/Chat).
     autoApprovable: false,
-    delivery: "continue-with-simulation",
-    claimBeforeApply: true,
-    dependsOn: p => depsOf(p.listId, p.taskId),
     describe: p => describeUpdateTask(p, true),
     apply: (p, host, ctx) => applyUpdateTask(p, host, ctx.fence, false),
   },
+
   moveTask: {
-    kind: MANAGE_TASKS_ACTION,
+    ...MOVE_TASK,
     autoApprovable: true,
     delivery: "continue-with-simulation",
-    claimBeforeApply: true,
-    dependsOn: p => depsOf(p.sourceListId, p.destinationListId, p.taskId, p.parentId, p.afterTaskId),
-    describe: describeMoveTask,
     apply: (p, host, ctx) => applyMoveTask(p, host, ctx.fence, true, false),
   },
 
   moveTaskManual: {
-    kind: MANAGE_TASKS_ACTION,
+    ...MOVE_TASK,
     // Rule 2: moves a task assigned from Docs/Chat whose external side effects are unverified.
     autoApprovable: false,
     delivery: "continue-with-simulation",
-    claimBeforeApply: true,
-    dependsOn: p => depsOf(p.sourceListId, p.destinationListId, p.taskId, p.parentId, p.afterTaskId),
-    describe: describeMoveTask,
     apply: (p, host, ctx) => applyMoveTask(p, host, ctx.fence, false, false),
   },
 
   moveTaskCrossList: {
-    kind: MANAGE_TASKS_ACTION,
+    ...MOVE_TASK,
     autoApprovable: true,
     // Cross-list moves carry subtasks and can chain across lists; wait for provider apply rather
     // than projecting partial cross-list state.
     delivery: "await-decision",
-    claimBeforeApply: true,
-    dependsOn: p => depsOf(p.sourceListId, p.destinationListId, p.taskId, p.parentId, p.afterTaskId),
-    describe: describeMoveTask,
     apply: (p, host, ctx) => applyMoveTask(p, host, ctx.fence, true, true),
   },
 
   moveTaskCrossListManual: {
-    kind: MANAGE_TASKS_ACTION,
+    ...MOVE_TASK,
     // Rule 2: moves a task assigned from Docs/Chat whose external side effects are unverified.
     autoApprovable: false,
     delivery: "await-decision",
-    claimBeforeApply: true,
-    dependsOn: p => depsOf(p.sourceListId, p.destinationListId, p.taskId, p.parentId, p.afterTaskId),
-    describe: describeMoveTask,
     apply: (p, host, ctx) => applyMoveTask(p, host, ctx.fence, false, true),
   },
+
   deleteTask: {
     kind: DELETE_TASKS_ACTION,
     // Rule 1: deletes the task and its subtasks (plus Rule 2 when assigned from Docs/Chat).
@@ -746,11 +703,7 @@ const TASKS_ACTIONS = defineActions<TasksActionHost, TasksActionPayloads>({
       const taskId = host.provisionalIds.requireResolved(p.taskId, { expectedKind: "task" });
       await refuseUnlessMovedOut(
         host, api, listId, p.movedOutTaskIds, live => live.info.parentId === taskId, "a subtask of this task", "delete");
-      try {
-        await api.deleteTask(listId, taskId);
-      } catch (error) {
-        classifyIrreversibleError(error, "tasks.delete");
-      }
+      await api.deleteTask(listId, taskId).catch(error => classifyIrreversibleError(error, "tasks.delete"));
     },
   },
 
@@ -776,11 +729,7 @@ const TASKS_ACTIONS = defineActions<TasksActionHost, TasksActionPayloads>({
     apply: async (p, host, ctx) => {
       const { api, credentialsId } = await host.openApplyApi(ctx.fence);
       const listId = await host.resolveConcreteListId(api, p.listId, credentialsId);
-      try {
-        await api.clearCompleted(listId);
-      } catch (error) {
-        classifyIrreversibleError(error, "tasks.clear");
-      }
+      await api.clearCompleted(listId).catch(error => classifyIrreversibleError(error, "tasks.clear"));
     },
   },
 }, {
@@ -793,7 +742,6 @@ const TASKS_ACTIONS = defineActions<TasksActionHost, TasksActionPayloads>({
 
 type TasksSessionContext = {
   readonly approvalQueue: SharedApprovalQueue;
-  readonly accountSubject: string;
   readonly openReadApi: () => Promise<FencedTasksApi>;
   /** This session's branch handle: submissions go through it and reads overlay its pending. */
   readonly session: ActionSession<TasksActionPayloads>;
@@ -808,7 +756,7 @@ type TasksSessionContext = {
    * snapshot reads it, as a move queued by `@default` meanwhile resolved it.
    */
   readonly knownDefaultListId: (credentialsId: string) => string | undefined;
-  readonly authorizeRead: (description: TasksReadObservation) => Promise<void>;
+  readonly authorizeRead: (title: string, description: string) => Promise<void>;
   /** Every move this session submitted, in order, whatever became of it (see `movesForDelete`). */
   readonly submittedMoves: { id: number; readonly action: PendingTasksRecord["action"] }[];
 };
@@ -831,27 +779,13 @@ function projectTaskDraft(draft: GoogleTaskDraft): {
   };
 }
 
-function projectTaskPatch(patch: GoogleTaskPatch): {
-  title?: string;
-  notes?: string | null;
-  due?: string | null;
-  status?: GoogleTaskStatus;
-} {
-  const out: {
-    title?: string;
-    notes?: string | null;
-    due?: string | null;
-    status?: GoogleTaskStatus;
-  } = {};
+/** The fields `patch` sets, checked. */
+function projectTaskPatch(patch: GoogleTaskPatch): GoogleTaskPatch {
+  const out: GoogleTaskPatch = {};
   if (patch.title !== undefined) out.title = validateTitle(patch.title, "Task title");
   if (patch.notes !== undefined) out.notes = patch.notes === null ? null : validateNotes(patch.notes);
   if (patch.due !== undefined) out.due = patch.due === null ? null : validateCalendarDate(patch.due, "due");
-  if (patch.status !== undefined) {
-    if (patch.status !== "needsAction" && patch.status !== "completed") {
-      throw new Error('status must be "needsAction" or "completed".');
-    }
-    out.status = patch.status;
-  }
+  if (patch.status !== undefined) out.status = patch.status;
   if (Object.keys(out).length === 0) {
     throw new Error("patch must specify at least one field to update.");
   }
@@ -883,6 +817,17 @@ function projectTaskPosition(
   };
 }
 
+/** `compute`, run again only when one of `inputs` is not what it was. */
+function memoized<T>(inputs: () => readonly unknown[], compute: () => T): () => T {
+  let last: { inputs: readonly unknown[]; value: T } | undefined;
+  return () => {
+    const current = inputs();
+    if (last?.inputs.every((input, i) => input === current[i])) return last.value;
+    last = { inputs: current, value: compute() };
+    return last.value;
+  };
+}
+
 async function resolveDefaultIfNeeded(
   ctx: TasksSessionContext,
   api: GoogleTasksApi,
@@ -898,8 +843,11 @@ async function resolveDefaultIfNeeded(
   return undefined;
 }
 
-/** The entries `pending` (in replay order, not ID order) replays before action `id`. */
-function entriesBefore(pending: readonly PendingTasksRecord[], id: number): PendingTasksRecord[] {
+/** The entries `pending` (in replay order, not ID order) replays before action `id`, or all of them. */
+function entriesBefore(
+  pending: readonly PendingTasksRecord[],
+  id: number | undefined,
+): PendingTasksRecord[] {
   const index = pending.findIndex(entry => entry.id === id);
   return index === -1 ? [...pending] : pending.slice(0, index);
 }
@@ -945,10 +893,7 @@ async function readConcreteTaskForList(
     resolvedDefaultId = await ctx.resolveConcreteListId(api, "@default", credentialsId);
     await assertCurrent();
   }
-  const allPending = ctx.listPending(credentialsId);
-  const pending = pendingBeforeActionId === undefined
-    ? allPending
-    : entriesBefore(allPending, pendingBeforeActionId);
+  const pending = entriesBefore(ctx.listPending(credentialsId), pendingBeforeActionId);
   const folded = foldTask(
     concreteTaskId, live.info, pending, ctx.provisionalIds, resolvedDefaultId, fallbackNow,
   );
@@ -1083,10 +1028,7 @@ async function inspectTaskAssignedForVerdict(
     );
     if (defaultListId !== undefined) await assertCurrent();
     if (!ctx.provisionalIds.isResolved(taskId)) {
-      const allPending = ctx.listPending(credentialsId);
-      const pending = pendingBeforeActionId === undefined
-        ? allPending
-        : entriesBefore(allPending, pendingBeforeActionId);
+      const pending = entriesBefore(ctx.listPending(credentialsId), pendingBeforeActionId);
       const targetListId = canonicalListId(listId, ctx.provisionalIds, defaultListId);
       if (isListPendingDeleted(targetListId, pending, ctx.provisionalIds, defaultListId)) {
         throw new Error("This Google task list has been deleted.");
@@ -1104,20 +1046,15 @@ async function inspectTaskAssignedForVerdict(
   }
 
   const concreteTaskId = ctx.provisionalIds.requireResolved(taskId, { expectedKind: "task" });
-  await ctx.authorizeRead({
-    title: "Inspect Google task before editing",
-    description: "Read a Google task to verify whether it is assigned from Docs or Chat before editing.",
-    subresources: [tasksUserSubresource(ctx.accountSubject)],
-  });
+  await ctx.authorizeRead(
+    "Inspect Google task before editing",
+    "Read a Google task to verify whether it is assigned from Docs or Chat before editing.");
   await assertCurrent();
   const defaultListId = await resolveDefaultIfNeeded(
     ctx, api, credentialsId, listId, ctx.listPending(credentialsId),
   );
   if (defaultListId !== undefined) await assertCurrent();
-  const allPending = ctx.listPending(credentialsId);
-  const pending = pendingBeforeActionId === undefined
-    ? allPending
-    : entriesBefore(allPending, pendingBeforeActionId);
+  const pending = entriesBefore(ctx.listPending(credentialsId), pendingBeforeActionId);
   const targetListId = canonicalListId(listId, ctx.provisionalIds, defaultListId);
   if (isListPendingDeleted(targetListId, pending, ctx.provisionalIds, defaultListId)) {
     throw new Error("This Google task list has been deleted.");
@@ -1307,6 +1244,51 @@ async function validateMoveDestination(
     }
   }
 }
+
+/** Authorizes and reads one task through its list, with pending actions folded in. */
+async function readTaskInList(
+  ctx: TasksSessionContext,
+  listId: string,
+  taskId: string,
+  title: string,
+  description: string,
+): Promise<GoogleTaskInfo> {
+  const { api, credentialsId, assertCurrent } = await ctx.openReadApi();
+  const fallbackNow = new Date();
+  await ctx.authorizeRead(title, description);
+  await assertCurrent();
+  const defaultListId = await resolveDefaultIfNeeded(
+    ctx, api, credentialsId, listId, ctx.listPending(credentialsId),
+  );
+  if (defaultListId !== undefined) await assertCurrent();
+  const pending = ctx.listPending(credentialsId);
+  const targetListId = canonicalListId(listId, ctx.provisionalIds, defaultListId);
+  if (isListPendingDeleted(targetListId, pending, ctx.provisionalIds, defaultListId)) {
+    throw new Error("This Google task list has been deleted.");
+  }
+
+  if (!ctx.provisionalIds.isResolved(taskId)) {
+    const folded = foldTask(taskId, undefined, pending, ctx.provisionalIds, defaultListId, fallbackNow);
+    if (!folded) {
+      throw new Error("This Google task has been deleted.");
+    }
+    if (folded.listId !== targetListId) {
+      throw new Error("This Google task is not in this list.");
+    }
+    return folded;
+  }
+
+  const concreteTaskId = ctx.provisionalIds.requireResolved(taskId, { expectedKind: "task" });
+  const { folded } = await readConcreteTaskForList(
+    ctx, api, credentialsId, assertCurrent, listId, concreteTaskId, defaultListId, fallbackNow,
+    {
+      deleted: "This Google task has been deleted.",
+      notInList: "This Google task is not in this list.",
+    },
+  );
+  return folded;
+}
+
 @validateRpc()
 class GoogleTaskImpl extends ApprovalQueueRpcTarget implements GoogleTask {
   #ctx: TasksSessionContext;
@@ -1321,48 +1303,10 @@ class GoogleTaskImpl extends ApprovalQueueRpcTarget implements GoogleTask {
   }
 
   async getMetadata(): Promise<GoogleTaskInfo> {
-    const { api, credentialsId, assertCurrent } = await this.#ctx.openReadApi();
-    const fallbackNow = new Date();
-    await this.#ctx.authorizeRead({
-      title: "Read Google task",
-      description: "Read metadata for a Google task.",
-      subresources: [tasksUserSubresource(this.#ctx.accountSubject)],
-    });
-    await assertCurrent();
-    const defaultListId = await resolveDefaultIfNeeded(
-      this.#ctx, api, credentialsId, this.#listId, this.#ctx.listPending(credentialsId),
-    );
-    if (defaultListId !== undefined) await assertCurrent();
-    const pending = this.#ctx.listPending(credentialsId);
-    const targetListId = canonicalListId(this.#listId, this.#ctx.provisionalIds, defaultListId);
-    if (isListPendingDeleted(targetListId, pending, this.#ctx.provisionalIds, defaultListId)) {
-      throw new Error("This Google task list has been deleted.");
-    }
-
-    if (!this.#ctx.provisionalIds.isResolved(this.#taskId)) {
-      const folded = foldTask(
-        this.#taskId, undefined, pending, this.#ctx.provisionalIds, defaultListId, fallbackNow,
-      );
-      if (!folded) {
-        throw new Error("This Google task has been deleted.");
-      }
-      if (folded.listId !== targetListId) {
-        throw new Error("This Google task is not in this list.");
-      }
-      return folded;
-    }
-
-    const concreteTaskId = this.#ctx.provisionalIds.requireResolved(this.#taskId, { expectedKind: "task" });
-    const { folded } = await readConcreteTaskForList(
-      this.#ctx, api, credentialsId, assertCurrent, this.#listId, concreteTaskId,
-      defaultListId, fallbackNow,
-      {
-        deleted: "This Google task has been deleted.",
-        notInList: "This Google task is not in this list.",
-      },
-    );
-    return folded;
+    return await readTaskInList(
+      this.#ctx, this.#listId, this.#taskId, "Read Google task", "Read metadata for a Google task.");
   }
+
   async update(patch: GoogleTaskPatch): Promise<void> {
     const projected = projectTaskPatch(patch);
     // Clearing notes (`null` or `""`) is statically non-auto-approvable (Rule 1) without peeking
@@ -1386,51 +1330,31 @@ class GoogleTaskImpl extends ApprovalQueueRpcTarget implements GoogleTask {
         throw new Error("Notes cannot be set on tasks assigned from Google Docs.");
       }
     }
-    const payload: UpdateTaskPayload = {
-      listId: this.#listId,
-      taskId: this.#taskId,
-      ...projected,
-      submittedAt: new Date().toISOString(),
-    };
-    const manual = clearsNotes || isAssigned;
-    await this.#ctx.session.submit(
-      manual ? "updateTaskManual" : "updateTask",
-      payload,
-      { fence: { generation: credentialsId } },
-    );
+    await this.#submitUpdate(projected, clearsNotes || isAssigned, credentialsId);
   }
 
   async complete(): Promise<void> {
     const { credentialsId, isAssigned } = await inspectTaskAssignedForVerdict(
       this.#ctx, this.#listId, this.#taskId,
     );
-    const payload: UpdateTaskPayload = {
-      listId: this.#listId,
-      taskId: this.#taskId,
-      status: "completed",
-      submittedAt: new Date().toISOString(),
-    };
-    await this.#ctx.session.submit(
-      isAssigned ? "updateTaskManual" : "updateTask",
-      payload,
-      { fence: { generation: credentialsId } },
-    );
+    await this.#submitUpdate({ status: "completed" }, isAssigned, credentialsId);
   }
 
   async reopen(): Promise<void> {
     const { credentialsId, isAssigned } = await inspectTaskAssignedForVerdict(
       this.#ctx, this.#listId, this.#taskId,
     );
-    const payload: UpdateTaskPayload = {
-      listId: this.#listId,
-      taskId: this.#taskId,
-      status: "needsAction",
-      reopen: true,
-      submittedAt: new Date().toISOString(),
-    };
+    await this.#submitUpdate({ status: "needsAction", reopen: true }, isAssigned, credentialsId);
+  }
+
+  async #submitUpdate(
+    change: Omit<UpdateTaskPayload, "listId" | "taskId" | "submittedAt">,
+    manual: boolean,
+    credentialsId: string,
+  ): Promise<void> {
     await this.#ctx.session.submit(
-      isAssigned ? "updateTaskManual" : "updateTask",
-      payload,
+      manual ? "updateTaskManual" : "updateTask",
+      { listId: this.#listId, taskId: this.#taskId, ...change, submittedAt: new Date().toISOString() },
       { fence: { generation: credentialsId } },
     );
   }
@@ -1492,22 +1416,8 @@ class GoogleTaskImpl extends ApprovalQueueRpcTarget implements GoogleTask {
         projected.afterTaskId, parent.defaultListId, false,
       );
     }
-    const provisionalTaskId = this.#ctx.provisionalIds.allocate(
-      seq => `${PROVISIONAL_PREFIX}task:${seq}`, { kind: "task" },
-    );
-    const payload: CreateTaskPayload = {
-      listId: this.#listId,
-      provisionalTaskId,
-      parentId: this.#taskId,
-      ...projected,
-      submittedAt: new Date().toISOString(),
-    };
-    await this.#ctx.session.submit(
-      "createTask",
-      payload,
-      { fence: { generation: credentialsId } },
-    );
-    return new GoogleTaskImpl(this.#ctx, this.#listId, provisionalTaskId);
+    return await submitTaskCreate(
+      this.#ctx, credentialsId, this.#listId, { parentId: this.#taskId, ...projected });
   }
 
   async delete(): Promise<void> {
@@ -1529,6 +1439,69 @@ class GoogleTaskImpl extends ApprovalQueueRpcTarget implements GoogleTask {
   }
 }
 
+async function submitTaskCreate(
+  ctx: TasksSessionContext,
+  credentialsId: string,
+  listId: string,
+  task: Omit<CreateTaskPayload, "listId" | "provisionalTaskId" | "submittedAt">,
+): Promise<GoogleTask> {
+  const provisionalTaskId = ctx.provisionalIds.allocate(
+    seq => `${PROVISIONAL_PREFIX}task:${seq}`, { kind: "task" },
+  );
+  await ctx.session.submit(
+    "createTask",
+    { listId, provisionalTaskId, ...task, submittedAt: new Date().toISOString() },
+    { fence: { generation: credentialsId } },
+  );
+  return new GoogleTaskImpl(ctx, listId, provisionalTaskId);
+}
+
+/** Authorizes and reads one task list, with pending actions folded in. */
+async function readTaskList(
+  ctx: TasksSessionContext, listId: string, title: string, description: string,
+): Promise<GoogleTaskListInfo> {
+  const { api, credentialsId, assertCurrent } = await ctx.openReadApi();
+  const fallbackNow = new Date();
+  await ctx.authorizeRead(title, description);
+  await assertCurrent();
+
+  if (!ctx.provisionalIds.isResolved(listId)) {
+    const pending = ctx.listPending(credentialsId);
+    const folded = foldTaskList(
+      listId, undefined, pending, ctx.provisionalIds, undefined, fallbackNow,
+    );
+    if (!folded) {
+      throw new Error("This Google task list has been deleted.");
+    }
+    return folded;
+  }
+
+  let live;
+  let defaultListId: string | undefined;
+  if (listId === "@default") {
+    live = await api.getDefaultTaskList();
+    await assertCurrent();
+    ctx.cacheDefaultListId(credentialsId, live.info.id);
+    defaultListId = live.info.id;
+  } else {
+    const concreteId = await ctx.resolveConcreteListId(api, listId, credentialsId);
+    live = await api.getTaskList(concreteId);
+    await assertCurrent();
+    if (pendingReferencesDefaultList(ctx.listPending(credentialsId))) {
+      defaultListId = await ctx.resolveConcreteListId(api, "@default", credentialsId);
+      await assertCurrent();
+    }
+  }
+  const pending = ctx.listPending(credentialsId);
+  const folded = foldTaskList(
+    live.info.id, live.info, pending, ctx.provisionalIds, defaultListId, fallbackNow,
+  );
+  if (!folded) {
+    throw new Error("This Google task list has been deleted.");
+  }
+  return folded;
+}
+
 @validateRpc()
 class GoogleTaskListImpl extends ApprovalQueueRpcTarget implements GoogleTaskList {
   #ctx: TasksSessionContext;
@@ -1541,50 +1514,8 @@ class GoogleTaskListImpl extends ApprovalQueueRpcTarget implements GoogleTaskLis
   }
 
   async getMetadata(): Promise<GoogleTaskListInfo> {
-    const { api, credentialsId, assertCurrent } = await this.#ctx.openReadApi();
-    const fallbackNow = new Date();
-    await this.#ctx.authorizeRead({
-      title: "Read Google task list metadata",
-      description: "Read metadata for a Google task list.",
-      subresources: [tasksUserSubresource(this.#ctx.accountSubject)],
-    });
-    await assertCurrent();
-
-    if (!this.#ctx.provisionalIds.isResolved(this.#listId)) {
-      const pending = this.#ctx.listPending(credentialsId);
-      const folded = foldTaskList(
-        this.#listId, undefined, pending, this.#ctx.provisionalIds, undefined, fallbackNow,
-      );
-      if (!folded) {
-        throw new Error("This Google task list has been deleted.");
-      }
-      return folded;
-    }
-
-    let live;
-    let defaultListId: string | undefined;
-    if (this.#listId === "@default") {
-      live = await api.getDefaultTaskList();
-      await assertCurrent();
-      this.#ctx.cacheDefaultListId(credentialsId, live.info.id);
-      defaultListId = live.info.id;
-    } else {
-      const concreteId = await this.#ctx.resolveConcreteListId(api, this.#listId, credentialsId);
-      live = await api.getTaskList(concreteId);
-      await assertCurrent();
-      if (pendingReferencesDefaultList(this.#ctx.listPending(credentialsId))) {
-        defaultListId = await this.#ctx.resolveConcreteListId(api, "@default", credentialsId);
-        await assertCurrent();
-      }
-    }
-    const pending = this.#ctx.listPending(credentialsId);
-    const folded = foldTaskList(
-      live.info.id, live.info, pending, this.#ctx.provisionalIds, defaultListId, fallbackNow,
-    );
-    if (!folded) {
-      throw new Error("This Google task list has been deleted.");
-    }
-    return folded;
+    return await readTaskList(this.#ctx, this.#listId,
+      "Read Google task list metadata", "Read metadata for a Google task list.");
   }
 
   async rename(title: string): Promise<void> {
@@ -1617,11 +1548,9 @@ class GoogleTaskListImpl extends ApprovalQueueRpcTarget implements GoogleTaskLis
       (!this.#ctx.provisionalIds.isResolved(this.#listId) &&
         !foldTaskList(this.#listId, undefined, pending, this.#ctx.provisionalIds, defaultListId, fallbackNow))
     ) {
-      await this.#ctx.authorizeRead({
-        title: "List Google tasks",
-        description: "List tasks in a Google task list.",
-        subresources: [tasksUserSubresource(this.#ctx.accountSubject)],
-      });
+      await this.#ctx.authorizeRead(
+        "List Google tasks",
+        "List tasks in a Google task list.");
       await pinned.assertCurrent();
       throw new Error("This Google task list has been deleted.");
     }
@@ -1629,22 +1558,10 @@ class GoogleTaskListImpl extends ApprovalQueueRpcTarget implements GoogleTaskLis
     const taskStore = createTaskSimulationStore(
       this.#ctx.provisionalIds, () => defaultListId, fallbackNow,
     );
-    let cachedTaskView: SimulationView<PendingTasksRecord, string> | undefined;
-    let cachedTaskViewPending: readonly PendingTasksRecord[] | undefined;
-    let cachedTaskViewProvisionalVersion = -1;
-    const taskView = () => {
-      const pv = this.#ctx.provisionalVersion();
-      if (
-        cachedTaskView === undefined ||
-        cachedTaskViewPending !== pending ||
-        cachedTaskViewProvisionalVersion !== pv
-      ) {
-        cachedTaskView = createTaskSimulationView(pending, this.#ctx.provisionalIds);
-        cachedTaskViewPending = pending;
-        cachedTaskViewProvisionalVersion = pv;
-      }
-      return cachedTaskView;
-    };
+    const taskView = memoized(
+      () => [pending, this.#ctx.provisionalVersion()],
+      () => createTaskSimulationView(pending, this.#ctx.provisionalIds),
+    );
     const rereadBaseById = new Map<string, GoogleTaskInfo>();
     const trackedRereadIds = new Set<string>();
     const initialRereadSeeds: GoogleTaskInfo[] = [];
@@ -1663,25 +1580,10 @@ class GoogleTaskListImpl extends ApprovalQueueRpcTarget implements GoogleTaskLis
 
     // Served provisional rows each ask for this, so reuse it while the pending snapshot, ID
     // bindings and default list are unchanged; a create binding bumps the version.
-    let createdCache:
-      | { pending: readonly PendingTasksRecord[]; version: number; defaultListId?: string; ids: string[] }
-      | undefined;
-    const listCreatedTaskIds = () => {
-      const version = this.#ctx.provisionalVersion();
-      if (
-        createdCache?.pending !== pending ||
-        createdCache.version !== version ||
-        createdCache.defaultListId !== defaultListId
-      ) {
-        createdCache = {
-          pending,
-          version,
-          defaultListId,
-          ids: pendingCreatedTaskIds(pending, this.#ctx.provisionalIds, targetListId(), defaultListId),
-        };
-      }
-      return createdCache.ids;
-    };
+    const listCreatedTaskIds = memoized(
+      () => [pending, this.#ctx.provisionalVersion(), defaultListId],
+      () => pendingCreatedTaskIds(pending, this.#ctx.provisionalIds, targetListId(), defaultListId),
+    );
     // Capture provisional task seeds and the setup key BEFORE awaiting any concrete `getTask`
     // rereads so a provisional create approved mid-setup is never missed by both concrete rereads
     // and injected provisional seeds.
@@ -1752,12 +1654,8 @@ class GoogleTaskListImpl extends ApprovalQueueRpcTarget implements GoogleTaskLis
       keeps,
       created: listCreatedTaskIds,
     });
-    const initialInjectedRereads: GoogleTaskInfo[] = [];
-    for (const seed of initialRereadSeeds) {
-      injectedRereadRows.add(seed);
-      initialInjectedRereads.push(seed);
-    }
-    const combinedInjected = [...initialInjectedProvisionals, ...initialInjectedRereads].toSorted(compare);
+    for (const seed of initialRereadSeeds) injectedRereadRows.add(seed);
+    const combinedInjected = [...initialInjectedProvisionals, ...initialRereadSeeds].toSorted(compare);
     const release = this.#ctx.approvalQueue.retain();
     return new TokenCursor<GoogleTaskInfo>({
       pageSize: normalized.maxResults,
@@ -1863,11 +1761,9 @@ class GoogleTaskListImpl extends ApprovalQueueRpcTarget implements GoogleTaskLis
         identity: row => this.#ctx.provisionalIds.resolve(row.id),
       },
       authorizePage: async () => {
-        await this.#ctx.authorizeRead({
-          title: "List Google tasks",
-          description: "List tasks in a Google task list.",
-          subresources: [tasksUserSubresource(this.#ctx.accountSubject)],
-        });
+        await this.#ctx.authorizeRead(
+          "List Google tasks",
+          "List tasks in a Google task list.");
         await pinned.assertCurrent();
       },
     });
@@ -1875,46 +1771,8 @@ class GoogleTaskListImpl extends ApprovalQueueRpcTarget implements GoogleTaskLis
 
   async getTask(taskId: string): Promise<GoogleTask> {
     const validTaskId = validateTaskId(taskId);
-    const { api, credentialsId, assertCurrent } = await this.#ctx.openReadApi();
-    const fallbackNow = new Date();
-    await this.#ctx.authorizeRead({
-      title: "Open Google task",
-      description: "Open a Google task in a task list.",
-      subresources: [tasksUserSubresource(this.#ctx.accountSubject)],
-    });
-    await assertCurrent();
-    const defaultListId = await resolveDefaultIfNeeded(
-      this.#ctx, api, credentialsId, this.#listId, this.#ctx.listPending(credentialsId),
-    );
-    if (defaultListId !== undefined) await assertCurrent();
-    const pending = this.#ctx.listPending(credentialsId);
-    const targetListId = canonicalListId(this.#listId, this.#ctx.provisionalIds, defaultListId);
-    if (isListPendingDeleted(targetListId, pending, this.#ctx.provisionalIds, defaultListId)) {
-      throw new Error("This Google task list has been deleted.");
-    }
-
-    if (!this.#ctx.provisionalIds.isResolved(validTaskId)) {
-      const folded = foldTask(
-        validTaskId, undefined, pending, this.#ctx.provisionalIds, defaultListId, fallbackNow,
-      );
-      if (!folded) {
-        throw new Error("This Google task has been deleted.");
-      }
-      if (folded.listId !== targetListId) {
-        throw new Error("This Google task is not in this list.");
-      }
-      return new GoogleTaskImpl(this.#ctx, this.#listId, validTaskId);
-    }
-
-    const concreteTaskId = this.#ctx.provisionalIds.requireResolved(validTaskId, { expectedKind: "task" });
-    await readConcreteTaskForList(
-      this.#ctx, api, credentialsId, assertCurrent, this.#listId, concreteTaskId,
-      defaultListId, fallbackNow,
-      {
-        deleted: "This Google task has been deleted.",
-        notInList: "This Google task is not in this list.",
-      },
-    );
+    await readTaskInList(
+      this.#ctx, this.#listId, validTaskId, "Open Google task", "Open a Google task in a task list.");
     return new GoogleTaskImpl(this.#ctx, this.#listId, validTaskId);
   }
 
@@ -1930,21 +1788,7 @@ class GoogleTaskListImpl extends ApprovalQueueRpcTarget implements GoogleTaskLis
         projected.afterTaskId,
       );
     }
-    const provisionalTaskId = this.#ctx.provisionalIds.allocate(
-      seq => `${PROVISIONAL_PREFIX}task:${seq}`, { kind: "task" },
-    );
-    const payload: CreateTaskPayload = {
-      listId: this.#listId,
-      provisionalTaskId,
-      ...projected,
-      submittedAt: new Date().toISOString(),
-    };
-    await this.#ctx.session.submit(
-      "createTask",
-      payload,
-      { fence: { generation: credentialsId } },
-    );
-    return new GoogleTaskImpl(this.#ctx, this.#listId, provisionalTaskId);
+    return await submitTaskCreate(this.#ctx, credentialsId, this.#listId, projected);
   }
 
   async clearCompleted(): Promise<void> {
@@ -1982,33 +1826,14 @@ class GoogleTasksSessionImpl extends ApprovalQueueRpcTarget implements GoogleTas
     const listStore = createListSimulationStore(
       this.#ctx.provisionalIds, () => defaultListId, fallbackNow,
     );
-    let cachedListView: SimulationView<PendingTasksRecord, string> | undefined;
-    let cachedListViewPending: readonly PendingTasksRecord[] | undefined;
-    let cachedListViewDefaultId: string | undefined;
-    let cachedListViewProvisionalVersion = -1;
-    const listView = () => {
-      const pv = this.#ctx.provisionalVersion();
-      if (
-        cachedListView === undefined ||
-        cachedListViewPending !== pending ||
-        cachedListViewDefaultId !== defaultListId ||
-        cachedListViewProvisionalVersion !== pv
-      ) {
-        cachedListView = createListSimulationView(pending, this.#ctx.provisionalIds, defaultListId);
-        cachedListViewPending = pending;
-        cachedListViewDefaultId = defaultListId;
-        cachedListViewProvisionalVersion = pv;
-      }
-      return cachedListView;
-    };
-    let createdCache: { pending: readonly PendingTasksRecord[]; version: number; ids: string[] } | undefined;
-    const listCreatedIds = () => {
-      const version = this.#ctx.provisionalVersion();
-      if (createdCache?.pending !== pending || createdCache.version !== version) {
-        createdCache = { pending, version, ids: pendingCreatedListIds(pending, this.#ctx.provisionalIds) };
-      }
-      return createdCache.ids;
-    };
+    const listView = memoized(
+      () => [pending, defaultListId, this.#ctx.provisionalVersion()],
+      () => createListSimulationView(pending, this.#ctx.provisionalIds, defaultListId),
+    );
+    const listCreatedIds = memoized(
+      () => [pending, this.#ctx.provisionalVersion()],
+      () => pendingCreatedListIds(pending, this.#ctx.provisionalIds),
+    );
     const simList = simulatedList<string, GoogleTaskListInfo, PendingTasksRecord>({
       store: listStore,
       view: listView,
@@ -2067,11 +1892,9 @@ class GoogleTasksSessionImpl extends ApprovalQueueRpcTarget implements GoogleTas
         identity: row => this.#ctx.provisionalIds.resolve(row.id),
       },
       authorizePage: async () => {
-        await this.#ctx.authorizeRead({
-          title: "List Google task lists",
-          description: "List Google task lists in the connected account.",
-          subresources: [tasksUserSubresource(this.#ctx.accountSubject)],
-        });
+        await this.#ctx.authorizeRead(
+          "List Google task lists",
+          "List Google task lists in the connected account.");
         await pinned.assertCurrent();
       },
     });
@@ -2086,33 +1909,7 @@ class GoogleTasksSessionImpl extends ApprovalQueueRpcTarget implements GoogleTas
 
   async getList(listId: string): Promise<GoogleTaskList> {
     const validId = validateTaskListId(listId);
-    const { api, credentialsId, assertCurrent } = await this.#ctx.openReadApi();
-    const fallbackNow = new Date();
-    await this.#ctx.authorizeRead({
-      title: "Open Google task list",
-      description: "Open a Google task list.",
-      subresources: [tasksUserSubresource(this.#ctx.accountSubject)],
-    });
-    await assertCurrent();
-
-    if (!this.#ctx.provisionalIds.isResolved(validId)) {
-      const pending = this.#ctx.listPending(credentialsId);
-      if (!foldTaskList(validId, undefined, pending, this.#ctx.provisionalIds, undefined, fallbackNow)) {
-        throw new Error("This Google task list has been deleted.");
-      }
-      return new GoogleTaskListImpl(this.#ctx, validId);
-    }
-    const concreteListId = await this.#ctx.resolveConcreteListId(api, validId, credentialsId);
-    const live = await api.getTaskList(concreteListId);
-    await assertCurrent();
-    const defaultListId = pendingReferencesDefaultList(this.#ctx.listPending(credentialsId))
-      ? await this.#ctx.resolveConcreteListId(api, "@default", credentialsId)
-      : undefined;
-    if (defaultListId !== undefined) await assertCurrent();
-    const pending = this.#ctx.listPending(credentialsId);
-    if (!foldTaskList(concreteListId, live.info, pending, this.#ctx.provisionalIds, defaultListId, fallbackNow)) {
-      throw new Error("This Google task list has been deleted.");
-    }
+    await readTaskList(this.#ctx, validId, "Open Google task list", "Open a Google task list.");
     return new GoogleTaskListImpl(this.#ctx, validId);
   }
 
@@ -2136,11 +1933,9 @@ class GoogleTasksSessionImpl extends ApprovalQueueRpcTarget implements GoogleTas
     const pendingBefore = this.#ctx.listPending(credentialsId);
     let defaultId: string | undefined;
     if (this.#ctx.provisionalIds.isResolved(validId)) {
-      await this.#ctx.authorizeRead({
-        title: "Inspect Google task list before deleting",
-        description: "Verify a Google task list is not the account's default list before deleting.",
-        subresources: [tasksUserSubresource(this.#ctx.accountSubject)],
-      });
+      await this.#ctx.authorizeRead(
+        "Inspect Google task list before deleting",
+        "Verify a Google task list is not the account's default list before deleting.");
       await assertCurrent();
       defaultId = await this.#ctx.resolveConcreteListId(api, "@default", credentialsId);
       await assertCurrent();
@@ -2201,11 +1996,9 @@ class GoogleTasksSessionImpl extends ApprovalQueueRpcTarget implements GoogleTas
       if (probe.credentialsId !== credentialsId) {
         throw new Error("Google account credentials changed during this operation.");
       }
-      await this.#ctx.authorizeRead({
-        title: "Check Google task list before moving",
-        description: "Verify the destination Google task list exists before moving a task into it.",
-        subresources: [tasksUserSubresource(this.#ctx.accountSubject)],
-      });
+      await this.#ctx.authorizeRead(
+        "Check Google task list before moving",
+        "Verify the destination Google task list exists before moving a task into it.");
       try {
         await probe.api.getTaskList(this.#ctx.provisionalIds.resolve(validDest));
       } catch (error) {
@@ -2279,9 +2072,7 @@ export class GoogleTasksGatekeeperImpl
   #verifiedSession: { credentialsId: string; token: string } | undefined;
   #defaultListCache: { credentialsId: string; id: string } | undefined;
   #account() {
-    return this.ctx.exports.UserAccount.get(
-      this.ctx.exports.UserAccount.idFromString(this.ctx.props.userObjectId),
-    );
+    return userAccount(this.ctx.exports, this.ctx.props.userObjectId);
   }
 
   #requiredUrlPattern(): string {
@@ -2453,7 +2244,6 @@ export class GoogleTasksGatekeeperImpl
     const shared = new SharedApprovalQueue(kept);
     const ctx: TasksSessionContext = {
       approvalQueue: shared,
-      accountSubject: this.ctx.props.accountSubject,
       openReadApi: () => this.#openFencedApi(),
       session,
       listPending: credentialsId => this.#forGeneration(session.pending(), credentialsId),
@@ -2463,7 +2253,9 @@ export class GoogleTasksGatekeeperImpl
       cacheDefaultListId: (credentialsId, id) => this.#cacheDefaultListId(credentialsId, id),
       knownDefaultListId: credentialsId =>
         this.#defaultListCache?.credentialsId === credentialsId ? this.#defaultListCache.id : undefined,
-      authorizeRead: description => shared.authorizeObservation(description),
+      authorizeRead: (title, description) => shared.authorizeObservation({
+        title, description, subresources: [tasksUserSubresource(this.ctx.props.accountSubject)],
+      }),
       submittedMoves: [],
     };
     const boundListId = this.#boundListId();

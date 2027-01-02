@@ -7,7 +7,7 @@
 // until the page it would advance over has actually been approved.
 //
 // It deliberately imports nothing from `cloudflare:workers`, so it can be tested outside workerd.
-// google.ts wraps it in the one-method `RpcTarget` that crosses the wire.
+// shared-approval-queue.ts wraps it in the one-method `RpcTarget` that crosses the wire.
 
 /** One page as the provider returned it, before any scope filtering. */
 export type CursorPage<Item> = {

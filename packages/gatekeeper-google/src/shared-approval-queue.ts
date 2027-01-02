@@ -1,5 +1,4 @@
-// The approval-queue plumbing shared by the gatekeepers whose sessions hand out long-lived
-// capabilities (Gmail, Chat).
+// The approval-queue plumbing of the sessions that hand out long-lived capabilities.
 //
 // A message or draft capability can outlive the session that produced it, so the session's
 // approval-queue stub is reference-counted rather than owned by whichever object happened to be
@@ -76,12 +75,24 @@ export class ApprovalQueueRpcTarget extends RpcTarget {
 
 /** The one-method `RpcTarget` that carries a `CursorPager` across the wire. */
 @validateRpc()
-export class RpcCursor<Entry> extends ApprovalQueueRpcTarget implements Cursor<Entry> {
+export class RpcCursor<Entry> extends RpcTarget implements Cursor<Entry> {
   #pager: Pager<Entry>;
+  #release: (() => void) | undefined;
 
-  constructor(pager: Pager<Entry>, approvalQueue: SharedApprovalQueue) {
-    super(approvalQueue);
+  /**
+   * A cursor authorizes every page it discloses, so its queue must live as long as it does, past
+   * the session that made it: `queue` is a stub of its own, disposed with it, or the shared one,
+   * which it holds a reference to. One that authorizes nothing needs none.
+   */
+  constructor(pager: Pager<Entry>, queue?: SharedApprovalQueue | RpcStub<ApprovalQueue>) {
+    super();
     this.#pager = pager;
+    this.#release = queue instanceof SharedApprovalQueue
+      ? queue.retain() : queue && (() => queue[Symbol.dispose]());
+  }
+
+  [Symbol.dispose](): void {
+    this.#release?.();
   }
 
   /** `next()` takes no arguments, so there is no argument surface to validate. */

@@ -1,13 +1,11 @@
 import { env } from "cloudflare:test";
-import { RpcStub, RpcTarget } from "cloudflare:workers";
+import { RpcStub } from "cloudflare:workers";
 import type { JournalEntry } from "@gadgets/gatekeeper-kit/actions";
 import type { PdfRendering } from "@gadgets/pdf-renderer/api";
-import type {
-  ActionDescription, ApprovalQueue, BranchView, GitCache, HookController, HookDescription,
-  ObservationDescription,
-} from "@gadgets/workshop-shared/gatekeeper";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ApprovalQueue, ObservationDescription } from "@gadgets/workshop-shared/gatekeeper";
+import { afterEach, aroundEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GoogleDocsApi } from "../../src/docs-api";
+import { driveDocCopies, type DriveDocCopies } from "../../src/docs-copy";
 import { DriveApi } from "../../src/drive-api";
 import type { DriveAction, DriveQueue } from "../../src/drive-actions";
 import type { DriveDocEdits, DriveEdit } from "../../src/drive-editors";
@@ -17,10 +15,7 @@ import {
   pdfToText, TranscriptionRefusal, type PdfConverter, type PdfRangeReader,
 } from "../../src/drive-pdf";
 import { GoogleDriveSessionImpl } from "../../src/google";
-import type {
-  DriveComment, DrivePdfText, DriveSessionSearchQuery,
-  GoogleDriveFolderSession,
-} from "../../src/drive-types";
+import type { DriveComment, DrivePdfText, DriveSessionSearchQuery } from "../../src/drive-types";
 import {
   DRIVE_WRITES_GRANT, GOOGLE_DRIVE_RESOURCE, type DriveAccessLevel,
 } from "../../src/resources";
@@ -30,20 +25,22 @@ import { GoogleSheetsApi } from "../../src/sheets-api";
 import type { GoogleSpreadsheetSession } from "../../src/sheets-types";
 import { GoogleSlidesApi } from "../../src/slides-api";
 import type { GooglePresentationSession } from "../../src/slides-types";
+import { QuietApprovalQueue } from "../approval-queue";
 import { buildTab } from "../doc-fixture";
 import { docsGetResponse } from "../docs-fields";
 import { DRIVE_DOCS_KINDS, DRIVE_SHEETS_KINDS, DRIVE_SLIDES_KINDS } from "../drive-edit-kinds";
+import {
+  batchAnswer, batchIds, DOC_MIME, FOLDER_MIME, SHEET_MIME, SLIDES_MIME,
+} from "../drive-files";
 import { faxMarks, imagePdf } from "../pdf-fixture";
 import { formatSheet } from "../sheets-fixture";
 import { presentation, shape, SIMPLE_LIGHT, slide, text } from "../slides-fixture";
 import {
   eventResponse, fakeAi, markdownJson, sentImage, streamedResponse, tokenEvents,
 } from "../workers-ai-fixture";
+import { withDocStore } from "./doc-store-host";
+import { binding, type DriveMethod } from "./drive-binding";
 
-const DOC_MIME = "application/vnd.google-apps.document";
-const SHEET_MIME = "application/vnd.google-apps.spreadsheet";
-const SLIDES_MIME = "application/vnd.google-apps.presentation";
-const FOLDER_MIME = "application/vnd.google-apps.folder";
 const PDF_MIME = "application/pdf";
 
 const PDF_BYTES = new TextEncoder().encode("%PDF-1.4\n1 0 obj\n");
@@ -208,7 +205,7 @@ async function getAccessToken(): Promise<string> {
   return "access-token";
 }
 
-class TestApprovalQueue extends RpcTarget implements ApprovalQueue {
+class TestApprovalQueue extends QuietApprovalQueue {
   readonly observations: ObservationDescription[] = [];
   /** Titles, or whole descriptions, this queue refuses to authorize. */
   readonly refuse = new Set<string>();
@@ -223,52 +220,13 @@ class TestApprovalQueue extends RpcTarget implements ApprovalQueue {
     this.released = true;
   }
 
-  async authorizeObservation(description: ObservationDescription): Promise<void> {
+  override async authorizeObservation(description: ObservationDescription): Promise<void> {
     await this.holds.get(description.title);
     if (this.refuse.has(description.title) || this.refuse.has(description.description)) {
       throw new Error("Observation refused");
     }
     this.observations.push(description);
     this.onAuthorized?.(description);
-  }
-
-  async getGitCache(): Promise<GitCache> {
-    throw new Error("Unexpected git cache access");
-  }
-
-  async submitAction(_action: number, _description: ActionDescription): Promise<void> {
-    throw new Error("Unexpected action submission");
-  }
-
-  async bindHook<Hook extends RpcTarget>(
-    _controller: Fetcher<HookController<Hook>>, _callback: RpcStub<Hook>,
-    _description: HookDescription,
-  ): Promise<void> {
-    throw new Error("Unexpected hook binding");
-  }
-
-  // The session never ends in this test.
-  async requireLive(): Promise<void> {}
-
-  async watchSession(): Promise<RpcStub<RpcTarget>> {
-    return new RpcStub(new (class extends RpcTarget {})());
-  }
-
-  async getExecutionId(): Promise<string | undefined> {
-    return undefined;
-  }
-
-  async getBranch(): Promise<BranchView> {
-    return { branch: null };
-  }
-
-  async holdsAction(): Promise<boolean> {
-    return false;
-  }
-
-  // No test here fetches through the session's caller's policy.
-  async getFetcher(): Promise<Fetcher> {
-    throw new Error("getFetcher() is not supported by this fake queue.");
   }
 }
 
@@ -435,7 +393,11 @@ const STILL_PENDING = "That comment is waiting for approval; reply to it once it
 const PENDING_DECIDED = "That pending ID names no comment waiting for approval. If its comment " +
   "was posted, list the file's comments again and use the comment's Drive ID.";
 
-function newSession(
+/**
+ * A Drive session called as it is, not over RPC, which reads a stream one piece ahead of whoever
+ * holds it: for a test of what happens only once a text is read.
+ */
+function directSession(
   convertPdf?: PdfConverter, scope: DriveBindingScope = { kind: "account" },
   writes: DriveQueue = NO_COMMENTS,
 ) {
@@ -443,42 +405,27 @@ function newSession(
   const queueStub: RpcStub<ApprovalQueue> = new RpcStub(queue);
   return {
     queue,
-    session: new RpcStub(new GoogleDriveSessionImpl(
-      new DriveApi(getAccessToken),
-      new GoogleDocsApi(getAccessToken),
-      new GoogleSheetsApi(getAccessToken),
-      new GoogleSlidesApi(getAccessToken),
-      convertPdf,
-      scope,
-      queueStub,
-      writes,
-      undefined,
-    )),
+    session: new GoogleDriveSessionImpl({
+      driveApi: new DriveApi(getAccessToken),
+      docsApi: new GoogleDocsApi(getAccessToken),
+      sheetsApi: new GoogleSheetsApi(getAccessToken),
+      slidesApi: new GoogleSlidesApi(getAccessToken),
+      convertPdf, scope, writes, docCopies,
+    }, queueStub),
   };
 }
 
-/**
- * A Drive session called as it is, not over RPC, which reads a stream one piece ahead of whoever
- * holds it: for a test of what happens only once a text is read.
- */
-function directSession(convertPdf: PdfConverter) {
-  const queue = new TestApprovalQueue();
-  const queueStub: RpcStub<ApprovalQueue> = new RpcStub(queue);
-  return {
-    queue,
-    session: new GoogleDriveSessionImpl(
-      new DriveApi(getAccessToken),
-      new GoogleDocsApi(getAccessToken),
-      new GoogleSheetsApi(getAccessToken),
-      new GoogleSlidesApi(getAccessToken),
-      convertPdf,
-      { kind: "account" },
-      queueStub,
-      NO_COMMENTS,
-      undefined,
-    ),
-  };
+function newSession(...given: Parameters<typeof directSession>) {
+  const { queue, session } = directSession(...given);
+  return { queue, session: new RpcStub(session) };
 }
+
+/** What each test's sessions keep their Docs in: a store of the test's own. */
+let docCopies: (fileId: string) => DriveDocCopies;
+aroundEach(run => withDocStore(async store => {
+  docCopies = fileId => driveDocCopies(() => store, fileId);
+  await run();
+}));
 
 beforeEach(() => {
   providerUrls = installProvider();
@@ -2124,29 +2071,6 @@ describe("folder-scoped native sessions", () => {
     ]);
   }
 
-  /** One multipart `files.get` batch response, echoing each requested ID by Content-ID position. */
-  function batchResponse(body: string, nodes: Map<string, Node>): Response {
-    const boundary = "folder_batch";
-    const ids = [...body.matchAll(/GET \/drive\/v3\/files\/([^?]+)\?/g)]
-      .map(match => decodeURIComponent(match[1]));
-    const parts = ids.map((id, index) => {
-      const node = nodes.get(id);
-      return [
-        `--${boundary}`,
-        "Content-Type: application/http",
-        `Content-ID: <response-item-${index}>`,
-        "",
-        node ? "HTTP/1.1 200 OK" : "HTTP/1.1 404 Not Found",
-        "Content-Type: application/json",
-        "",
-        node ? JSON.stringify(node) : "{}",
-      ].join("\r\n");
-    });
-    return new Response(`${parts.join("\r\n")}\r\n--${boundary}--\r\n`, {
-      headers: { "Content-Type": `multipart/mixed; boundary=${boundary}` },
-    });
-  }
-
   /**
    * Answers downloads with PDF_BYTES whole, in two chunks pulled one at a time. `onNativeRead`
    * runs as Google is asked, so a change it makes lands before Google begins its answer;
@@ -2180,7 +2104,7 @@ describe("folder-scoped native sessions", () => {
         }, { highWaterMark: 0 }), { headers: { "Content-Type": PDF_MIME } });
       }
       if (url.pathname === "/batch/drive/v3") {
-        return batchResponse(String(init?.body ?? ""), nodes);
+        return batchAnswer(batchIds(String(init?.body ?? "")).map(id => nodes.get(id)));
       }
       if (url.pathname === "/drive/v3/files") {
         const parents = [...(url.searchParams.get("q") ?? "").matchAll(/'([^']+)' in parents/g)]
@@ -2237,24 +2161,8 @@ describe("folder-scoped native sessions", () => {
     return nativeCalls;
   }
 
-  function folderSession(
-    nodes: Map<string, Node>, convertPdf?: PdfConverter, writes: DriveQueue = NO_COMMENTS,
-  ) {
-    const queue = new TestApprovalQueue();
-    return {
-      queue,
-      session: new RpcStub(new GoogleDriveSessionImpl(
-        new DriveApi(getAccessToken),
-        new GoogleDocsApi(getAccessToken),
-        new GoogleSheetsApi(getAccessToken),
-        new GoogleSlidesApi(getAccessToken),
-        convertPdf,
-        { kind: "folder", folderId: ROOT },
-        new RpcStub(queue),
-        writes,
-        undefined,
-      )),
-    };
+  function folderSession(convertPdf?: PdfConverter, writes: DriveQueue = NO_COMMENTS) {
+    return newSession(convertPdf, { kind: "folder", folderId: ROOT }, writes);
   }
 
   const OUTSIDE = "The requested file is outside this Drive binding.";
@@ -2262,7 +2170,7 @@ describe("folder-scoped native sessions", () => {
   it("serves Doc and Sheet reads while the files remain in the subtree", async () => {
     const nodes = subtree();
     installFolderProvider(nodes);
-    const { queue, session: owned } = folderSession(nodes);
+    const { queue, session: owned } = folderSession();
     using session = owned;
 
     using doc = await session.openGoogleDoc("doc-1");
@@ -2309,7 +2217,7 @@ describe("folder-scoped native sessions", () => {
   it("refuses every Doc read after the document leaves the subtree", async () => {
     const nodes = subtree();
     const nativeCalls = installFolderProvider(nodes);
-    using session = folderSession(nodes).session;
+    using session = folderSession().session;
     using doc = await session.openGoogleDoc("doc-1");
 
     nodes.set("doc-1", { id: "doc-1", mimeType: DOC_MIME, parents: ["elsewhere"], trashed: false });
@@ -2324,7 +2232,7 @@ describe("folder-scoped native sessions", () => {
   it("refuses every Sheet read after the file leaves the subtree", async () => {
     const nodes = subtree();
     const nativeCalls = installFolderProvider(nodes);
-    using session = folderSession(nodes).session;
+    using session = folderSession().session;
     using sheet = await session.openGoogleSheet("sheet-1");
 
     // No parents at all: containment is undecidable, which is not membership.
@@ -2342,7 +2250,7 @@ describe("folder-scoped native sessions", () => {
     const nodes = subtree();
     nodes.set("deck-1", { id: "deck-1", mimeType: SLIDES_MIME, parents: [ROOT], trashed: false });
     const nativeCalls = installFolderProvider(nodes);
-    using session = folderSession(nodes).session;
+    using session = folderSession().session;
     using deck = await session.openGoogleSlides("deck-1");
     expect((await deck.getPresentation()).title).toBe("Quarterly review");
 
@@ -2363,7 +2271,7 @@ describe("folder-scoped native sessions", () => {
     installFolderProvider(nodes, () => {
       nodes.set("doc-1", { id: "doc-1", mimeType: DOC_MIME, parents: ["elsewhere"], trashed: false });
     });
-    const { queue, session } = folderSession(nodes);
+    const { queue, session } = folderSession();
     using scoped = session;
     using doc = await scoped.openGoogleDoc("doc-1");
     const authorizedBefore = queue.observations.length;
@@ -2384,7 +2292,7 @@ describe("folder-scoped native sessions", () => {
     nodes.set("doc-a", { id: "doc-a", mimeType: DOC_MIME, parents: ["sub-a"], trashed: false });
     nodes.set("doc-b", { id: "doc-b", mimeType: DOC_MIME, parents: ["sub-b"], trashed: false });
     installFolderProvider(nodes);
-    using session = folderSession(nodes).session;
+    using session = folderSession().session;
 
     using cursor = await session.search({ namePrefix: "doc", childFolderIds: ["sub-a", "sub-b"] });
     expect((await cursor.next())?.map(entry => entry.id)).toEqual(["doc-a", "doc-b"]);
@@ -2393,7 +2301,7 @@ describe("folder-scoped native sessions", () => {
   it("refuses a malformed child folder set at the RPC boundary", async () => {
     const nodes = subtree();
     installFolderProvider(nodes);
-    using session = folderSession(nodes).session;
+    using session = folderSession().session;
 
     await expect(Promise.resolve(session.search(
       { namePrefix: "doc", childFolderIds: [7] } as unknown as DriveSessionSearchQuery,
@@ -2412,7 +2320,7 @@ describe("folder-scoped native sessions", () => {
       nodes.set("doc-1",
         { id: "doc-1", mimeType: DOC_MIME, parents: ["elsewhere"], trashed: false });
     });
-    using session = folderSession(nodes).session;
+    using session = folderSession().session;
     using doc = await session.openGoogleDoc("doc-1");
 
     await expect(Promise.resolve(doc.getContent())).rejects.toThrow(OUTSIDE);
@@ -2434,7 +2342,7 @@ describe("folder-scoped native sessions", () => {
       nodes.set("doc-1",
         { id: "doc-1", mimeType: DOC_MIME, parents: ["elsewhere"], trashed: false });
     });
-    using session = folderSession(nodes).session;
+    using session = folderSession().session;
     using doc = await session.openGoogleDoc("doc-1");
 
     const settled = await Promise.allSettled(
@@ -2458,7 +2366,7 @@ describe("folder-scoped native sessions", () => {
       id: "nested-doc", mimeType: DOC_MIME, parents: ["nested"], trashed: false,
     });
     installFolderProvider(nodes);
-    const parent = folderSession(nodes).session;
+    const parent = folderSession().session;
     const child = await parent.openFolder("nested");
     parent[Symbol.dispose]();
     const doc = await child.openGoogleDoc("nested-doc");
@@ -2473,7 +2381,7 @@ describe("folder-scoped native sessions", () => {
     nodes.set("pdf-1", { id: "pdf-1", mimeType: PDF_MIME, parents: [ROOT], trashed: false });
     const nativeCalls = installFolderProvider(nodes);
     const converter = fakeConverter();
-    const { queue, session } = folderSession(nodes, converter.convert);
+    const { queue, session } = folderSession(converter.convert);
     using owned = session;
 
     expect(await readText(await owned.readPdf("pdf-1")))
@@ -2493,7 +2401,7 @@ describe("folder-scoped native sessions", () => {
       nodes.set("pdf-1", { id: "pdf-1", mimeType: PDF_MIME, parents: ["elsewhere"], trashed: false });
     });
     const converter = fakeConverter();
-    const { queue, session } = folderSession(nodes, converter.convert);
+    const { queue, session } = folderSession(converter.convert);
     using owned = session;
 
     await expect(Promise.resolve(owned.readPdf("pdf-1"))).rejects.toThrow(OUTSIDE);
@@ -2506,7 +2414,7 @@ describe("folder-scoped native sessions", () => {
     const nodes = subtree();
     nodes.set("pdf-1", { id: "pdf-1", mimeType: PDF_MIME, parents: [ROOT], trashed: false });
     installFolderProvider(nodes);
-    const kept = folderSession(nodes, refusingConverter);
+    const kept = folderSession(refusingConverter);
     using owned = kept.session;
     await expect(Promise.resolve(owned.readPdf("pdf-1"))).rejects.toThrow(UNTRANSCRIBABLE);
     expect(kept.queue.observations.map(o => [o.description, o.subresources]).at(-1)).toEqual([
@@ -2517,7 +2425,7 @@ describe("folder-scoped native sessions", () => {
     installFolderProvider(nodes, () => {
       nodes.set("pdf-1", { id: "pdf-1", mimeType: PDF_MIME, parents: ["elsewhere"], trashed: false });
     });
-    const moved = folderSession(nodes, refusingConverter);
+    const moved = folderSession(refusingConverter);
     using other = moved.session;
     await expect(Promise.resolve(other.readPdf("pdf-1"))).rejects.toThrow(OUTSIDE);
     expect(moved.queue.observations.map(o => o.title)).toEqual(["Open PDF from Google Drive"]);
@@ -2527,7 +2435,7 @@ describe("folder-scoped native sessions", () => {
     const nodes = subtree();
     nodes.set("pdf-1", { id: "pdf-1", mimeType: PDF_MIME, parents: [ROOT], trashed: false });
     const nativeCalls = installFolderProvider(nodes);
-    const { queue, session } = folderSession(nodes, scanConverter().convert);
+    const { queue, session } = folderSession(scanConverter().convert);
     using owned = session;
 
     const result = await owned.readPdf("pdf-1");
@@ -2553,7 +2461,7 @@ describe("folder-scoped native sessions", () => {
     installFolderProvider(nodes, () => {
       if (++downloads === 3) nodes.set("pdf-1", { ...pdf, ...change });
     });
-    const { queue, session } = folderSession(nodes, scanConverter().convert);
+    const { queue, session } = folderSession(scanConverter().convert);
     using owned = session;
 
     const result = await owned.readPdf("pdf-1");
@@ -2574,7 +2482,7 @@ describe("folder-scoped native sessions", () => {
     const converter = scanConverter(page => {
       if (page === 2) nodes.set("pdf-1", { ...pdf, modifiedTime: "2026-08-21T09:00:00Z" });
     });
-    const { queue, session } = folderSession(nodes, converter.convert);
+    const { queue, session } = folderSession(converter.convert);
     using owned = session;
 
     const result = await owned.readPdf("pdf-1");
@@ -2592,7 +2500,7 @@ describe("folder-scoped native sessions", () => {
     nodes.set("pdf-1", { id: "pdf-1", mimeType: PDF_MIME, parents: ["elsewhere"], trashed: false });
     const nativeCalls = installFolderProvider(nodes);
     const converter = fakeConverter();
-    using session = folderSession(nodes, converter.convert).session;
+    using session = folderSession(converter.convert).session;
 
     await expect(Promise.resolve(session.readPdf("pdf-1"))).rejects.toThrow(OUTSIDE);
     expect(nativeCalls).toEqual([]);
@@ -2607,7 +2515,7 @@ describe("folder-scoped native sessions", () => {
     });
     nodes.set("nested-pdf", { id: "nested-pdf", mimeType: PDF_MIME, parents: ["nested"], trashed: false });
     installFolderProvider(nodes);
-    using session = folderSession(nodes, fakeConverter().convert).session;
+    using session = folderSession(fakeConverter().convert).session;
     using child = await session.openFolder("nested");
 
     expect(await readText(await child.readPdf("nested-pdf")))
@@ -2618,7 +2526,7 @@ describe("folder-scoped native sessions", () => {
     const nodes = subtree();
     nodes.set("doc-1", { id: "doc-1", mimeType: DOC_MIME, parents: ["elsewhere"], trashed: false });
     installFolderProvider(nodes);
-    using session = folderSession(nodes).session;
+    using session = folderSession().session;
 
     await expect(Promise.resolve(session.openGoogleDoc("doc-1")))
       .rejects.toThrow(OUTSIDE);
@@ -2637,7 +2545,7 @@ describe("folder-scoped native sessions", () => {
     const nodes = subtree();
     nodes.set("data-1", dataNode(ROOT));
     const nativeCalls = installFolderProvider(nodes);
-    const { queue, session } = folderSession(nodes);
+    const { queue, session } = folderSession();
     using owned = session;
 
     expect(await bytesOf(await owned.readFile("data-1"))).toEqual(PDF_BYTES);
@@ -2656,7 +2564,7 @@ describe("folder-scoped native sessions", () => {
     nodes.set("data-1", dataNode(ROOT));
     const nativeCalls = installFolderProvider(
       nodes, () => nodes.set("data-1", dataNode("elsewhere")));
-    const { queue, session } = folderSession(nodes);
+    const { queue, session } = folderSession();
     using owned = session;
 
     await expect(Promise.resolve(owned.readFile("data-1"))).rejects.toThrow(OUTSIDE);
@@ -2671,7 +2579,7 @@ describe("folder-scoped native sessions", () => {
     nodes.set("data-1", dataNode(ROOT));
     const nativeCalls = installFolderProvider(nodes, () =>
       nodes.set("data-1", { ...dataNode(ROOT), modifiedTime: "2026-08-21T09:00:00Z" }));
-    const { queue, session } = folderSession(nodes);
+    const { queue, session } = folderSession();
     using owned = session;
 
     await expect(Promise.resolve(owned.readFile("data-1"))).rejects.toThrow(
@@ -2687,7 +2595,7 @@ describe("folder-scoped native sessions", () => {
     const nodes = subtree();
     nodes.set("data-1", dataNode(ROOT));
     installFolderProvider(nodes, undefined, () => nodes.set("data-1", dataNode("elsewhere")));
-    using session = folderSession(nodes).session;
+    using session = folderSession().session;
 
     expect(await bytesOf(await session.readFile("data-1"))).toEqual(PDF_BYTES);
   });
@@ -2696,7 +2604,7 @@ describe("folder-scoped native sessions", () => {
     const nodes = subtree();
     nodes.set("data-1", dataNode("elsewhere"));
     const nativeCalls = installFolderProvider(nodes);
-    using session = folderSession(nodes).session;
+    using session = folderSession().session;
 
     await expect(Promise.resolve(session.readFile("data-1"))).rejects.toThrow(OUTSIDE);
     expect(nativeCalls).toEqual([]);
@@ -2710,7 +2618,7 @@ describe("folder-scoped native sessions", () => {
     });
     nodes.set("data-1", dataNode("nested"));
     installFolderProvider(nodes);
-    using session = folderSession(nodes).session;
+    using session = folderSession().session;
     using child = await session.openFolder("nested");
 
     expect(await bytesOf(await child.readFile("data-1"))).toEqual(PDF_BYTES);
@@ -2723,7 +2631,7 @@ describe("folder-scoped native sessions", () => {
       capabilities: { canDownload: true },
     });
     const nativeCalls = installFolderProvider(nodes);
-    const { queue, session } = folderSession(nodes);
+    const { queue, session } = folderSession();
     using owned = session;
 
     const exported = await owned.exportFile("doc-1", "pdf");
@@ -2745,7 +2653,7 @@ describe("folder-scoped native sessions", () => {
     };
     nodes.set("doc-1", doc);
     installFolderProvider(nodes, () => nodes.set("doc-1", { ...doc, parents: ["elsewhere"] }));
-    const { queue, session } = folderSession(nodes);
+    const { queue, session } = folderSession();
     using owned = session;
 
     await expect(Promise.resolve(owned.exportFile("doc-1", "pdf"))).rejects.toThrow(OUTSIDE);
@@ -2772,7 +2680,7 @@ describe("folder-scoped native sessions", () => {
       if (checked && new Request(input, init).url.includes("/batch/")) queued = true;
       return answered(input, init);
     });
-    const { session } = folderSession(nodes, undefined, {
+    const { session } = folderSession(undefined, {
       ...NO_COMMENTS,
       access: "write",
       queued: () => {
@@ -2938,28 +2846,15 @@ describe("Drive comment actions", () => {
       };
     }
 
-    #batch(body: string): Response {
-      let boundary = "comments_batch";
-      let ids = [...body.matchAll(/GET \/drive\/v3\/files\/([^?]+)\?/g)]
-        .map(match => decodeURIComponent(match[1]));
-      let parts = ids.map((id, index) => {
-        let file = this.files.get(id);
-        return [
-          `--${boundary}`, "Content-Type: application/http", `Content-ID: <response-item-${index}>`,
-          "", file ? "HTTP/1.1 200 OK" : "HTTP/1.1 404 Not Found", "Content-Type: application/json",
-          "", file ? JSON.stringify(this.#fileJson(id, file)) : "{}",
-        ].join("\r\n");
-      });
-      return new Response(`${parts.join("\r\n")}\r\n--${boundary}--\r\n`, {
-        headers: { "Content-Type": `multipart/mixed; boundary=${boundary}` },
-      });
-    }
-
     async #handle(request: Request): Promise<Response> {
       let url = new URL(request.url);
       this.requests.push(`${request.method} ${url.pathname}`);
       if (url.pathname === "/batch/drive/v3") {
-        return this.#batch(new TextDecoder().decode(await request.arrayBuffer()));
+        let ids = batchIds(new TextDecoder().decode(await request.arrayBuffer()));
+        return batchAnswer(ids.map(id => {
+          let file = this.files.get(id);
+          return file && this.#fileJson(id, file);
+        }));
       }
       if (url.hostname === "docs.googleapis.com") return this.#docs(url, request);
       let match = /^\/drive\/v3\/files\/([^/]+)(\/comments(?:\/([^/]+)(\/replies)?)?)?$/
@@ -3126,58 +3021,6 @@ describe("Drive comment actions", () => {
     return {
       ...comment, htmlContent: comment.content.replaceAll("\n", "<br>"),
       replies: comment.replies.map(wireReply),
-    };
-  }
-
-  /** A method of a Drive session, whichever scope it has. */
-  type DriveMethod = keyof GoogleDriveFolderSession;
-
-  let facets = 0;
-
-  /**
-   * A Drive binding of `scope`, on a TestHooks object of its own: read and write, unless `access`
-   * is `null`, which makes one with no access level. `facet` names an earlier binding's facet, to
-   * make a binding over its storage.
-   */
-  function binding(
-    scope: DriveBindingScope = { kind: "account" },
-    access: DriveAccessLevel | null = "write",
-    facet = `drive-comments-${++facets}`,
-  ) {
-    let hooks = env.TEST_HOOKS.getByName(facet);
-    let props = { scope, ...(access ? { access } : {}) };
-    let callIn = (path: string[], method: DriveMethod, ...args: unknown[]) =>
-      hooks.callDrive(facet, props, method, args, path);
-    let call = (method: DriveMethod, ...args: unknown[]) => callIn([], method, ...args);
-    /** The outcome of a call through the folders of `path` that queued a write. */
-    let queuedIn = async (path: string[], method: DriveMethod, ...args: unknown[]) => {
-      let outcome = await callIn(path, method, ...args);
-      if (outcome.error !== undefined) throw new Error(outcome.error);
-      let { actionId } = outcome;
-      if (actionId === undefined) throw new Error(`${method} queued nothing`);
-      return { ...outcome, actionId };
-    };
-    return {
-      facet,
-      call,
-      callIn,
-      queued: (method: DriveMethod, ...args: unknown[]) => queuedIn([], method, ...args),
-      queuedIn,
-      comments: async (fileId: string) => {
-        let outcome = await call("listComments", fileId);
-        if (outcome.error !== undefined) throw new Error(outcome.error);
-        return (outcome.value as DriveComment[][]).flat();
-      },
-      apply: (actionId: number) => hooks.applyDrive(facet, props, actionId),
-      reject: (actionId: number) => hooks.rejectDrive(facet, props, actionId),
-      autoApprovable: () => hooks.driveAutoApprovable(facet, props),
-      describe: () => hooks.describeDrive(facet, props),
-      types: () => hooks.driveTypes(facet, props),
-      orphan: (actionId: number) => hooks.orphanDriveClaim(facet, props, actionId),
-      fail: (actionId: number) => hooks.failDriveAction(facet, props, actionId),
-      restart: () => hooks.restartDrive(facet),
-      attempts: () => hooks.driveAttempts(facet, props),
-      age: (actionId: number, ms: number) => hooks.ageDriveAttempt(facet, props, actionId, ms),
     };
   }
 

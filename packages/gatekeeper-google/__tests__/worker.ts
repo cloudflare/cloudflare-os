@@ -1,9 +1,10 @@
-import { DurableObject, RpcStub, RpcTarget } from "cloudflare:workers";
+import { DurableObject, RpcStub } from "cloudflare:workers";
 import type {
-  ActionDescription, ActionField, ActionKind, ApprovalQueue, BranchView, Gatekeeper, GitCache,
-  HookController, HookDescription, ObservationDescription, ResourceDescription,
+  ActionDescription, ActionField, ActionKind, ApprovalQueue, Gatekeeper,
+  ObservationDescription, ResourceDescription,
 } from "@gadgets/workshop-shared/gatekeeper";
 import type { GadgetFocus, UiModule } from "@gadgets/workshop-shared/gadget-ui";
+import { QuietApprovalQueue } from "./approval-queue";
 import { tableCounts } from "./doc-store-scenarios";
 import { TestGitCache } from "./test-git-cache";
 import { ActionJournal } from "@gadgets/gatekeeper-kit/actions";
@@ -136,28 +137,9 @@ type DocWriteMethod =
 /** An action the queue received: its ID and its card's title. */
 type SubmittedAction = { actionId: number; title: string };
 
-/** What one Slides session call returned or threw, and what it queued and observed. */
-type SlidesCall = {
-  value?: string | PresentationInfo | Slide[] | Record<string, string>;
-  error?: string;
-  actionId?: number;
-  action?: ActionDescription;
-  observations: string[];
-};
-
-/** What one Sheets session call returned or threw, and what it queued and observed. */
-type SheetsCall = {
-  value?: SpreadsheetInfo | SpreadsheetRange | SpreadsheetRange[];
-  error?: string;
-  actionId?: number;
-  action?: ActionDescription;
-  observations: string[];
-};
-
-/** What one bound Google Doc session call returned or threw, and what it queued and observed. */
-type DocCall = {
-  /** A write's pending item, a metadata read, or the provisional ID of a tab queued with `addTab()`. */
-  value?: DriveComment | DriveCommentReply | DriveComment[] | DocSuggestion | DocMetadata | string;
+/** What one session call returned or threw, and what it queued and observed. */
+type SessionCall<Value> = {
+  value?: Value;
   error?: string;
   actionId?: number;
   action?: ActionDescription;
@@ -165,6 +147,14 @@ type DocCall = {
   /** What each observation reported, in order. */
   reports: { title: string; subresources?: string[] }[];
 };
+
+type SlidesCall = SessionCall<string | PresentationInfo | Slide[] | Record<string, string>>;
+
+type SheetsCall = SessionCall<SpreadsheetInfo | SpreadsheetRange | SpreadsheetRange[]>;
+
+/** A write's pending item, a metadata read, or the provisional ID of a tab queued with `addTab()`. */
+type DocCall = SessionCall<
+  DriveComment | DriveCommentReply | DriveComment[] | DocSuggestion | DocMetadata | string>;
 
 /**
  * A Drive binding as a test names it: its scope and, for read and write, its access level.
@@ -187,16 +177,42 @@ function throughDrive(facetName: string): boolean {
 /** A Drive session method that opens a native file. */
 type NativeOpener = "openGoogleSlides" | "openGoogleSheet" | "openGoogleDoc";
 
-/** What one call on a native session a Drive binding opened returned or threw, and what it queued. */
-type NativeCall = {
-  value?: SlidesCall["value"] | SheetsCall["value"] | DocMetadata | GoogleDocTab[] | number;
-  error?: string;
-  actionId?: number;
-  action?: ActionDescription;
-  observations: string[];
-  /** What each observation reported, in order. */
-  reports: { title: string; subresources?: string[] }[];
-};
+/** A call on a native session a Drive binding opened. */
+type NativeCall =
+  SessionCall<SlidesCall["value"] | SheetsCall["value"] | DocMetadata | GoogleDocTab[] | number>;
+
+/**
+ * What `call` comes to. `entered` is called once it has run up to its first wait: calls on one
+ * stub are delivered in order, so `probe`, one that waits on nothing, returns only after that.
+ */
+async function outcomeOf<T>(
+  call: () => T | Promise<T>, probe?: () => unknown, entered?: () => void,
+): Promise<{ value?: T; error?: string }> {
+  let outcome = (async () => call())().then(value => ({ value }), failure);
+  if (entered) {
+    await probe?.();
+    await entered();
+  }
+  return outcome;
+}
+
+/** What applying an action failed with, if anything. `probe` and `entered` are as `outcomeOf` has them. */
+async function applied(
+  gatekeeper: { applyAction(id: number, cache: RpcStub<TestGitCache>): unknown }, actionId: number,
+  probe?: () => unknown, entered?: () => void,
+): Promise<string | null> {
+  using cache = new RpcStub(new TestGitCache());
+  let { error } = await outcomeOf(() => gatekeeper.applyAction(actionId, cache), probe, entered);
+  return error ?? null;
+}
+
+/** A session of `gatekeeper`, whose observations and actions `queue` receives. */
+async function sessionOf<Session>(
+  gatekeeper: object, queue: TestApprovalQueue,
+): Promise<Session & Disposable> {
+  using approvalQueue = new RpcStub<ApprovalQueue>(queue);
+  return await (gatekeeper as Gatekeeper<Session>).startSession(approvalQueue) as Session & Disposable;
+}
 
 /** Nothing once `call` resolves, or the message it was refused with. */
 function settle(call: unknown): Promise<{ error?: string }> {
@@ -209,22 +225,14 @@ function callOn(target: object, method: string, args: unknown[]): unknown {
   return Reflect.apply(call, target, args);
 }
 
-/** What one Drive session call returned or threw, and what it queued and observed. */
-type DriveCall = {
-  /**
-   * A write's pending item, every page a comment listing or a file listing yielded, a file's
-   * access or one way of it, an entry, a file read with its bytes as text, or the binding's scope.
-   * A write that returns nothing leaves it `undefined`.
-   */
-  value?: DriveComment | DriveCommentReply | DriveComment[][] | DriveEntry[][] | DriveScope |
-    DriveAccess | DriveAccess[] | DriveEntry | DriveFileRead;
-  error?: string;
-  actionId?: number;
-  action?: ActionDescription;
-  observations: string[];
-  /** What each observation reported, in order. */
-  reports: { title: string; subresources?: string[] }[];
-};
+/**
+ * A write's pending item, every page a comment listing or a file listing yielded, a file's
+ * access or one way of it, an entry, a file read with its bytes as text, or the binding's scope.
+ * A write that returns nothing leaves it `undefined`.
+ */
+type DriveCall = SessionCall<
+  DriveComment | DriveCommentReply | DriveComment[][] | DriveEntry[][] | DriveScope |
+  DriveAccess | DriveAccess[] | DriveEntry | DriveFileRead>;
 
 /** A file read, with its bytes read out as text. */
 type DriveFileRead = Omit<DriveFileBytes, "content"> & { text: string };
@@ -252,7 +260,7 @@ async function settled(method: keyof GoogleDriveFolderSession, value: unknown): 
 function failure(error: unknown): { error: string } {
   return { error: error instanceof Error ? error.message : String(error) };
 }
-class TestApprovalQueue extends RpcTarget implements ApprovalQueue {
+class TestApprovalQueue extends QuietApprovalQueue {
   actionId?: number;
   action?: ActionDescription;
   actionDescription?: string;
@@ -269,7 +277,7 @@ class TestApprovalQueue extends RpcTarget implements ApprovalQueue {
   /** Holds the next observation open until `released`, calling `reach` once it has arrived. */
   holdObservation?: { reach(): void; released: Promise<void> };
 
-  async authorizeObservation(description: ObservationDescription): Promise<void> {
+  override async authorizeObservation(description: ObservationDescription): Promise<void> {
     this.observations.push(description.description);
     this.reports.push({
       title: description.title,
@@ -285,11 +293,7 @@ class TestApprovalQueue extends RpcTarget implements ApprovalQueue {
     }
   }
 
-  async getGitCache(): Promise<GitCache> {
-    throw new Error("Unexpected git cache access");
-  }
-
-  async submitAction(actionId: number, description: ActionDescription): Promise<void> {
+  override async submitAction(actionId: number, description: ActionDescription): Promise<void> {
     let held = this.holdSubmission;
     if (held) {
       this.holdSubmission = undefined;
@@ -303,36 +307,10 @@ class TestApprovalQueue extends RpcTarget implements ApprovalQueue {
     this.actionFields = description.fields ?? [];
   }
 
-  async bindHook<Hook extends RpcTarget>(
-    _controller: Fetcher<HookController<Hook>>,
-    _callback: RpcStub<Hook>,
-    _description: HookDescription,
-  ): Promise<void> {
-    throw new Error("Unexpected hook binding");
-  }
-
-  // The session never ends in this test.
-  async requireLive(): Promise<void> {}
-
-  async watchSession(): Promise<RpcStub<RpcTarget>> {
-    return new RpcStub(new (class extends RpcTarget {})());
-  }
-
-  async getExecutionId(): Promise<string | undefined> {
-    return undefined;
-  }
-
-  async getBranch(): Promise<BranchView> {
-    return { branch: null };
-  }
-
-  async holdsAction(): Promise<boolean> {
-    return false;
-  }
-
-  // No test here fetches through the session's caller's policy.
-  async getFetcher(): Promise<Fetcher> {
-    throw new Error("getFetcher() is not supported by this fake queue.");
+  /** `outcome`, with what its call queued and observed. */
+  call<Outcome extends object>(outcome: Outcome) {
+    let { actionId, action, observations, reports } = this;
+    return { ...outcome, actionId, action, observations, reports };
   }
 }
 
@@ -382,15 +360,13 @@ export class TestHooks extends DurableObject<Env> {
 
   /** A session of doc-1, of the bound Doc or as a Drive binding opens it (see throughDrive()). */
   async #openDoc(
-    facetName: string, approvalQueue: RpcStub<ApprovalQueue>,
+    facetName: string, queue: TestApprovalQueue,
   ): Promise<{ session: GoogleDocSession } & Disposable> {
     if (!throughDrive(facetName)) {
-      let session = await this.#gatekeeper(facetName).startSession(
-        approvalQueue as unknown as ApprovalQueue) as GoogleDocSession & Disposable;
+      let session = await sessionOf<GoogleDocSession>(this.#gatekeeper(facetName), queue);
       return { session, [Symbol.dispose]: () => session[Symbol.dispose]() };
     }
-    let drive = await this.#drive(facetName, DRIVE_DOC).startSession(
-      approvalQueue as unknown as ApprovalQueue) as unknown as GoogleDriveSession & Disposable;
+    let drive = await sessionOf<GoogleDriveSession>(this.#drive(facetName, DRIVE_DOC), queue);
     try {
       let doc = await drive.openGoogleDoc("doc-1") as unknown as GoogleDocSession & Disposable;
       return {
@@ -413,7 +389,7 @@ export class TestHooks extends DurableObject<Env> {
 
   #gatekeeper(facetName: string) {
     let userObjectId = this.ctx.exports.UserAccount.idFromName("test-user").toString();
-    return this.ctx.facets.get<GoogleDocGatekeeperImpl>(facetName, () => ({
+    return this.ctx.facets.get<TestGoogleDocGatekeeper>(facetName, () => ({
       class: this.#classes.get(facetName) ?? this.ctx.exports.GoogleDocGatekeeperImpl({
         props: { userObjectId, documentId: "doc-1" } satisfies GatekeeperProps,
       }),
@@ -479,9 +455,7 @@ export class TestHooks extends DurableObject<Env> {
     facetName: string, body: (session: Session) => Promise<T>,
   ): Promise<T | { error: string }> {
     let queue = new TestApprovalQueue();
-    using approvalQueue = new RpcStub<ApprovalQueue>(queue);
-    using session = await (this.#gatekeeper(facetName) as unknown as Gatekeeper<Session>)
-      .startSession(approvalQueue) as Session & Disposable;
+    using session = await sessionOf<Session>(this.#gatekeeper(facetName), queue);
     try {
       return await body(session);
     } catch (error) {
@@ -516,8 +490,7 @@ export class TestHooks extends DurableObject<Env> {
     body: (session: GoogleDocSession, queue: TestApprovalQueue) => Promise<T>,
   ): Promise<T> {
     let queue = new TestApprovalQueue();
-    using approvalQueue = new RpcStub<ApprovalQueue>(queue);
-    using opened = await this.#openDoc(facetName, approvalQueue);
+    using opened = await this.#openDoc(facetName, queue);
     let { session } = opened;
     try {
       // Awaited inside the scope: `return body(...)` would dispose both stubs mid-call.
@@ -625,7 +598,7 @@ export class TestHooks extends DurableObject<Env> {
     });
   }
 
-  /** The session {@link holdDoc} keeps open, with what closes it and its approval queue. */
+  /** The session {@link holdDoc} keeps open, with what closes it. */
   #heldDoc?: { session: GoogleDocSession } & Disposable;
 
   /**
@@ -635,20 +608,7 @@ export class TestHooks extends DurableObject<Env> {
    */
   async holdDoc(facetName: string): Promise<void> {
     if (this.#heldDoc) throw new Error("A Doc session is already held.");
-    let approvalQueue = new RpcStub<ApprovalQueue>(new TestApprovalQueue());
-    try {
-      let opened = await this.#openDoc(facetName, approvalQueue);
-      this.#heldDoc = {
-        session: opened.session,
-        [Symbol.dispose]: () => {
-          opened[Symbol.dispose]();
-          approvalQueue[Symbol.dispose]();
-        },
-      };
-    } catch (error) {
-      approvalQueue[Symbol.dispose]();
-      throw error;
-    }
+    this.#heldDoc = await this.#openDoc(facetName, new TestApprovalQueue());
   }
 
   /** Reads a tab on the session {@link holdDoc} keeps open. */
@@ -715,8 +675,7 @@ export class TestHooks extends DurableObject<Env> {
   }
 
   async applyStorage(facetName: string, operations: StorageOperation[]): Promise<void> {
-    await (this.#gatekeeper(facetName) as unknown as TestGoogleDocGatekeeper)
-      .applyTestStorage(operations);
+    await this.#gatekeeper(facetName).applyTestStorage(operations);
   }
 
   /**
@@ -728,23 +687,22 @@ export class TestHooks extends DurableObject<Env> {
   }
 
   async storedValueJsonLength(facetName: string, key: string): Promise<number | undefined> {
-    return (this.#gatekeeper(facetName) as unknown as TestGoogleDocGatekeeper)
-      .testStoredValueJsonLength(key);
+    return this.#gatekeeper(facetName).testStoredValueJsonLength(key);
   }
 
   /** The record of the bound Doc's stored copy, stale or not, or `null` where none is stored. */
   async docCopyHead(facetName: string): Promise<DocCopyHead | null> {
-    return (this.#gatekeeper(facetName) as unknown as TestGoogleDocGatekeeper).testDocCopyHead();
+    return this.#gatekeeper(facetName).testDocCopyHead();
   }
 
   /** Changes when the bound Doc's stored copy was last confirmed, or marks it stale. */
   async touchDocCopy(facetName: string, change: DocCopyTouch): Promise<void> {
-    await (this.#gatekeeper(facetName) as unknown as TestGoogleDocGatekeeper).testTouchDocCopy(change);
+    await this.#gatekeeper(facetName).testTouchDocCopy(change);
   }
 
   /** How many rows each table of the bound Doc's store holds. */
   async docStoreRows(facetName: string): Promise<Record<string, number>> {
-    return (this.#gatekeeper(facetName) as unknown as TestGoogleDocGatekeeper).testDocStoreRows();
+    return this.#gatekeeper(facetName).testDocStoreRows();
   }
 
   /**
@@ -754,8 +712,7 @@ export class TestHooks extends DurableObject<Env> {
   async docStoreExec(
     facetName: string, statement: string, ...bindings: SqlStorageValue[]
   ): Promise<StoreRow[]> {
-    return (this.#gatekeeper(facetName) as unknown as TestGoogleDocGatekeeper)
-      .testDocStoreExec(statement, bindings);
+    return this.#gatekeeper(facetName).testDocStoreExec(statement, bindings);
   }
 
   /**
@@ -764,21 +721,15 @@ export class TestHooks extends DurableObject<Env> {
    * derived of it, its run list (the order, the runs and their sizes) and the runs themselves.
    */
   async docBaseRows(facetName: string): Promise<string> {
-    return (this.#gatekeeper(facetName) as unknown as TestGoogleDocGatekeeper).testDocBaseRows();
+    return this.#gatekeeper(facetName).testDocBaseRows();
   }
 
   async applyAction(facetName: string, actionId: number): Promise<string | null> {
-    try {
-      // The overseer always passes an action-scoped git cache with the apply call, and the
-      // validator (sharpened by the `Gatekeeper` interface) requires it, so the test passes a
-      // stand-in the same way.
-      let gatekeeper = throughDrive(facetName)
-        ? this.#drive(facetName, DRIVE_DOC) : this.#gatekeeper(facetName);
-      await gatekeeper.applyAction(actionId, new RpcStub(new TestGitCache()));
-      return null;
-    } catch (error) {
-      return error instanceof Error ? error.message : String(error);
-    }
+    // The overseer always passes an action-scoped git cache with the apply call, and the
+    // validator (sharpened by the `Gatekeeper` interface) requires it, so the test passes a
+    // stand-in the same way.
+    return applied(
+      throughDrive(facetName) ? this.#drive(facetName, DRIVE_DOC) : this.#gatekeeper(facetName), actionId);
   }
 
   async rejectAction(facetName: string, actionId: number): Promise<void | { restart?: boolean }> {
@@ -791,25 +742,13 @@ export class TestHooks extends DurableObject<Env> {
   /** Calls one method of a fresh bound Doc session, reporting what it queued and observed. */
   async callDoc(facetName: string, method: keyof GoogleDocSession, args: unknown[]): Promise<DocCall> {
     let queue = new TestApprovalQueue();
-    using approvalQueue = new RpcStub<ApprovalQueue>(queue);
-    using opened = await this.#openDoc(facetName, approvalQueue);
-    let { session } = opened;
-    let outcome: { value?: DocCall["value"]; error?: string };
-    try {
-      let call = session[method] as (...args: unknown[]) => Promise<DocCall["value"]>;
-      outcome = { value: await call(...args) };
-    } catch (error) {
-      outcome = failure(error);
-    }
-    return {
-      ...outcome, actionId: queue.actionId, action: queue.action,
-      observations: queue.observations, reports: queue.reports,
-    };
+    using opened = await this.#openDoc(facetName, queue);
+    return queue.call(await outcomeOf(() => callOn(opened.session, method, args) as DocCall["value"]));
   }
 
   #slides(facetName: string) {
     let userObjectId = this.ctx.exports.UserAccount.idFromName("test-user").toString();
-    return this.ctx.facets.get<GoogleSlidesGatekeeperImpl>(facetName, () => ({
+    return this.ctx.facets.get<TestGoogleSlidesGatekeeper>(facetName, () => ({
       class: this.#classes.get(facetName) ?? this.ctx.exports.GoogleSlidesGatekeeperImpl({
         props: { userObjectId, presentationId: "deck-1" },
       }),
@@ -831,26 +770,10 @@ export class TestHooks extends DurableObject<Env> {
     entered?: () => void,
   ): Promise<SlidesCall> {
     let queue = new TestApprovalQueue();
-    using approvalQueue = new RpcStub<ApprovalQueue>(queue);
-    using session = await this.#slides(facetName).startSession(
-      approvalQueue as unknown as ApprovalQueue,
-    ) as GooglePresentationSession & Disposable;
-    let outcome: { value?: SlidesCall["value"]; error?: string };
-    try {
-      let call = session[method] as (...args: unknown[]) => Promise<SlidesCall["value"]>;
-      // Handled below, once `entered` has run; this only keeps it from reporting as unhandled.
-      let calling = Promise.resolve(call(...args));
-      calling.catch(() => {});
-      if (entered) {
-        // Calls on one stub are delivered in order, and this one waits on nothing.
-        await session.getSlides([]).catch(() => {});
-        await entered();
-      }
-      outcome = { value: await calling };
-    } catch (error) {
-      outcome = { error: error instanceof Error ? error.message : String(error) };
-    }
-    return { ...outcome, actionId: queue.actionId, action: queue.action, observations: queue.observations };
+    using session = await sessionOf<GooglePresentationSession>(this.#slides(facetName), queue);
+    return queue.call(await outcomeOf(
+      () => callOn(session, method, args) as SlidesCall["value"],
+      () => session.getSlides([]).catch(() => {}), entered));
   }
 
   /** Applies a Slides change. `entered` is called once the apply has run up to its first wait. */
@@ -858,20 +781,7 @@ export class TestHooks extends DurableObject<Env> {
     facetName: string, actionId: number, entered?: () => void,
   ): Promise<string | null> {
     let gatekeeper = this.#slides(facetName);
-    let applying = Promise.resolve(gatekeeper.applyAction(actionId, new RpcStub(new TestGitCache())));
-    // Handled below, once `entered` has run; this only keeps it from reporting as unhandled.
-    applying.catch(() => {});
-    if (entered) {
-      // Calls on one stub are delivered in order, and this one waits on nothing.
-      await gatekeeper.getAutoApprovableActions();
-      await entered();
-    }
-    try {
-      await applying;
-      return null;
-    } catch (error) {
-      return error instanceof Error ? error.message : String(error);
-    }
+    return applied(gatekeeper, actionId, () => gatekeeper.getAutoApprovableActions(), entered);
   }
 
   async rejectSlides(facetName: string, actionId: number): Promise<{ restart?: boolean } | null> {
@@ -884,7 +794,7 @@ export class TestHooks extends DurableObject<Env> {
 
   /** Leaves a Slides change claimed, as an activation that died while applying it would. */
   async orphanSlidesClaim(facetName: string, actionId: number): Promise<void> {
-    await (this.#slides(facetName) as unknown as TestGoogleSlidesGatekeeper).claimTestAction(actionId);
+    await this.#slides(facetName).claimTestAction(actionId);
   }
 
   #drive(facetName: string, { deployment, ...binding }: DriveBinding) {
@@ -896,7 +806,7 @@ export class TestHooks extends DurableObject<Env> {
     // The setting is the Worker's environment, never a prop a connection could set for itself.
     let gatekeeper = deployment === "read"
       ? exports.ReadOnlyDriveGatekeeper : exports.GoogleDriveGatekeeperImpl;
-    return this.ctx.facets.get<GoogleDriveGatekeeperImpl>(facetName, () => ({
+    return this.ctx.facets.get<TestGoogleDriveGatekeeper>(facetName, () => ({
       class: gatekeeper({ props: { userObjectId, ...binding } }),
     }));
   }
@@ -924,16 +834,13 @@ export class TestHooks extends DurableObject<Env> {
     args: unknown[], path: string[] = [],
   ): Promise<DriveCall> {
     let queue = new TestApprovalQueue();
-    using approvalQueue = new RpcStub<ApprovalQueue>(queue);
-    using session = await this.#drive(facetName, binding).startSession(
-      approvalQueue as unknown as ApprovalQueue,
-    ) as GoogleDriveSession & Disposable;
+    using session = await sessionOf<GoogleDriveFolderSession>(this.#drive(facetName, binding), queue);
     let outcome: { value?: DriveCall["value"]; error?: string };
     let opened: Disposable[] = [];
     try {
       // One class serves every scope and the gatekeeper declares the account's shape, so a folder
       // binding's session has the folder's methods although its type does not say so.
-      let target: GoogleDriveFolderSession = session as GoogleDriveFolderSession & Disposable;
+      let target: GoogleDriveFolderSession = session;
       for (let folderId of path) {
         let folder = await target.openFolder(folderId) as GoogleDriveFolderSession & Disposable;
         opened.push(folder);
@@ -947,10 +854,7 @@ export class TestHooks extends DurableObject<Env> {
     } finally {
       for (let folder of opened.toReversed()) folder[Symbol.dispose]();
     }
-    return {
-      ...outcome, actionId: queue.actionId, action: queue.action, observations: queue.observations,
-      reports: queue.reports,
-    };
+    return queue.call(outcome);
   }
 
   /**
@@ -961,10 +865,8 @@ export class TestHooks extends DurableObject<Env> {
   async readDriveAcross(
     facetName: string, binding: DriveBinding, fileId: string, between: () => Promise<void>,
   ): Promise<{ before: number; text?: string; error?: string }> {
-    using approvalQueue = new RpcStub<ApprovalQueue>(new TestApprovalQueue());
-    using session = await this.#drive(facetName, binding).startSession(
-      approvalQueue as unknown as ApprovalQueue,
-    ) as GoogleDriveSession & Disposable;
+    using session = await sessionOf<GoogleDriveSession>(
+      this.#drive(facetName, binding), new TestApprovalQueue());
     let reader = (await session.readFile(fileId)).content.getReader();
     let chunks: Uint8Array[] = [];
     let first = await reader.read();
@@ -992,10 +894,7 @@ export class TestHooks extends DurableObject<Env> {
     let { promise: reached, resolve: reach } = Promise.withResolvers<void>();
     let { promise: released, resolve: release } = Promise.withResolvers<void>();
     queue.holdObservation = { reach, released };
-    using approvalQueue = new RpcStub<ApprovalQueue>(queue);
-    using session = await this.#drive(facetName, binding).startSession(
-      approvalQueue as unknown as ApprovalQueue,
-    ) as GoogleDriveSession & Disposable;
+    using session = await sessionOf<GoogleDriveFolderSession>(this.#drive(facetName, binding), queue);
     let reading = Promise.resolve(session.readFile(fileId, options))
       .then(async ({ content }) => ({ text: await new Response(content).text() }), failure);
     let held = await Promise.race([reached.then(() => true), reading.then(() => false)]);
@@ -1026,21 +925,7 @@ export class TestHooks extends DurableObject<Env> {
     facetName: string, binding: DriveBinding, actionId: number, entered?: () => void,
   ): Promise<string | null> {
     let gatekeeper = this.#drive(facetName, binding);
-    using cache = new RpcStub(new TestGitCache());
-    let applying = Promise.resolve(gatekeeper.applyAction(actionId, cache));
-    // Handled below, once `entered` has run; this only keeps it from reporting as unhandled.
-    applying.catch(() => {});
-    if (entered) {
-      // Calls on one stub are delivered in order, and this one waits on nothing.
-      await gatekeeper.getTypeScriptTypes();
-      await entered();
-    }
-    try {
-      await applying;
-      return null;
-    } catch (error) {
-      return error instanceof Error ? error.message : String(error);
-    }
+    return applied(gatekeeper, actionId, () => gatekeeper.getTypeScriptTypes(), entered);
   }
 
   /** Rejects an edit made through a Drive binding, answering what the binding answers. */
@@ -1061,23 +946,10 @@ export class TestHooks extends DurableObject<Env> {
     method: string, args: unknown[], path: string[] = [], entered?: () => void,
     probe?: [string, ...unknown[]],
   ): Promise<NativeCall> {
-    return this.#onDriveNative(facetName, binding, opener, fileId, path, async (native, queue) => {
-      let outcome: { value?: NativeCall["value"]; error?: string };
-      try {
-        let calling = Promise.resolve(callOn(native, method, args));
-        // Handled below, once `entered` has run; this only keeps it from reporting as unhandled.
-        calling.catch(() => {});
-        if (entered) {
-          let [probeMethod, ...probeArgs] = probe ?? ["getSlides", []];
-          await Promise.resolve(callOn(native, probeMethod, probeArgs)).catch(() => {});
-          await entered();
-        }
-        outcome = { value: await calling as NativeCall["value"] };
-      } catch (error) {
-        outcome = failure(error);
-      }
-      return outcome;
-    });
+    let [probeMethod, ...probeArgs] = probe ?? ["getSlides", []];
+    return this.#onDriveNative(facetName, binding, opener, fileId, path, native => outcomeOf(
+      () => callOn(native, method, args) as NativeCall["value"],
+      () => outcomeOf(() => callOn(native, probeMethod, probeArgs)), entered));
   }
 
   /**
@@ -1090,11 +962,7 @@ export class TestHooks extends DurableObject<Env> {
   ): Promise<NativeCall> {
     return this.#onDriveNative(facetName, binding, opener, fileId, path, async native => {
       await before();
-      try {
-        return { value: await callOn(native, method, args) as NativeCall["value"] };
-      } catch (error) {
-        return failure(error);
-      }
+      return outcomeOf(() => callOn(native, method, args) as NativeCall["value"]);
     });
   }
 
@@ -1137,16 +1005,12 @@ export class TestHooks extends DurableObject<Env> {
     let reached = Promise.withResolvers<number>();
     let released = Promise.withResolvers<void>();
     queue.holdSubmission = { reach: reached.resolve, released: released.promise };
-    let approvalQueue = new RpcStub<ApprovalQueue>(queue);
-    let session = await this.#drive(facetName, binding).startSession(
-      approvalQueue as unknown as ApprovalQueue,
-    ) as unknown as GoogleDriveFolderSession & Disposable;
+    let session = await sessionOf<GoogleDriveFolderSession>(this.#drive(facetName, binding), queue);
     let opened = native && await callOn(session, native[0], [native[1]]) as Disposable;
     let calling = settle(callOn(opened ?? session, method, args));
     let close = () => {
       opened?.[Symbol.dispose]();
       session[Symbol.dispose]();
-      approvalQueue[Symbol.dispose]();
     };
     // A call refused before it submits never reaches the hold: it fails with its own error.
     let early = await Promise.race([reached.promise.then(() => undefined), calling]);
@@ -1173,15 +1037,14 @@ export class TestHooks extends DurableObject<Env> {
 
   /** What a Drive binding stores under `key`, as JSON, or `null` for nothing. */
   async driveStored(facetName: string, binding: DriveBinding, key: string): Promise<string | null> {
-    return (this.#drive(facetName, binding) as unknown as TestGoogleDriveGatekeeper).testStored(key);
+    return this.#drive(facetName, binding).testStored(key);
   }
 
   /** Stores `json` under `key` of a Drive binding's storage, or deletes the key for `null`. */
   async writeDriveStored(
     facetName: string, binding: DriveBinding, key: string, json: string | null,
   ): Promise<void> {
-    await (this.#drive(facetName, binding) as unknown as TestGoogleDriveGatekeeper)
-      .writeTestStored(key, json);
+    await this.#drive(facetName, binding).writeTestStored(key, json);
   }
 
   /**
@@ -1189,8 +1052,7 @@ export class TestHooks extends DurableObject<Env> {
    * queued would: each fills the journal's memory of applied numbers.
    */
   async retireDriveActions(facetName: string, binding: DriveBinding, count: number): Promise<void> {
-    await (this.#drive(facetName, binding) as unknown as TestGoogleDriveGatekeeper)
-      .retireTestActions(count);
+    await this.#drive(facetName, binding).retireTestActions(count);
   }
 
   /**
@@ -1200,8 +1062,7 @@ export class TestHooks extends DurableObject<Env> {
   async driveDocStoreHead(
     facetName: string, binding: DriveBinding, fileId: string,
   ): Promise<DocCopyHead | null> {
-    return (this.#drive(facetName, binding) as unknown as TestGoogleDriveGatekeeper)
-      .testDocStoreHead(fileId);
+    return this.#drive(facetName, binding).testDocStoreHead(fileId);
   }
 
   /**
@@ -1211,38 +1072,29 @@ export class TestHooks extends DurableObject<Env> {
   async driveDocStoreRows(
     facetName: string, binding: DriveBinding, fileId: string,
   ): Promise<Record<string, number>> {
-    return (this.#drive(facetName, binding) as unknown as TestGoogleDriveGatekeeper)
-      .testDocStoreRows(fileId);
+    return this.#drive(facetName, binding).testDocStoreRows(fileId);
   }
 
   /** Runs one statement on a Drive binding's storage and answers its rows. */
   async driveDocStoreExec(
     facetName: string, binding: DriveBinding, statement: string, ...bindings: SqlStorageValue[]
   ): Promise<StoreRow[]> {
-    return (this.#drive(facetName, binding) as unknown as TestGoogleDriveGatekeeper)
-      .testDocStoreExec(statement, bindings);
+    return this.#drive(facetName, binding).testDocStoreExec(statement, bindings);
   }
 
   /** `docBaseRows` for the copy a Drive binding stores of Doc `fileId`. */
   async driveDocBaseRows(facetName: string, binding: DriveBinding, fileId: string): Promise<string> {
-    return (this.#drive(facetName, binding) as unknown as TestGoogleDriveGatekeeper)
-      .testDocBaseRows(fileId);
+    return this.#drive(facetName, binding).testDocBaseRows(fileId);
   }
 
   /** The names of the Doc store's tables in a Drive binding's storage, in order. */
   async driveDocTables(facetName: string, binding: DriveBinding): Promise<string[]> {
-    return (this.#drive(facetName, binding) as unknown as TestGoogleDriveGatekeeper).testDocTables();
-  }
-
-  /** The clock a Drive binding's object has an alarm set for, or `null` where it has none. */
-  async driveAlarm(facetName: string, binding: DriveBinding): Promise<number | null> {
-    return (this.#drive(facetName, binding) as unknown as TestGoogleDriveGatekeeper).testAlarm();
+    return this.#drive(facetName, binding).testDocTables();
   }
 
   /** The keys a Drive binding stores under `prefix`, in key order. */
   async driveStoredKeys(facetName: string, binding: DriveBinding, prefix: string): Promise<string[]> {
-    return (this.#drive(facetName, binding) as unknown as TestGoogleDriveGatekeeper)
-      .testStoredKeys(prefix);
+    return this.#drive(facetName, binding).testStoredKeys(prefix);
   }
 
   /** Runs `use` on native file `fileId`, opened as {@link callDriveNative} opens it. */
@@ -1252,10 +1104,7 @@ export class TestHooks extends DurableObject<Env> {
       Promise<{ value?: NativeCall["value"]; error?: string }>,
   ): Promise<NativeCall> {
     let queue = new TestApprovalQueue();
-    using approvalQueue = new RpcStub<ApprovalQueue>(queue);
-    using session = await this.#drive(facetName, binding).startSession(
-      approvalQueue as unknown as ApprovalQueue,
-    ) as unknown as GoogleDriveFolderSession & Disposable;
+    using session = await sessionOf<GoogleDriveFolderSession>(this.#drive(facetName, binding), queue);
     let opened: Disposable[] = [];
     let outcome: { value?: NativeCall["value"]; error?: string };
     try {
@@ -1273,32 +1122,21 @@ export class TestHooks extends DurableObject<Env> {
     } finally {
       for (let capability of opened.toReversed()) capability[Symbol.dispose]();
     }
-    return {
-      ...outcome, actionId: queue.actionId, action: queue.action, observations: queue.observations,
-      reports: queue.reports,
-    };
+    return queue.call(outcome);
   }
 
   /** Rejects a Drive write, returning the error message it was refused with, if any. */
   async rejectDrive(facetName: string, binding: DriveBinding, actionId: number)
       : Promise<string | null> {
-    try {
-      await this.#drive(facetName, binding).rejectAction(actionId);
-      return null;
-    } catch (error) {
-      return error instanceof Error ? error.message : String(error);
-    }
+    let { error } = await outcomeOf<unknown>(() => this.#drive(facetName, binding).rejectAction(actionId));
+    return error ?? null;
   }
 
   /** Reverts a Drive write, returning the error message it was refused with, if any. */
   async revertDrive(facetName: string, binding: DriveBinding, actionId: number)
       : Promise<string | null> {
-    try {
-      await this.#drive(facetName, binding).revertAction(actionId);
-      return null;
-    } catch (error) {
-      return error instanceof Error ? error.message : String(error);
-    }
+    let { error } = await outcomeOf<unknown>(() => this.#drive(facetName, binding).revertAction(actionId));
+    return error ?? null;
   }
 
   /** The action kinds a Drive binding declares auto-approvable. */
@@ -1319,38 +1157,35 @@ export class TestHooks extends DurableObject<Env> {
   /** Leaves a Drive write claimed, as an activation that died while applying it would. */
   async orphanDriveClaim(facetName: string, binding: DriveBinding, actionId: number)
       : Promise<void> {
-    await (this.#drive(facetName, binding) as unknown as TestGoogleDriveGatekeeper)
-      .claimTestAction(actionId);
+    await this.#drive(facetName, binding).claimTestAction(actionId);
   }
 
   /** Leaves a Drive write failed, as a resolution another activation finished would. */
   async failDriveAction(facetName: string, binding: DriveBinding, actionId: number)
       : Promise<void> {
-    await (this.#drive(facetName, binding) as unknown as TestGoogleDriveGatekeeper)
-      .failTestAction(actionId);
+    await this.#drive(facetName, binding).failTestAction(actionId);
   }
 
   /** The IDs of the writes a Drive binding still holds to be applied: undecided or claimed. */
   async driveQueued(facetName: string, binding: DriveBinding): Promise<number[]> {
-    return (this.#drive(facetName, binding) as unknown as TestGoogleDriveGatekeeper).testQueued();
+    return this.#drive(facetName, binding).testQueued();
   }
 
   /** The attempt markers a Drive binding holds, by action ID. */
   async driveAttempts(facetName: string, binding: DriveBinding)
       : Promise<Record<number, WriteAttempt>> {
-    return (this.#drive(facetName, binding) as unknown as TestGoogleDriveGatekeeper).testAttempts();
+    return this.#drive(facetName, binding).testAttempts();
   }
 
   /** Moves a Drive write's attempt marker `ms` into the past. */
   async ageDriveAttempt(facetName: string, binding: DriveBinding, actionId: number, ms: number)
       : Promise<void> {
-    await (this.#drive(facetName, binding) as unknown as TestGoogleDriveGatekeeper)
-      .ageTestAttempt(actionId, ms);
+    await this.#drive(facetName, binding).ageTestAttempt(actionId, ms);
   }
 
   #sheets(facetName: string) {
     let userObjectId = this.ctx.exports.UserAccount.idFromName("test-user").toString();
-    return this.ctx.facets.get<GoogleSheetsGatekeeperImpl>(facetName, () => ({
+    return this.ctx.facets.get<TestGoogleSheetsGatekeeper>(facetName, () => ({
       class: this.ctx.exports.GoogleSheetsGatekeeperImpl({
         props: { userObjectId, spreadsheetId: "sheet-1" },
       }),
@@ -1366,26 +1201,10 @@ export class TestHooks extends DurableObject<Env> {
     entered?: () => void,
   ): Promise<SheetsCall> {
     let queue = new TestApprovalQueue();
-    using approvalQueue = new RpcStub<ApprovalQueue>(queue);
-    using session = await this.#sheets(facetName).startSession(
-      approvalQueue as unknown as ApprovalQueue,
-    ) as GoogleSpreadsheetSession & Disposable;
-    let outcome: { value?: SheetsCall["value"]; error?: string };
-    try {
-      let call = session[method] as (...args: unknown[]) => Promise<SheetsCall["value"]>;
-      // Handled below, once `entered` has run; this only keeps it from reporting as unhandled.
-      let calling = Promise.resolve(call(...args));
-      calling.catch(() => {});
-      if (entered) {
-        // Calls on one stub are delivered in order, and this one waits on nothing.
-        await session.updateSpreadsheet([]).catch(() => {});
-        await entered();
-      }
-      outcome = { value: await calling };
-    } catch (error) {
-      outcome = { error: error instanceof Error ? error.message : String(error) };
-    }
-    return { ...outcome, actionId: queue.actionId, action: queue.action, observations: queue.observations };
+    using session = await sessionOf<GoogleSpreadsheetSession>(this.#sheets(facetName), queue);
+    return queue.call(await outcomeOf(
+      () => callOn(session, method, args) as SheetsCall["value"],
+      () => session.updateSpreadsheet([]).catch(() => {}), entered));
   }
 
   /**
@@ -1396,10 +1215,8 @@ export class TestHooks extends DurableObject<Env> {
     changes: SpreadsheetPendingChanges; drawings: SpreadsheetDrawing[]; observed: string[];
   }> {
     let queue = new TestApprovalQueue();
-    using approvalQueue = new RpcStub<ApprovalQueue>(queue);
-    using session = await this.#sheets(facetName).startSession(
-      approvalQueue as unknown as ApprovalQueue,
-    ) as unknown as GoogleSpreadsheetSession & GoogleSpreadsheetRenderingReads & Disposable;
+    using session = await sessionOf<GoogleSpreadsheetSession & GoogleSpreadsheetRenderingReads>(
+      this.#sheets(facetName), queue);
     let changes = await session.getPendingChanges(sheet);
     let drawings: SpreadsheetDrawing[] = [];
     for (let range of ranges) drawings.push(await session.readDrawing(range));
@@ -1417,20 +1234,7 @@ export class TestHooks extends DurableObject<Env> {
     facetName: string, actionId: number, entered?: () => void,
   ): Promise<string | null> {
     let gatekeeper = this.#sheets(facetName);
-    let applying = Promise.resolve(gatekeeper.applyAction(actionId, new RpcStub(new TestGitCache())));
-    // Handled below, once `entered` has run; this only keeps it from reporting as unhandled.
-    applying.catch(() => {});
-    if (entered) {
-      // Calls on one stub are delivered in order, and this one waits on nothing.
-      await gatekeeper.getAutoApprovableActions();
-      await entered();
-    }
-    try {
-      await applying;
-      return null;
-    } catch (error) {
-      return error instanceof Error ? error.message : String(error);
-    }
+    return applied(gatekeeper, actionId, () => gatekeeper.getAutoApprovableActions(), entered);
   }
 
   async rejectSheets(facetName: string, actionId: number): Promise<{ restart?: boolean } | null> {
@@ -1443,17 +1247,17 @@ export class TestHooks extends DurableObject<Env> {
 
   /** Leaves a Sheets change claimed, as an activation that died while applying it would. */
   async orphanSheetsClaim(facetName: string, actionId: number): Promise<void> {
-    await (this.#sheets(facetName) as unknown as TestGoogleSheetsGatekeeper).claimTestAction(actionId);
+    await this.#sheets(facetName).claimTestAction(actionId);
   }
 
   /** Stores the markers earlier batches left, as entries or bare IDs. */
   async seedSheetsMarkers(facetName: string, entries: (MarkerEntry | number)[]): Promise<void> {
-    await (this.#sheets(facetName) as unknown as TestGoogleSheetsGatekeeper).seedTestMarkers(entries);
+    await this.#sheets(facetName).seedTestMarkers(entries);
   }
 
   /** The markers earlier batches left, as stored. */
   async sheetsMarkers(facetName: string): Promise<(MarkerEntry | number)[]> {
-    return (this.#sheets(facetName) as unknown as TestGoogleSheetsGatekeeper).testMarkers();
+    return this.#sheets(facetName).testMarkers();
   }
 
   /** The facet a standalone file gatekeeper of `kind` runs as under `facetName`. */
@@ -1530,26 +1334,17 @@ for (let gatekeeper of [GoogleDocGatekeeperImpl, GoogleSheetsGatekeeperImpl, Goo
   Object.assign(gatekeeper.prototype, storedLayoutHooks);
 }
 
-(GoogleDocGatekeeperImpl.prototype as TestGoogleDocGatekeeper).applyTestStorage = function(
-  operations: StorageOperation[],
-): void {
-  let storage = (this as unknown as TestDurableObjectState).ctx.storage;
-  for (let operation of operations) storage.kv.put(operation.key, operation.value);
-};
-
-(GoogleDocGatekeeperImpl.prototype as TestGoogleDocGatekeeper).testStoredValueJsonLength = function(
-  key: string,
-): number | undefined {
-  let value = (this as unknown as TestDurableObjectState).ctx.storage.kv.get(key);
-  return value === undefined ? undefined : JSON.stringify(value).length;
-};
-
 // A store of the test's own over the Doc's storage: a store holds no document, so it reads and
 // writes the rows the Doc's own store does.
-const docCopyHooks: Pick<
-  TestGoogleDocGatekeeper,
-  "testDocCopyHead" | "testTouchDocCopy" | "testDocStoreRows" | "testDocStoreExec" | "testDocBaseRows"
-> & ThisType<TestDurableObjectState> = {
+const docHooks: Omit<TestGoogleDocGatekeeper, keyof GoogleDocGatekeeperImpl> &
+  ThisType<TestDurableObjectState> = {
+  applyTestStorage(operations) {
+    for (let { key, value } of operations) this.ctx.storage.kv.put(key, value);
+  },
+  testStoredValueJsonLength(key) {
+    let value = this.ctx.storage.kv.get(key);
+    return value === undefined ? undefined : JSON.stringify(value).length;
+  },
   testDocCopyHead() {
     return new DocStore(this.ctx.storage).head(DOC_COPY_KEY) ?? null;
   },
@@ -1566,7 +1361,7 @@ const docCopyHooks: Pick<
     return baseRowsDigest(this.ctx.storage, DOC_COPY_KEY);
   },
 };
-Object.assign(GoogleDocGatekeeperImpl.prototype, docCopyHooks);
+Object.assign(GoogleDocGatekeeperImpl.prototype, docHooks);
 
 /** The digest `docBaseRows` answers, of document `doc` in `storage`. */
 function baseRowsDigest(storage: DurableObjectStorage, doc: string): string {
@@ -1583,18 +1378,22 @@ function baseRowsDigest(storage: DurableObjectStorage, doc: string): string {
   })));
 }
 
-type TestGoogleSlidesGatekeeper = GoogleSlidesGatekeeperImpl & { claimTestAction(id: number): void };
+type ClaimHook = { claimTestAction(id: number): void };
+type TestGoogleSlidesGatekeeper = GoogleSlidesGatekeeperImpl & ClaimHook;
 
-(GoogleSlidesGatekeeperImpl.prototype as TestGoogleSlidesGatekeeper).claimTestAction = function(
-  id: number,
-): void {
-  // A second journal over the same storage claims it, so the live one never knew of the apply.
-  let storage = (this as unknown as TestDurableObjectState).ctx.storage;
-  new ActionJournal(storage.kv, { namespace: "slides" }).markClaimed(id);
-};
+for (let [gatekeeper, namespace] of [
+  [GoogleDriveGatekeeperImpl, "drive"], [GoogleSheetsGatekeeperImpl, "sheets"],
+  [GoogleSlidesGatekeeperImpl, "slides"],
+] as const) {
+  Object.assign(gatekeeper.prototype, {
+    // A second journal over the same storage claims it, so the live one never knew of the apply.
+    claimTestAction(id) {
+      new ActionJournal(this.ctx.storage.kv, { namespace }).markClaimed(id);
+    },
+  } satisfies ClaimHook & ThisType<TestDurableObjectState>);
+}
 
-type TestGoogleDriveGatekeeper = GoogleDriveGatekeeperImpl & {
-  claimTestAction(id: number): void;
+type TestGoogleDriveGatekeeper = GoogleDriveGatekeeperImpl & ClaimHook & {
   failTestAction(id: number): void;
   testQueued(): number[];
   testAttempts(): Record<number, WriteAttempt>;
@@ -1608,20 +1407,13 @@ type TestGoogleDriveGatekeeper = GoogleDriveGatekeeperImpl & {
   testDocStoreExec(statement: string, bindings: SqlStorageValue[]): StoreRow[];
   testDocBaseRows(fileId: string): string;
   testDocTables(): string[];
-  testAlarm(): Promise<number | null>;
 };
 
-// What the Doc store holds in a Drive binding's storage. The tables are named by a statement of
-// the hook's own, which makes no store and so creates none; the record is read through a store
-// of the test's own, only where the binding has made its tables.
-const driveDocStoreHooks: Pick<
-  TestGoogleDriveGatekeeper,
-  "testDocStoreHead" | "testDocStoreRows" | "testDocTables" | "testDocStoreExec" | "testDocBaseRows"
-  | "testAlarm"
-> & ThisType<TestDurableObjectState & TestGoogleDriveGatekeeper> = {
-  testAlarm() {
-    return this.ctx.storage.getAlarm();
-  },
+// The Doc store's tables are named by a statement of the hook's own, which makes no store and so
+// creates none; its record is read through a store of the test's own, only where the binding has
+// made its tables.
+const driveHooks: Omit<TestGoogleDriveGatekeeper, keyof GoogleDriveGatekeeperImpl | keyof ClaimHook> &
+  ThisType<TestDurableObjectState & TestGoogleDriveGatekeeper> = {
   testDocStoreExec(statement, bindings) {
     return this.ctx.storage.sql.exec<StoreRow>(statement, ...bindings).toArray();
   },
@@ -1647,84 +1439,48 @@ const driveDocStoreHooks: Pick<
       "doc_version of the file": of("doc_version"),
     };
   },
+  // These three use a second journal over the same storage, which the live one reads afresh on
+  // every call.
+  retireTestActions(count) {
+    let journal = new ActionJournal(this.ctx.storage.kv, { namespace: "drive" });
+    for (let i = 0; i < count; i++) {
+      let id = journal.allocate({ kind: "createComment", payload: {} });
+      journal.markSubmitted(id);
+      journal.retire(id);
+    }
+  },
+  failTestAction(id) {
+    new ActionJournal(this.ctx.storage.kv, { namespace: "drive" }).markFailed(id, "Failed elsewhere.");
+  },
+  testQueued() {
+    return new ActionJournal(this.ctx.storage.kv, { namespace: "drive" }).listPending().map(({ id }) => id);
+  },
+  testStored(key) {
+    let value = this.ctx.storage.kv.get(key);
+    return value === undefined ? null : JSON.stringify(value);
+  },
+  writeTestStored(key, json) {
+    if (json === null) this.ctx.storage.kv.delete(key);
+    else this.ctx.storage.kv.put(key, JSON.parse(json));
+  },
+  testStoredKeys(prefix) {
+    return [...this.ctx.storage.kv.list({ prefix })].map(([key]) => key);
+  },
+  testAttempts() {
+    return Object.fromEntries([...this.ctx.storage.kv.list<WriteAttempt>({ prefix: WRITE_ATTEMPT_PREFIX })]
+      .map(([key, attempt]) => [Number(key.slice(WRITE_ATTEMPT_PREFIX.length)), attempt]));
+  },
+  ageTestAttempt(id, ms) {
+    let { kv } = this.ctx.storage;
+    let key = `${WRITE_ATTEMPT_PREFIX}${id}`;
+    let attempt = kv.get<WriteAttempt>(key);
+    if (!attempt) throw new Error(`No attempt marker for action ${id}`);
+    kv.put(key, { ...attempt, at: attempt.at - ms });
+  },
 };
-Object.assign(GoogleDriveGatekeeperImpl.prototype, driveDocStoreHooks);
+Object.assign(GoogleDriveGatekeeperImpl.prototype, driveHooks);
 
-(GoogleDriveGatekeeperImpl.prototype as TestGoogleDriveGatekeeper).retireTestActions = function(
-  count: number,
-): void {
-  // A second journal over the same storage, which the live one reads afresh on every call.
-  let journal = new ActionJournal((this as unknown as TestDurableObjectState).ctx.storage.kv,
-    { namespace: "drive" });
-  for (let i = 0; i < count; i++) {
-    let id = journal.allocate({ kind: "createComment", payload: {} });
-    journal.markSubmitted(id);
-    journal.retire(id);
-  }
-};
-
-(GoogleDriveGatekeeperImpl.prototype as TestGoogleDriveGatekeeper).testStored = function(
-  key: string,
-): string | null {
-  let value = (this as unknown as TestDurableObjectState).ctx.storage.kv.get(key);
-  return value === undefined ? null : JSON.stringify(value);
-};
-
-(GoogleDriveGatekeeperImpl.prototype as TestGoogleDriveGatekeeper).writeTestStored = function(
-  key: string, json: string | null,
-): void {
-  let { kv } = (this as unknown as TestDurableObjectState).ctx.storage;
-  if (json === null) kv.delete(key);
-  else kv.put(key, JSON.parse(json));
-};
-
-(GoogleDriveGatekeeperImpl.prototype as TestGoogleDriveGatekeeper).testStoredKeys = function(
-  prefix: string,
-): string[] {
-  let { kv } = (this as unknown as TestDurableObjectState).ctx.storage;
-  return [...kv.list({ prefix })].map(([key]) => key);
-};
-
-(GoogleDriveGatekeeperImpl.prototype as TestGoogleDriveGatekeeper).claimTestAction = function(
-  id: number,
-): void {
-  // A second journal over the same storage claims it, so the live one never knew of the apply.
-  let storage = (this as unknown as TestDurableObjectState).ctx.storage;
-  new ActionJournal(storage.kv, { namespace: "drive" }).markClaimed(id);
-};
-
-(GoogleDriveGatekeeperImpl.prototype as TestGoogleDriveGatekeeper).failTestAction = function(
-  id: number,
-): void {
-  let storage = (this as unknown as TestDurableObjectState).ctx.storage;
-  new ActionJournal(storage.kv, { namespace: "drive" }).markFailed(id, "Failed elsewhere.");
-};
-
-(GoogleDriveGatekeeperImpl.prototype as TestGoogleDriveGatekeeper).testQueued = function(
-): number[] {
-  let storage = (this as unknown as TestDurableObjectState).ctx.storage;
-  return new ActionJournal(storage.kv, { namespace: "drive" }).listPending().map(({ id }) => id);
-};
-
-(GoogleDriveGatekeeperImpl.prototype as TestGoogleDriveGatekeeper).testAttempts = function(
-): Record<number, WriteAttempt> {
-  let storage = (this as unknown as TestDurableObjectState).ctx.storage;
-  return Object.fromEntries([...storage.kv.list<WriteAttempt>({ prefix: WRITE_ATTEMPT_PREFIX })]
-    .map(([key, attempt]) => [Number(key.slice(WRITE_ATTEMPT_PREFIX.length)), attempt]));
-};
-
-(GoogleDriveGatekeeperImpl.prototype as TestGoogleDriveGatekeeper).ageTestAttempt = function(
-  id: number, ms: number,
-): void {
-  let kv = (this as unknown as TestDurableObjectState).ctx.storage.kv;
-  let key = `${WRITE_ATTEMPT_PREFIX}${id}`;
-  let attempt = kv.get<WriteAttempt>(key);
-  if (!attempt) throw new Error(`No attempt marker for action ${id}`);
-  kv.put(key, { ...attempt, at: attempt.at - ms });
-};
-
-type TestGoogleSheetsGatekeeper = GoogleSheetsGatekeeperImpl & {
-  claimTestAction(id: number): void;
+type TestGoogleSheetsGatekeeper = GoogleSheetsGatekeeperImpl & ClaimHook & {
   seedTestMarkers(entries: (MarkerEntry | number)[]): void;
   testMarkers(): (MarkerEntry | number)[];
 };
@@ -1732,21 +1488,13 @@ type TestGoogleSheetsGatekeeper = GoogleSheetsGatekeeperImpl & {
 // The key `GoogleSheetsGatekeeperImpl` keeps its markers under.
 const SHEETS_MARKERS_KEY = "sheets:staleMarkers";
 
-(GoogleSheetsGatekeeperImpl.prototype as TestGoogleSheetsGatekeeper).claimTestAction = function(
-  id: number,
-): void {
-  // A second journal over the same storage claims it, so the live one never knew of the apply.
-  let storage = (this as unknown as TestDurableObjectState).ctx.storage;
-  new ActionJournal(storage.kv, { namespace: "sheets" }).markClaimed(id);
+const sheetsHooks: Omit<TestGoogleSheetsGatekeeper, keyof GoogleSheetsGatekeeperImpl | keyof ClaimHook> &
+  ThisType<TestDurableObjectState> = {
+  seedTestMarkers(entries) {
+    this.ctx.storage.kv.put(SHEETS_MARKERS_KEY, entries);
+  },
+  testMarkers() {
+    return this.ctx.storage.kv.get(SHEETS_MARKERS_KEY) ?? [];
+  },
 };
-
-(GoogleSheetsGatekeeperImpl.prototype as TestGoogleSheetsGatekeeper).seedTestMarkers = function(
-  entries: (MarkerEntry | number)[],
-): void {
-  (this as unknown as TestDurableObjectState).ctx.storage.kv.put(SHEETS_MARKERS_KEY, entries);
-};
-
-(GoogleSheetsGatekeeperImpl.prototype as TestGoogleSheetsGatekeeper).testMarkers = function(
-): (MarkerEntry | number)[] {
-  return (this as unknown as TestDurableObjectState).ctx.storage.kv.get(SHEETS_MARKERS_KEY) ?? [];
-};
+Object.assign(GoogleSheetsGatekeeperImpl.prototype, sheetsHooks);

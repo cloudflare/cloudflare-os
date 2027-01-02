@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
-import { ActionJournal, defineActions } from "@gadgets/gatekeeper-kit/actions";
+import { defineActions } from "@gadgets/gatekeeper-kit/actions";
 import { ActionFileStore, type ActionFileReference } from "@gadgets/gatekeeper-kit/action-files";
-import type { ActionDescription } from "@gadgets/workshop-shared/gatekeeper";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi, type Mock } from "vitest";
 import {
   APPROVAL_READ_MAX_MS, DriveApi, DriveApiRequestError, FOLDER_MIME_TYPE, UPLOAD_TOKEN_PROPERTY,
@@ -13,9 +12,10 @@ import { SHEET_FORMULAS_UNCHECKED } from "../src/drive-copies";
 import {
   captureUpload, DRIVE_UPLOAD_DEFINITIONS, DRIVE_UPLOADS, MAX_UPLOADS_WAITING_BYTES,
   ReadHeldUploads, replacedFile, replacedVersion, UPLOAD_FILE_STORE, uploadBytes, uploadContentType,
-  uploadConversion, type DriveUploadAction, type DriveUploadActions, type DriveUploadsHost,
+  uploadConversion, type DriveUploadActions, type DriveUploadsHost,
 } from "../src/drive-uploads";
-import { CREDENTIALS_NOT_ACCEPTED, WRITES_GRANT_MISSING, type WriteAttempt } from "../src/drive-writes";
+import { CREDENTIALS_NOT_ACCEPTED, WRITES_GRANT_MISSING } from "../src/drive-writes";
+import { bindWrites, driveApi, NO_DOCS, unconfirmed } from "./drive-write-harness";
 import { FakeKv } from "./fake-kv";
 
 const MIB = 1024 * 1024;
@@ -405,13 +405,6 @@ describe("what overwrite replaces", () => {
 const UPLOAD_ACTIONS = defineActions<DriveUploadsHost, DriveUploadActions>(
   DRIVE_UPLOAD_DEFINITIONS, { fence: "none", vendorId: "google" });
 
-const unexpected = async (): Promise<never> => {
-  throw new Error("Unexpected call");
-};
-
-/** Drive's answer to a send whose outcome it leaves open. */
-const unconfirmed = () => new DriveApiRequestError(503, "backendError");
-
 /** Drive's refusal of a request it is too busy to take. */
 const rateLimited = () =>
   Response.json({ error: { errors: [{ reason: "rateLimitExceeded" }] } }, { status: 403 });
@@ -502,13 +495,10 @@ function harness(scope: DriveBindingScope = ACCOUNT) {
   let version: DriveContentVersion = {
     id: "R", headRevisionId: "rev-1", sha256Checksum: sha256("old"), size: "3", canModifyContent: true,
   };
-  let attempts = new Map<number, WriteAttempt>();
   let made = new Map<number, string>();
   /** What each upload sent: its bytes, type and target. */
   let uploaded: { content: string; contentType: string; target: unknown }[] = [];
-  let described: ActionDescription | undefined;
   let nextFile = 1;
-  let writeRefusal: string | undefined;
   /**
    * What Drive does with an upload: a new file, made once per ID, or new content for a file, once
    * the check before the request that makes it has passed.
@@ -526,62 +516,29 @@ function harness(scope: DriveBindingScope = ACCOUNT) {
     nodes[id] = { id, mimeType: target.create.mimeType ?? contentType, parents: target.create.parents };
     return { id, mimeType: nodes[id].mimeType };
   };
-  let api = {
-    getScopeNodes: vi.fn<DriveApi["getScopeNodes"]>(async ids =>
-      ids.map(id => nodes[id] && structuredClone(nodes[id]))),
-    getComment: vi.fn<DriveApi["getComment"]>(unexpected),
-    listComments: vi.fn<DriveApi["listComments"]>(unexpected),
-    listReplies: vi.fn<DriveApi["listReplies"]>(unexpected),
-    createComment: vi.fn<DriveApi["createComment"]>(unexpected),
-    createReply: vi.fn<DriveApi["createReply"]>(unexpected),
-    listPermissions: vi.fn<DriveApi["listPermissions"]>(unexpected),
-    createPermission: vi.fn<DriveApi["createPermission"]>(unexpected),
-    updatePermission: vi.fn<DriveApi["updatePermission"]>(unexpected),
-    deletePermission: vi.fn<DriveApi["deletePermission"]>(unexpected),
-    swapParent: vi.fn<DriveApi["swapParent"]>(unexpected),
-    renameFile: vi.fn<DriveApi["renameFile"]>(unexpected),
-    findByToken: vi.fn<DriveApi["findByToken"]>(async () => undefined),
-    findNamed: vi.fn<DriveApi["findNamed"]>(async (folderId, name) => Object.values(nodes)
+  let api = driveApi({
+    getScopeNodes: async ids =>
+      ids.map(id => nodes[id] && structuredClone(nodes[id])),
+    findByToken: async () => undefined,
+    findNamed: async (folderId, name) => Object.values(nodes)
       .filter(node => node?.name === name && node.parents?.includes(folderId))
-      .map(node => ({ id: node!.id, name, mimeType: node!.mimeType }))),
-    getContentVersion: vi.fn<DriveApi["getContentVersion"]>(async () => ({ ...version })),
-    keepRevision: vi.fn<DriveApi["keepRevision"]>(async () => {}),
-    upload: vi.fn<DriveApi["upload"]>(upload),
-  };
-  let host: DriveUploadsHost = {
-    api,
-    docs: {
-      getDocumentWithSuggestions: unexpected, getRevisionId: unexpected, insertComment: unexpected,
-      suggest: unexpected, replyToSuggestion: unexpected,
-    },
-    scope: () => scope,
-    writeRefusal: async () => writeRefusal,
-    attempts: {
-      get: id => attempts.get(id),
-      put: (id, attempt) => { attempts.set(id, attempt); },
-      delete: id => { attempts.delete(id); },
-    },
+      .map(node => ({ id: node!.id, name, mimeType: node!.mimeType })),
+    getContentVersion: async () => ({ ...version }),
+    keepRevision: async () => {},
+    upload,
+  });
+  let writes = bindWrites(UPLOAD_ACTIONS, {
+    api, docs: NO_DOCS, scope: () => scope,
     madeFiles: { put: (id, fileId) => { made.set(id, fileId); } },
     uploads: { readStream: file => store.readStream(file) },
-  };
-  let journal = new ActionJournal<DriveUploadAction>(new FakeKv(), { namespace: "drive" });
-  let actions = UPLOAD_ACTIONS.bind(journal, host);
-  let queue = {
-    submitAction: async (_id: number, description: ActionDescription) => { described = description; },
-  };
-  let submit = <K extends keyof DriveUploadActions>(kind: K, payload: DriveUploadActions[K]) =>
-    actions.submit(queue, kind, payload);
+  });
   /** What every upload of `content`, kept in the store, carries into folder `B`. */
   let base = async (content: string) => ({
     name: "notes.txt", contentType: "text/plain", file: await store.capture(new TextEncoder().encode(content)),
     toFolderId: "B", toName: "Archive", queuedAt: "2026-05-01T10:00:00.000Z",
   });
   return {
-    api, journal, actions, attempts, made, nodes, store, uploaded, submit, upload,
-    /** Has the binding refuse changes from now on, as one whose writes grant was withdrawn does. */
-    refuseWrites(refusal: string): void {
-      writeRefusal = refusal;
-    },
+    ...writes, api, made, nodes, store, uploaded, upload,
     /** Points the file Drive holds as `R` at another version. */
     change(changes: Partial<DriveContentVersion>): void {
       version = { ...version, ...changes };
@@ -594,16 +551,6 @@ function harness(scope: DriveBindingScope = ACCOUNT) {
       ...await base(content), name: "report.txt", fileId: "R",
       replaced: { headRevisionId: "rev-1", sha256Checksum: sha256("old"), size: 3 },
     }),
-    async card<K extends keyof DriveUploadActions>(
-      kind: K, payload: DriveUploadActions[K],
-    ): Promise<ActionDescription> {
-      await submit(kind, payload);
-      if (!described) throw new Error("nothing was described");
-      return described;
-    },
-    /** Applies an action, answering `null` when it applied and the failure's message otherwise. */
-    apply: (id: number): Promise<string | null> =>
-      actions.apply(id).then(() => null, (error: Error) => error.message),
     /** Makes the next upload do what Drive does with it, then answer `error`. */
     uploadThenAnswer(error: Error): void {
       api.upload.mockImplementationOnce(async (...args) => {
@@ -1412,11 +1359,11 @@ describe("Drive upload scope at the request that makes the file", () => {
   });
 
   it("sends no last chunk once the binding no longer grants changes", async () => {
-    let { api, attempts, journal, submit, apply, newFile, refuseWrites } = harness();
+    let { api, attempts, journal, submit, apply, newFile, refuse } = harness();
     let content = "x".repeat(CHUNK + 2);
     let requests = throughDrive(api, (method, range) => {
       // Withdrawn while the first chunk goes.
-      if (method === "PUT") refuseWrites(WRITES_GRANT_MISSING);
+      if (method === "PUT") refuse(WRITES_GRANT_MISSING);
       return session("U")(method, range);
     });
     let id = await submit("uploadFile", await newFile(content));

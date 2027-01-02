@@ -1,9 +1,6 @@
+import type { ApprovalQueue } from "@gadgets/workshop-shared/gatekeeper";
 import { env } from "cloudflare:test";
-import { RpcStub, RpcTarget } from "cloudflare:workers";
-import type {
-  ActionDescription, ApprovalQueue, BranchView, GitCache, HookController, HookDescription,
-  ObservationDescription,
-} from "@gadgets/workshop-shared/gatekeeper";
+import { RpcStub } from "cloudflare:workers";
 import { buildDeck, drawnShape, transform } from "@gadgets/office-content/test-fixtures";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { unguardedNativeRead, type NativeRead } from "../../src/drive-session";
@@ -13,54 +10,8 @@ import { MAX_EXPORT_BYTES, PPTX_MIME_TYPE } from "../../src/slides-export";
 import { THEME_FIELDS } from "../../src/slides-fields";
 import { GooglePresentationSessionImpl } from "../../src/slides";
 import type { QueuedChange } from "../../src/slides-simulation";
+import { ObservationQueue } from "../approval-queue";
 import { presentation, shape, slide, text } from "../slides-fixture";
-
-class TestApprovalQueue extends RpcTarget implements ApprovalQueue {
-  readonly observations: ObservationDescription[] = [];
-
-  async authorizeObservation(description: ObservationDescription): Promise<void> {
-    this.observations.push(description);
-  }
-
-  async getGitCache(): Promise<GitCache> {
-    throw new Error("Unexpected git cache access");
-  }
-
-  async submitAction(_action: number, _description: ActionDescription): Promise<void> {
-    throw new Error("Unexpected action submission");
-  }
-
-  async bindHook<Hook extends RpcTarget>(
-    _controller: Fetcher<HookController<Hook>>, _callback: RpcStub<Hook>,
-    _description: HookDescription,
-  ): Promise<void> {
-    throw new Error("Unexpected hook binding");
-  }
-
-  // The session never ends in this test.
-  async requireLive(): Promise<void> {}
-
-  async watchSession(): Promise<RpcStub<RpcTarget>> {
-    return new RpcStub(new (class extends RpcTarget {})());
-  }
-
-  async getExecutionId(): Promise<string | undefined> {
-    return undefined;
-  }
-
-  async getBranch(): Promise<BranchView> {
-    return { branch: null };
-  }
-
-  async holdsAction(): Promise<boolean> {
-    return false;
-  }
-
-  // No test here fetches through the session's caller's policy.
-  async getFetcher(): Promise<Fetcher> {
-    throw new Error("getFetcher() is not supported by this fake queue.");
-  }
-}
 
 const IMAGE_URL = "https://lh7-us.googleusercontent.com/slidesz/thumb-token";
 
@@ -171,7 +122,7 @@ let snapshots = 0;
  * `pending` are the changes reads show as queued.
  */
 function newSession(wrap: (read: NativeRead) => NativeRead = read => read, pending: QueuedChange[] = []) {
-  let queue = new TestApprovalQueue();
+  let queue = new ObservationQueue();
   let queueStub: RpcStub<ApprovalQueue> = new RpcStub(queue);
   let session = new RpcStub(new GooglePresentationSessionImpl(
     new GoogleSlidesApi(async () => "access-token"), "deck-1", queueStub,
@@ -450,7 +401,7 @@ describe("Google Slides preview pictures and fonts", () => {
       ]),
     ]);
   });
-  let reads = (queue: TestApprovalQueue) => queue.observations.map(({ title }) => title);
+  let reads = (queue: ObservationQueue) => queue.observations.map(({ title }) => title);
 
   it("reads a picture a drawing named with its longer side as long as it is drawn, with no credentials, as a read of its own", async () => {
     let { queue, session } = newSession();
@@ -722,7 +673,7 @@ describe("Google Slides shapes the API reports no outline for", () => {
     let tokens: unknown[] = [];
     for (let status of [403, 503]) {
       exportOf = () => new Response(null, { status });
-      let queue = new RpcStub(new TestApprovalQueue());
+      let queue = new RpcStub(new ObservationQueue());
       using session = new RpcStub(new GooglePresentationSessionImpl(
         new GoogleSlidesApi(async request => {
           tokens.push(request);

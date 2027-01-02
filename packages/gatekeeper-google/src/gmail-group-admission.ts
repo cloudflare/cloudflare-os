@@ -17,7 +17,7 @@
  * delivery.
  */
 
-import { parseGmailMessageMetadata, type GmailMessageFull } from "./google-api";
+import { parseGmailMessageMetadata, type GmailMessageFull } from "./gmail-mime";
 
 /** A Google Group as Cloud Identity names it, every address lowercase. */
 export type GmailGroupIdentity = {

@@ -1,13 +1,14 @@
 import { DurableObject, RpcStub, RpcTarget } from "cloudflare:workers";
 import { validateRpc } from "capnweb-validate";
 import { ActionJournal } from "@gadgets/gatekeeper-kit/actions";
+import { SerialTaskQueue } from "@gadgets/gatekeeper-kit/serial-queue";
 import type {
   ActionKind, ApprovalQueue, Gatekeeper, GatekeeperUserVerifier, GitCache, AccessDescription,
   ResourceDescription,
 } from "@gadgets/workshop-shared/gatekeeper";
 import type { UiModule } from "@gadgets/workshop-shared/gadget-ui";
 import { describeDriveAccess } from "./preflight";
-import { AccessTokenCache, type AccessTokenRequest } from "./auth-retry";
+import { accountTokens } from "./auth-retry";
 import {
   boundProps, createFileOnce, isSimulated, UNCREATED_FILE_ID, type SimulatedFileProps,
 } from "./creation";
@@ -16,9 +17,10 @@ import { unguardedNativeRead, type NativeRead } from "./drive-session";
 import { requireFileSubresources } from "./file-subresources";
 import { verifyGoogleSubresourceAccess, type GoogleVerifierApi } from "./google-verifier-types";
 import { jsonLength } from "./json-length";
-import { Mutex } from "./mutex";
 import { explainUnopenedFile } from "./office-conversion";
-import { QueuedChanges } from "./queued-changes";
+import {
+  ChangeConflict, conflictReason, noChanges, QueuedChanges, type ChangeQueue,
+} from "./queued-changes";
 import { PREVIEW_FILES } from "./previews/files";
 import { nativeFileUrl } from "./resources";
 import { batchKind, SLIDES_ACTIONS } from "./slides-actions";
@@ -43,12 +45,11 @@ import type {
 import { designDeck, pageOf, slideIdOf, type DesignChange, type DesignStep } from "./slides-design";
 import { prepareChanges } from "./slides-design-input";
 import {
-  batchSlides, conflictReason, createReplay, instantiatedPlaceholders, isDesignBatch, mintObjectId,
-  movedOrder, newSlidePlace, slidesToFetch, slidesToRead, type Deck, type QueuedChange,
+  batchSlides, instantiatedPlaceholders, isDesignBatch, mintObjectId,
+  movedOrder, newSlidePlace, replayQueue, slidesToFetch, slidesToRead, type Deck, type QueuedChange,
   type SlideLabel, type SlidesAction, type SlidesActions, type ThemeLabel,
 } from "./slides-simulation";
 import { elementIdsOf, locate } from "./slides-target";
-import { ChangeConflict } from "./slides-text";
 import type { GooglePresentationReadSession } from "./slides-read-types";
 import type {
   DrawnElement, DrawnSlide, GooglePresentationRenderingReads, SlideDrawing, SlideDrawings, SlideFont,
@@ -57,9 +58,7 @@ import type {
 import type {
   GooglePresentationSession, PresentationPendingChange, PresentationPendingChanges, SlideChange,
 } from "./slides-types";
-import {
-  SLIDES_RENDERING_TYPES_MODULE_PREFIX, SLIDES_TYPES_MODULE_PREFIX, stripTypeModulePrefix,
-} from "./type-bundle";
+import { stripTypeModulePrefix } from "./type-bundle";
 import SLIDES_READ_TYPES_CODE from "./slides-read-types.txt";
 import SLIDES_RENDERING_TYPES_CODE from "./slides-rendering-types.txt";
 import SLIDES_TYPES_CODE from "./slides-types.txt";
@@ -85,46 +84,24 @@ let slidesTypesCode: string | undefined;
 export function getGoogleSlidesTypesCode(): string {
   return slidesTypesCode ??= [
     SLIDES_READ_TYPES_CODE,
-    stripTypeModulePrefix(SLIDES_TYPES_CODE, SLIDES_TYPES_MODULE_PREFIX),
+    stripTypeModulePrefix(SLIDES_TYPES_CODE),
   ].join("\n");
 }
 
 export type GoogleSlidesGatekeeperImplProps =
   { userObjectId: string; presentationId: string } | SimulatedFileProps;
 
-/** What a session needs of its gatekeeper to show and queue changes. */
-export type SlidesChangeQueue = {
-  /**
-   * Runs `read` with the changes awaiting a decision, oldest first, while none is being applied
-   * or rejected. A change Google commits mid-read would otherwise show twice: once in what Google
-   * returns, and again replayed on top. Nor is a claimed change, which cannot be mid-apply here: an
-   * activation died applying it, so whether Google has it is unknown.
-   */
-  snapshot<T>(read: (pending: readonly QueuedChange[]) => Promise<T>): Promise<T>;
-  /**
-   * Runs `prepare` while no other change is being prepared, then queues the change it returns for
-   * approval. A change is checked against the simulation it extends, so two at once could each
-   * pass against a state the other invalidates.
-   */
-  queue<K extends keyof SlidesActions, T>(
-    kind: K, prepare: () => Promise<{ payload: SlidesActions[K]; result: T }>,
-  ): Promise<T>;
-};
+export type SlidesChangeQueue = ChangeQueue<SlidesActions>;
 
 @validateRpc()
 export class GoogleSlidesGatekeeperImpl
     extends DurableObject<Env, GoogleSlidesGatekeeperImplProps>
     implements Gatekeeper<GooglePresentationSession> {
-  #creating = new Mutex();
-  #tokens = new AccessTokenCache(opts => {
-    let account = this.ctx.exports.UserAccount.get(
-      this.ctx.exports.UserAccount.idFromString(this.#bound.userObjectId),
-    );
-    return account.getAccessToken(opts);
-  });
+  #creating = new SerialTaskQueue();
+  #getToken = accountTokens(this.ctx.exports, () => this.#bound.userObjectId);
 
-  #api = new GoogleSlidesApi((opts?: AccessTokenRequest) => this.#tokens.get(opts));
-  #drive = new DriveApi((opts?: AccessTokenRequest) => this.#tokens.get(opts));
+  #api = new GoogleSlidesApi(this.#getToken);
+  #drive = new DriveApi(this.#getToken);
   #presentationId = isSimulated(this.ctx.props) ? UNCREATED_FILE_ID : this.ctx.props.presentationId;
   #journal = new ActionJournal<SlidesAction>(this.ctx.storage.kv, { namespace: "slides" });
   #actions = SLIDES_ACTIONS.bind(this.#journal, { api: this.#api, presentationId: this.#presentationId });
@@ -142,26 +119,15 @@ export class GoogleSlidesGatekeeperImpl
 
   async describe(): Promise<ResourceDescription> {
     let props = this.ctx.props;
-    if (isSimulated(props)) {
-      let { title } = props.creation;
-      return {
-        url: nativeFileUrl("slides"),
-        title,
-        snippet: `Google Slides presentation: ${title} (not created yet)`,
-        suggestedBindingName: "GOOGLE_SLIDES",
-        tsType: "GooglePresentationSession",
-        hasGadgetUi: true,
-      };
-    }
-    let title = await this.#api.getPresentationTitle(props.presentationId)
-      .catch(async (error: unknown) => {
+    let title = isSimulated(props) ? props.creation.title
+      : await this.#api.getPresentationTitle(props.presentationId).catch(async (error: unknown) => {
         throw await explainUnopenedFile(
           "slides", error, async () => (await this.#drive.getFile(props.presentationId)).mimeType);
       }) ?? "Untitled presentation";
     return {
-      url: nativeFileUrl("slides", props.presentationId),
+      url: nativeFileUrl("slides", isSimulated(props) ? undefined : props.presentationId),
       title,
-      snippet: `Google Slides presentation: ${title}`,
+      snippet: `Google Slides presentation: ${title}${isSimulated(props) ? " (not created yet)" : ""}`,
       suggestedBindingName: "GOOGLE_SLIDES",
       tsType: "GooglePresentationSession",
       hasGadgetUi: true,
@@ -226,13 +192,9 @@ export class GoogleSlidesGatekeeperImpl
   }
 
   /**
-   * Observer tracking — strategy B (ACL check, single unit). Google applies sharing permissions at
-   * presentation granularity, so an observer must be able to open this presentation with their
-   * own account. The overseer re-runs this check on every open, catching revoked access.
-   *
-   * Reads now also report the presentation as a `slides/presentation/<presentationId>`
-   * subresource, which verifyObserverAccess checks; this check stays for the reads made before
-   * they did.
+   * Google shares a presentation as a whole, so an observer must be able to open it with their own
+   * account. Reads now also report it as a subresource, which `verifyObserverAccess` checks; this
+   * check is for the reads made before they did.
    */
   async addObserver(_id: string, user: Fetcher<GatekeeperUserVerifier>): Promise<void> {
     let verifier = user as unknown as Fetcher<GoogleVerifierApi>;
@@ -246,11 +208,7 @@ export class GoogleSlidesGatekeeperImpl
 
   async removeObserver(_id: string): Promise<void> {}
 
-  /**
-   * Checks the presentation subresource every read reports, failing the whole call for any other
-   * ID. Each observer's UserAccount answers whether the Slides API opens the presentation for their
-   * own account, reusing recent answers (see UserAccount.checkSubresourceAccess).
-   */
+  /** Checks the presentation subresource every read reports, failing the whole call for any other ID. */
   async verifyObserverAccess(
     observers: { id: string; verifier: Fetcher<GatekeeperUserVerifier> }[],
     subresources: string[],
@@ -260,7 +218,7 @@ export class GoogleSlidesGatekeeperImpl
   }
 
   async describeAccess(subresources: string[]): Promise<AccessDescription> {
-    return describeDriveAccess(opts => this.#tokens.get(opts),
+    return describeDriveAccess(this.#getToken,
         { kind: "presentation", fileId: this.#presentationId }, subresources);
   }
 }
@@ -302,6 +260,19 @@ function pendingChange(
       };
     }
   }
+}
+
+/**
+ * A read with queued changes applied, and the first that no longer applies. `stale` are that one
+ * and those queued after it, which the read leaves out.
+ */
+function replayed(
+  base: Deck, changes: readonly QueuedChange[],
+): { deck: Deck; conflict?: string; stale: readonly QueuedChange[] } {
+  let { entity: deck, stopped } = replayQueue(base, changes);
+  return stopped
+    ? { deck, conflict: conflictReason(stopped), stale: changes.slice(changes.indexOf(stopped.record)) }
+    : { deck, stale: [] };
 }
 
 /** Which of `changes` touched an element, by its ID or the ID of a group holding it. */
@@ -371,10 +342,6 @@ export class GooglePresentationSessionImpl extends RpcTarget
   #approvalQueue: RpcStub<ApprovalQueue>;
   #read: NativeRead;
   #changes: SlidesChangeQueue;
-  // Replays the queued changes over the deck of each read, as one entity under the presentation's
-  // ID. It keeps nothing between reads: each folds every queued change again, on a deck of the
-  // fold's own, and leaves the deck it fetched as it was.
-  #replay = createReplay();
   /** The masters and layouts whole, as last read, and when and at which revision they were. */
   #theme?: { revisionId?: string; at: number; theme: RestPresentation };
   /**
@@ -408,22 +375,6 @@ export class GooglePresentationSessionImpl extends RpcTarget
   }
 
   /**
-   * A read with queued changes applied, and the first that no longer applies. `stale` are that one
-   * and those queued after it, which the read leaves out.
-   */
-  #replayed(
-    base: Deck, changes: readonly QueuedChange[],
-  ): { deck: Deck; conflict?: string; stale: readonly QueuedChange[] } {
-    let { entity, stopped } = this.#replay.fold(this.#presentationId, base, changes);
-    // The fold of a fetched deck always holds one: no queued change deletes the deck.
-    let deck = entity!;
-    return stopped ? {
-      deck, conflict: conflictReason(stopped.record, stopped.reason),
-      stale: changes.slice(changes.indexOf(stopped.record)),
-    } : { deck, stale: [] };
-  }
-
-  /**
    * The slide order, every master and layout, the content of the slides among `pages`, and of
    * those among `labelled` what labels them (see `slidesToRead`), with queued changes applied. A
    * slide that no longer exists, or never did, is absent from `deck.order`.
@@ -438,7 +389,7 @@ export class GooglePresentationSessionImpl extends RpcTarget
         // Google reports the revision only to an account that can edit the presentation.
         editable: outline.revisionId !== undefined,
         layouts: layoutNames(outline),
-        ...this.#replayed({
+        ...replayed({
           order,
           slides: await this.#api.getSlides(this.#presentationId, needed, order, labelOnly),
           ...mastersOf(outline),
@@ -481,7 +432,7 @@ export class GooglePresentationSessionImpl extends RpcTarget
       ...(rest.slides ?? []).map(slide => [slide.objectId!, slide] as const),
       ...await this.#api.getSlides(this.#presentationId, slidesToFetch(edited, changes), order),
     ]);
-    let { deck, conflict, stale } = this.#replayed(
+    let { deck, conflict, stale } = replayed(
       { order, slides, ...mastersOf(rest), themePages: themePagesOf(rest) }, changes);
     return {
       rest, deck, stale,
@@ -660,7 +611,7 @@ export class GooglePresentationSessionImpl extends RpcTarget
           ...page, ...whole.get(id), pageProperties: { ...page.pageProperties, ...whole.get(id)?.pageProperties },
         }])),
       };
-      let { deck, stale } = this.#replayed(base, changes);
+      let { deck, stale } = replayed(base, changes);
       return { outline, theme, changes, base, deck, touched: elementChanges(changes.filter(change => !stale.includes(change))) };
     });
     // Drive's export is waited for once the snapshot is let go: a decision waits for neither.
@@ -696,7 +647,7 @@ export class GooglePresentationSessionImpl extends RpcTarget
 
   async getRenderingTypes(): Promise<string> {
     // The same text for every presentation, saying nothing of this one, so no read of it is reported.
-    return stripTypeModulePrefix(SLIDES_RENDERING_TYPES_CODE, SLIDES_RENDERING_TYPES_MODULE_PREFIX);
+    return stripTypeModulePrefix(SLIDES_RENDERING_TYPES_CODE);
   }
 
   async readSlideDrawings(ids: string[]): Promise<SlideDrawings> {
@@ -988,12 +939,6 @@ export class GooglePresentationSessionImpl extends RpcTarget
   }
 }
 
-/** What a read-only presentation reads through: nothing is ever queued against it. */
-const NO_CHANGES: SlidesChangeQueue = {
-  snapshot: read => read([]),
-  queue: () => Promise.reject(new Error("This Google Slides presentation is open read-only.")),
-};
-
 /**
  * A presentation opened read-only, as Drive opens one. It holds the read/write session rather than
  * extending it, so its RPC surface has no write method to call: the reads are the same code, run
@@ -1012,7 +957,8 @@ export class GooglePresentationReadSessionImpl extends RpcTarget
   ) {
     super();
     this.#session = new GooglePresentationSessionImpl(
-      api, presentationId, approvalQueue, read, NO_CHANGES);
+      api, presentationId, approvalQueue, read,
+      noChanges("This Google Slides presentation is open read-only."));
   }
 
   [Symbol.dispose](): void {

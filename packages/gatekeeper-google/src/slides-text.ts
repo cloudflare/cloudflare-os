@@ -14,6 +14,7 @@
  * that ends a paragraph also reaches its newline, as a live read shows, though a link never does.
  */
 
+import { ChangeConflict } from "./queued-changes";
 import type {
   RestBullet, RestParagraphStyle, RestText, RestTextElement, RestTextStyle,
 } from "./slides-api";
@@ -44,12 +45,6 @@ export type TextLocation = {
 
 /** A provider index range, end exclusive. */
 export type IndexRange = { startIndex: number; endIndex: number };
-
-/**
- * Why a queued change cannot apply to the presentation as it now is. Its message is a lowercase
- * clause, which callers prefix with the change it is about.
- */
-export class ChangeConflict extends Error {}
 
 /** Characters Google strips from inserted text, which would leave a result unlike the preview. */
 // oxlint-disable-next-line no-control-regex -- Google's documented set of stripped characters
@@ -382,7 +377,7 @@ export const TEXT_STYLE_FIELDS = "backgroundColor,baselineOffset,bold,fontFamily
   "foregroundColor,italic,link,smallCaps,strikethrough,underline,weightedFontFamily";
 
 /** Every writable `ParagraphStyle` field, likewise. */
-export const PARAGRAPH_STYLE_FIELDS = "alignment,direction,indentEnd,indentFirstLine,indentStart," +
+const PARAGRAPH_STYLE_FIELDS = "alignment,direction,indentEnd,indentFirstLine,indentStart," +
   "lineSpacing,spaceAbove,spaceBelow,spacingMode";
 
 /** A `Range` of provider indices. */

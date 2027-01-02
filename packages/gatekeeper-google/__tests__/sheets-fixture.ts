@@ -3,10 +3,14 @@
  * spreadsheet showed the Sheets API doing, as constants the tests pin.
  */
 
+import { replaySimulation, type SimulationResult } from "@gadgets/gatekeeper-kit/simulation";
+import { ChangeConflict } from "../src/queued-changes";
 import type { Rect } from "../src/sheets-model";
 import type { SpreadsheetCellValue } from "../src/sheets-read-types";
 import { cellKey } from "../src/sheets-plan";
-import { gridOf, type Grid, type SheetMeta } from "../src/sheets-simulation";
+import {
+  gridOf, replayQueue, type Grid, type QueuedChange, type SheetMeta, type SheetsAction,
+} from "../src/sheets-simulation";
 import type { SheetCellInput } from "../src/sheets-types";
 
 /** A sheet of `rowCount` by `columnCount` cells, 20 by 6 unless given. */
@@ -27,6 +31,37 @@ export function grid(sheets: SheetMeta[], cells: Record<string, SheetCellInput> 
       return [cellKey(Number(sheetId), `b${row}`, `b${column}`), { input, at: 0, by: 0 }];
     })),
   };
+}
+
+/** `grid` with one queued change made on it, in a grid of its own. Throws `ChangeConflict`. */
+export function applyChange(grid: Grid, action: SheetsAction, id = 0): Grid {
+  let { entity, stopped } = replayQueue(grid, [{ id, action }]);
+  if (stopped) throw new ChangeConflict(stopped.reason);
+  return entity;
+}
+
+/** Replays queued changes one at a time, each over a grid of its own, counting those that apply. */
+export function replayChanges(base: Grid, changes: readonly QueuedChange[]): SimulationResult<Grid, QueuedChange> {
+  return replaySimulation(base, changes, (grid, { id, action }) => {
+    let { entity, stopped } = replayQueue(grid, [{ id, action }]);
+    return stopped ? { kind: "unsupported", reason: stopped.reason } : { kind: "applied", value: entity };
+  });
+}
+
+/** The grid `pending` leaves once all of it is replayed over `base`. */
+export function replayed(base: Grid, pending: QueuedChange[]): Grid {
+  let result = replayChanges(base, pending);
+  if (result.kind !== "complete") throw new Error(result.reason);
+  return result.value;
+}
+
+/** One request of a Sheets batch, by its method. */
+export type BatchRequest = Record<string, any>;
+
+/** The markers a batch deletes, in order. */
+export function deletedBy(batch: BatchRequest[]): number[] {
+  return batch.flatMap(request =>
+    request.deleteDeveloperMetadata ? [request.deleteDeveloperMetadata.dataFilter.developerMetadataLookup.metadataId] : []);
 }
 
 /** A zero-based rectangle from its first row and column and its size. */

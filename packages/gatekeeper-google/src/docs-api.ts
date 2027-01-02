@@ -747,6 +747,25 @@ export class GoogleDocsApi {
     });
   }
 
+  /**
+   * Reads `url` asking only for `fields`. Google fails the whole read for a field mask it does
+   * not take. A read it refuses so is made once more without the mask, so a field name Google
+   * stops knowing costs each read a second request and fails none.
+   */
+  async #masked<T>(url: string, fields: string, operation: string): Promise<T> {
+    try {
+      return await this.#request<T>(url, { headers: { [FIELD_MASK_HEADER]: fields } }, operation);
+    } catch (error) {
+      if (!fieldsRefused(error)) throw error;
+      let { providerStatus } = error;
+      logger.error("Google Docs refused the fields asked of a document", {
+        event: "google.doc.read.fields-refused", operation, fallback: "unmasked",
+        httpStatus: 400, ...providerStatus === undefined ? {} : { providerStatus }, error,
+      });
+      return this.#request<T>(url, {}, operation);
+    }
+  }
+
   /** Create an empty document titled `title` in the caller's My Drive, returning its ID. */
   async createDocument(title: string): Promise<string> {
     let { documentId } = await this.#request<{ documentId?: unknown }>(
@@ -770,28 +789,11 @@ export class GoogleDocsApi {
    * The answer is requested as compact JSON. Google indents it otherwise, and since the answer
    * is mostly structure, the indentation would bring a document with tables to
    * `MAX_RESPONSE_BYTES` far sooner.
-   *
-   * Google fails the whole read for a field mask it does not take. A read it refuses so is made
-   * once more without the mask and that answer is served, so a field name Google stops knowing
-   * costs each read a second request and fails none.
    */
   async getDocument(documentId: string): Promise<GoogleDocsDocument> {
     let url =
       `${DOCS_API_BASE}/${encodeURIComponent(documentId)}?includeTabsContent=true&prettyPrint=false`;
-    let answer: GoogleDocsResponse;
-    try {
-      answer = await this.#request<GoogleDocsResponse>(
-        url, { headers: { [FIELD_MASK_HEADER]: DOCUMENT_FIELDS } }, "get document",
-      );
-    } catch (error) {
-      if (!fieldsRefused(error)) throw error;
-      let { providerStatus } = error;
-      logger.error("Google Docs refused the fields asked of a document", {
-        event: "google.doc.read.fields-refused", operation: "get document", fallback: "unmasked",
-        httpStatus: 400, ...providerStatus === undefined ? {} : { providerStatus }, error,
-      });
-      answer = await this.#request<GoogleDocsResponse>(url, {}, "get document");
-    }
+    let answer = await this.#masked<GoogleDocsResponse>(url, DOCUMENT_FIELDS, "get document");
     let { documentId: id, title, revisionId, tabs } = answer;
     if (id !== documentId) {
       throw new Error("Google Docs returned a different document");
@@ -803,27 +805,13 @@ export class GoogleDocsApi {
    * Tab `tabId` as Google Docs draws it, and the document's revision: a read of its own, whose
    * answer is never the copy's. It is asked of the same view of the document as `getDocument`,
    * so its indexes are the copy's wherever both read one revision. `tab` is absent where the
-   * document holds no such tab. With `objectsOnly`, the tab's objects alone. A field mask Google
-   * refuses is dropped as `getDocument` drops it.
+   * document holds no such tab. With `objectsOnly`, the tab's objects alone.
    */
   async getDrawnTab(documentId: string, tabId: string, objectsOnly = false): Promise<DrawnTabAnswer> {
     let url =
       `${DOCS_API_BASE}/${encodeURIComponent(documentId)}?includeTabsContent=true&prettyPrint=false`;
     let fields = `documentId,revisionId,tabs(${drawnFields(objectsOnly)})`;
-    let answer: GoogleDocsResponse;
-    try {
-      answer = await this.#request<GoogleDocsResponse>(
-        url, { headers: { [FIELD_MASK_HEADER]: fields } }, "get drawn tab",
-      );
-    } catch (error) {
-      if (!fieldsRefused(error)) throw error;
-      let { providerStatus } = error;
-      logger.error("Google Docs refused the fields asked of a document", {
-        event: "google.doc.read.fields-refused", operation: "get drawn tab", fallback: "unmasked",
-        httpStatus: 400, ...providerStatus === undefined ? {} : { providerStatus }, error,
-      });
-      answer = await this.#request<GoogleDocsResponse>(url, {}, "get drawn tab");
-    }
+    let answer = await this.#masked<GoogleDocsResponse>(url, fields, "get drawn tab");
     if (answer.documentId !== documentId) {
       throw new Error("Google Docs returned a different document");
     }
@@ -979,21 +967,8 @@ export class GoogleDocsApi {
   ): Promise<{ document: GoogleDocsDocument; suggestions: DocsSuggestionRecord[] }> {
     let url = `${DOCS_API_BASE}/${encodeURIComponent(documentId)}?includeTabsContent=true&` +
       "suggestionsViewMode=SUGGESTIONS_INLINE&commentsViewMode=COMMENTS_VIEW_MODE_INCLUDED&prettyPrint=false";
-    let operation = "get document with suggestions";
-    let raw: GoogleDocsResponse & { suggestions?: unknown };
-    try {
-      raw = await this.#request<GoogleDocsResponse & { suggestions?: unknown }>(
-        url, { headers: { [FIELD_MASK_HEADER]: SUGGESTED_DOCUMENT_FIELDS } }, operation);
-    } catch (error) {
-      // As `getDocument` reads: a mask Google refuses is not the document's fault.
-      if (!fieldsRefused(error)) throw error;
-      let { providerStatus } = error;
-      logger.error("Google Docs refused the fields asked of a document", {
-        event: "google.doc.read.fields-refused", operation, fallback: "unmasked",
-        httpStatus: 400, ...providerStatus === undefined ? {} : { providerStatus }, error,
-      });
-      raw = await this.#request<GoogleDocsResponse & { suggestions?: unknown }>(url, {}, operation);
-    }
+    let raw = await this.#masked<GoogleDocsResponse & { suggestions?: unknown }>(
+      url, SUGGESTED_DOCUMENT_FIELDS, "get document with suggestions");
     if (raw.documentId !== documentId) throw new Error("Google Docs returned a different document");
     let { title, revisionId, tabs, suggestions } = raw;
     if (suggestions !== undefined && !Array.isArray(suggestions)) throw new Error(INVALID_THREADS);

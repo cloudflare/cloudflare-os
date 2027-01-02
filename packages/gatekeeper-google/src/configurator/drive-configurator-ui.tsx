@@ -573,21 +573,15 @@ function convertedText({ kind, copy }: Extract<Flow, { step: "converted" }>): st
 
 const AS_DRIVE_FILE = "Connects as a Drive file, whose content can be read but not edited.";
 
-/** The files a read and write Drive connection edits. */
-const EDITED_AS_DRIVE_FILES: ReadonlySet<OfficeKind> = new Set(["doc", "sheets", "slides"]);
-
 /**
- * What a file of `editor` connected as a Drive file can have done to its content: edited when the
- * connection is read and write, which the deployment may not offer, and never for a file shown to
- * be an Office upload (see {@link uploads}).
+ * What a Docs, Sheets or Slides file connected as a Drive file can have done to its content: edited
+ * when the connection is read and write, which the deployment may not offer, and never for a file
+ * shown to be an Office upload (see {@link uploads}).
  */
 function asDriveFile(
-  editor: OfficeKind, target: string, values: DriveConfiguratorValues,
-  accepted: readonly string[] | undefined,
+  target: string, values: DriveConfiguratorValues, accepted: readonly string[] | undefined,
 ) {
-  if (!EDITED_AS_DRIVE_FILES.has(editor) || uploads.has(target) || offer.known !== true) {
-    return AS_DRIVE_FILE;
-  }
+  if (uploads.has(target) || offer.known !== true) return AS_DRIVE_FILE;
   return writing(values, accepted)
     ? "Connects as a Drive file, whose content can be edited, each change with your approval."
     : "Connects as a Drive file, whose content can be read but not edited: editing it takes Read and write access.";
@@ -603,7 +597,7 @@ function driveFileNotice(context: Context) {
   const editor = editorOf(target ?? "");
   if (!editor || patternOf(target!, accepted) !== FILE_PATTERN) return null;
   const ungranted = ungrantedEditors(accepted);
-  const notice = asDriveFile(editor, target!, values, accepted);
+  const notice = asDriveFile(target!, values, accepted);
   if (editAccess.unavailable) {
     return <Notice>
       {notice === AS_DRIVE_FILE

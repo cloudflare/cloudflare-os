@@ -14,9 +14,10 @@ import {validateRpc} from "capnweb-validate";
 import type {ApprovalQueue} from "@gadgets/workshop-shared/gatekeeper";
 import {sanitizeTitle} from "@gadgets/gatekeeper-kit/action-description";
 import {
-  enumerateGmailAttachments, GmailApi, GmailApiError, headerValue, parseAddressHeader,
-  parseGmailMessageMetadata, type GmailAttachmentSnapshot, type GmailMessageFull,
-} from "./google-api";
+  enumerateGmailAttachments, headerValue, parseAddressHeader, parseGmailMessageMetadata,
+  type GmailAttachmentSnapshot, type GmailMessageFull,
+} from "./gmail-mime";
+import {GmailApi, GmailApiError} from "./google-api";
 import type {
   EmailAddress, EmailContent, GmailAttachment, GmailAttachmentEntry, GmailAttachmentInfo,
   GmailGroupMessage, GmailGroupMessageEntry, GmailGroupMessageInfo,

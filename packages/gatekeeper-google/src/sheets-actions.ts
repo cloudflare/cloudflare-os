@@ -36,15 +36,18 @@ import {
   buildDescription, plainInline, sanitizeTitle,
 } from "@gadgets/gatekeeper-kit/action-description";
 import type { ActionKind } from "@gadgets/workshop-shared/gatekeeper";
+import { WriteRefused } from "./batch-update";
 import { obsContext } from "./observability";
-import { SheetsWriteRefused, type GoogleSheetsApi } from "./sheets-api";
+import { ChangeConflict } from "./queued-changes";
+import type { GoogleSheetsApi } from "./sheets-api";
 import { callsOnlySpreadsheetFunctions } from "./sheets-formula";
 import { cellName, columnLetters, isFormula, rectName } from "./sheets-model";
-import { guardDigest, guardFits, guardOf, mergedSheets, planSheet } from "./sheets-plan";
+import {
+  band, guardDigest, guardFits, guardOf, lineNoun, mergedSheets, planSheet, plural,
+} from "./sheets-plan";
 import { gridOf, type PlannedChange, type SheetBatch, type SheetsActions } from "./sheets-simulation";
 import type { SheetBorder, SheetNumberFormat } from "./sheets-read-types";
 import type { SheetCellInput, SheetFormatChange } from "./sheets-types";
-import { ChangeConflict } from "./slides-text";
 
 const logger = obsContext.createLogger({ component: "gatekeeper.google.sheets", vendorId: "google" });
 
@@ -179,10 +182,6 @@ function inexact(title: string): boolean {
   return plainInline(title, 60) !== title || UNCLEAR_IN_PROSE.test(title);
 }
 
-function plural(count: number, noun: string): string {
-  return `${count.toLocaleString("en-US")} ${noun}${count === 1 ? "" : "s"}`;
-}
-
 // A line separator other than \n, which a viewer may break a line at though the kit keeps it.
 const SEPARATOR = /[\u2028\u2029]/g;
 
@@ -287,7 +286,7 @@ async function write(host: SheetsHost, batch: SheetBatch): Promise<void> {
     await send();
     return landed();
   } catch (error) {
-    if (error instanceof SheetsWriteRefused) {
+    if (error instanceof WriteRefused) {
       if (error.status === 400 && await markerFound(host, marker)) return landed();
       // Nothing was applied, so the marker was never created and needs no entry. A 401, 403 or 429
       // may pass, so the action stays pending, and its next send records the marker again.
@@ -313,7 +312,7 @@ async function write(host: SheetsHost, batch: SheetBatch): Promise<void> {
       return landed();
     } catch (error) {
       // Refused, perhaps because the first send has committed its marker since.
-      if (error instanceof SheetsWriteRefused) break;
+      if (error instanceof WriteRefused) break;
       logger.warn("Sheets write resend outcome unknown", { event: "sheets.apply.lost", error });
     }
   }
@@ -390,13 +389,6 @@ function formatWords(format: SheetFormatChange, field: Field): string {
   return words.join(", ");
 }
 
-// Lines by their names: "row 5", "rows 5 to 6", "column C", "columns C to D".
-function band(axis: "rows" | "columns", start: number, count: number): string {
-  let name = (position: number) => axis === "rows" ? String(position + 1) : columnLetters(position);
-  let noun = axis === "rows" ? "row" : "column";
-  return count === 1 ? `${noun} ${name(start)}` : `${noun}s ${name(start)} to ${name(start + count - 1)}`;
-}
-
 /**
  * One line naming what a change does; `field` adds what the approver must see exactly. `titles`
  * holds each sheet's title as the changes before this one leave it, and this one updates it.
@@ -459,7 +451,7 @@ function describeChange(change: PlannedChange, titles: Map<number, string>, fiel
     case "insertRows":
     case "insertColumns": {
       let axis: "rows" | "columns" = change.op === "insertRows" ? "rows" : "columns";
-      let lines = plural(change.count, axis === "rows" ? "row" : "column");
+      let lines = plural(change.count, lineNoun(axis));
       // Lines added after the last have no line to go before.
       let where = change.appends
         ? `add ${lines} after ${band(axis, change.start - 1, 1)}`

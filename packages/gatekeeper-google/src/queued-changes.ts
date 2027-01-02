@@ -5,7 +5,7 @@
  * were built on.
  */
 
-import type { ActionJournal, JournalEntry } from "@gadgets/gatekeeper-kit/actions";
+import type { ActionJournal, JournalEntry, TaggedAction } from "@gadgets/gatekeeper-kit/actions";
 import { SerialTaskQueue } from "@gadgets/gatekeeper-kit/serial-queue";
 import { jsonLength } from "./json-length";
 import { ReadGate } from "./read-gate";
@@ -138,4 +138,64 @@ export class QueuedChanges<A, C = A> {
       return change === undefined ? [] : [{ id, action: change }];
     });
   }
+}
+
+/** What a session needs of its gatekeeper to show and queue changes, `Actions` giving each kind's payload. */
+export type ChangeQueue<Actions> = {
+  /**
+   * Runs `read` with the changes awaiting a decision, oldest first, while none is being applied
+   * or rejected: see {@link QueuedChanges.snapshot}.
+   */
+  snapshot<T>(read: (pending: readonly JournalEntry<TaggedAction<Actions>>[]) => Promise<T>): Promise<T>;
+  /**
+   * Runs `prepare` while no other change is being prepared, then queues the change it returns for
+   * approval. A change is checked against the simulation it extends, so two at once could each
+   * pass against a state the other invalidates.
+   */
+  queue<K extends keyof Actions, T>(
+    kind: K, prepare: () => Promise<{ payload: Actions[K]; result: T }>,
+  ): Promise<T>;
+};
+
+/** The queue of a file nothing can be queued against, which refuses with `refusal`. */
+export function noChanges<Actions>(refusal: string): ChangeQueue<Actions> {
+  return { snapshot: read => read([]), queue: () => Promise.reject(new Error(refusal)) };
+}
+
+/**
+ * Why a queued change cannot apply to the file as it now is. Its message is a lowercase clause,
+ * which callers prefix with the change it is about.
+ */
+export class ChangeConflict extends Error {}
+
+/** What a read fetched with queued changes made on it, and the first that no longer applies. */
+export type Replayed<State, C> = { entity: State; stopped?: { record: C; reason: string } };
+
+/**
+ * Replays `changes`, oldest first, stopping at the first that no longer applies. `begin` copies
+ * what a read fetched and returns the copy, which `apply` changes in place: nothing is copied for
+ * each change. `apply` throws `ChangeConflict` for a change that does not apply. A batch may have
+ * written a part of itself by then, so the changes before it are made again on another copy.
+ */
+export function replayInPlace<State, C>(
+  changes: readonly C[], begin: () => { entity: State; apply(change: C): void },
+): Replayed<State, C> {
+  let { entity, apply } = begin();
+  for (let [i, record] of changes.entries()) {
+    try {
+      apply(record);
+    } catch (error) {
+      if (!(error instanceof ChangeConflict)) throw error;
+      let before = begin();
+      for (let earlier of changes.slice(0, i)) before.apply(earlier);
+      return { entity: before.entity, stopped: { record, reason: error.message } };
+    }
+  }
+  return { entity };
+}
+
+/** The reason a read shows only some queued changes: the first that no longer applies. */
+export function conflictReason({ record, reason }: { record: { id: number }; reason: string }): string {
+  return `Queued change ${record.id} no longer applies, so it and the changes queued after it are ` +
+    `not shown: ${reason}.`;
 }

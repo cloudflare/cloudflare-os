@@ -1,6 +1,6 @@
-// A stored Google Doc tab read for an edit: what the builders ask of the tab as a whole,
-// answered from stored rows a run at a time, and the piece of it they read. Nothing here
-// remembers anything past the stretch a reading is made for.
+// A stored Google Doc tab read for an edit: what the builders ask of the tab as a whole, answered
+// from stored rows, and the piece of it they read. Nothing here remembers anything past the stretch
+// a reading is made for.
 
 import {
   DocPieceError, DocRunRenderError, markdownHeld, PIECE_NAMES_NOTHING, runId,
@@ -14,11 +14,10 @@ import type { DocTabSnapshot, OwnRange, TabReading } from "./markdown-converter"
 // ---------------------------------------------------------------------------
 
 /**
- * Thrown by a stored reading for what is NOT a refusal of an edit: what storage threw
- * (`cause`), and nothing else: a `DocRunRenderError` and a `DocPieceError` pass as they
- * are. The builders call a reading inside the `try` whose every other throw is
- * a refusal, so whoever holds a stored reading leaves through `unwrapped`, which throws
- * `cause` on. The renderer's own throw on a run stays a `DocRunRenderError`.
+ * Thrown by a stored reading for what is not a refusal of an edit: what storage threw (`cause`). A
+ * `DocRunRenderError` and a `DocPieceError` pass as they are. The builders call a reading inside
+ * the `try` whose every other throw is a refusal, so whoever holds a stored reading leaves through
+ * `unwrapped`, which throws `cause` on.
  */
 export class DocReadingFault extends Error {
   constructor(cause: unknown) {
@@ -28,10 +27,8 @@ export class DocReadingFault extends Error {
 }
 
 /**
- * What `run` answers; where it throws a `DocReadingFault`, its `cause` is thrown in its
- * place, so that a caller above reads what storage threw (`DOC_COPY_UNREADABLE`'s text for
- * a copy that does not read back) and never the wrapper. EVERY function that makes a stored
- * reading runs its body in this.
+ * What `run` answers; where it throws a `DocReadingFault`, its `cause` is thrown in its place.
+ * Every function that makes a stored reading runs its body in this.
  */
 export function unwrapped<T>(run: () => T): T {
   try {
@@ -205,15 +202,11 @@ export type StoredTabReading = TabReading & {
   /** The version read. */
   readonly version: DocVersion;
   /**
-   * The decoded runs of the last piece made, for the model's first slice
-   * (`DocStore.slice`), once; AND THE READING LETS GO OF THAT PIECE: its rendering (the
-   * Markdown and the source map) is remembered no longer, so nothing of it is in hand while
-   * the model runs and the version is stored. Whoever reads the piece after the builders
-   * (a table change's card) takes what it shows BEFORE the edit is made, as strings and
-   * numbers; a piece asked for after this is made again from storage. `undefined` where no
-   * piece was made since. Whoever is done with a piece and has no use for its runs calls
-   * this and drops the answer: `docEditResult` where it finds the result stored, and a
-   * table change's preparation once a new table's number is read.
+   * The decoded runs of the last piece made, for the model's first slice (`DocStore.slice`), once;
+   * and the reading lets go of that piece, so that nothing of it is in hand while the model runs
+   * and the version is stored. Whoever reads the piece after the builders (a table change's card)
+   * takes what it shows before the edit is made; a piece asked for after this is made again from
+   * storage. `undefined` where no piece was made since.
    */
   takeDecoded(): DocPiece["decoded"] | undefined;
 };
@@ -238,23 +231,16 @@ function sameOwn(left: OwnRange, right: OwnRange): boolean {
 }
 
 /**
- * What the builders ask of `version` as a whole, answered from `store`: a scan of stored
- * Markdown a run at a time (`find`), passes over the runs' stored summaries a page at a
- * time (`blank`, `tables`, `tablesShaped`, `numberedAfter`), stored Markdown read backwards
- * a run at a time (`lineBefore`), and the closure of the edit's own elements rendered from
- * the runs that hold it (`piece`). No run is decoded but for a piece. It remembers, for its
- * stretch, its last answer of each kind (a scan's text and place, the tables' totals, a
- * shape's tables, the last piece by its own range), so that a check that asks again reads
- * nothing again. NOTHING IT REMEMBERS GROWS WITH THE TAB'S RUNS: no list of tables,
- * of places or of summaries.
+ * What the builders ask of `version` as a whole, answered from `store`: a scan of its stored
+ * Markdown a run at a time (`find`), passes over the runs' stored summaries, stored Markdown read
+ * backwards a run at a time (`lineBefore`), and the closure of the edit's own elements (`piece`).
+ * It remembers its last answer of each kind, so that a check that asks again reads nothing again,
+ * and nothing that grows with the tab's runs.
  *
- * WHAT A MEMBER HOLDS while it reads: a pass, one page of the version's list and its answer
- * (two numbers, a boolean, at most two table numbers); `find`, the text, the run in hand
- * and at most the run before it, and for a text that overlaps itself past
- * `MAX_SCAN_FOLLOWED` or crowds the scan, the text, its table of prefixes and the run
- * (`prefixScan`); `lineBefore`, one run's
- * Markdown at a time, a statement a run back to the line it answers (behind hundreds of
- * tables, hundreds of statements of two rows).
+ * What a member holds while it reads: a pass, one page of the version's list and its answer;
+ * `find`, the text, the run in hand and at most the run before it, and for a text that overlaps
+ * itself past `MAX_SCAN_FOLLOWED` or crowds the scan, the text, its table of prefixes and the run
+ * (`prefixScan`); `lineBefore`, one run's Markdown at a time.
  * @throws From every member: `DocReadingFault` around what the store throws, but a
  * `DocRunRenderError` and a `DocPieceError`, which pass.
  */

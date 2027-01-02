@@ -18,6 +18,15 @@ import type {
   RestTextElement, RestTextStyle,
 } from "../src/slides-api";
 import type { ThemeColorName } from "../src/slides-read-types";
+import { ChangeConflict } from "../src/queued-changes";
+import { replayQueue, type Deck, type SlidesAction } from "../src/slides-simulation";
+
+/** `deck` with one queued change made on it, in a deck of its own. Throws `ChangeConflict`. */
+export function applyChange(deck: Deck, action: SlidesAction): Deck {
+  let { entity, stopped } = replayQueue(deck, [{ id: 1, action }]);
+  if (stopped) throw new ChangeConflict(stopped.reason);
+  return entity;
+}
 
 /** A run of text, a styled run, or the slide-number AutoText with the content it renders. */
 export type FixtureRun = string | { slideNumber: string } | { content: string; style: RestTextStyle };

@@ -2,41 +2,19 @@
 // the Overseer restores it binds the hook, TestHooks enables it and answers each firing, and Google
 // is the fetch mock below, reached by signed Pub/Sub pushes through the worker's own fetch handler.
 
-import {env} from "cloudflare:workers";
 import {SELF, runDurableObjectAlarm, runInDurableObject} from "cloudflare:test";
-import {SignJWT, exportJWK, generateKeyPair} from "jose";
-import {afterEach, beforeAll, beforeEach, expect, it, vi} from "vitest";
+import {afterEach, beforeEach, expect, it, vi} from "vitest";
 import type {GoogleChatGatekeeperImplProps} from "../../src/chat";
 import type {ChatMessageRaw} from "../../src/chat-api";
 import type {ChatSubscribeOptions} from "../../src/chat-types";
-import type {TestHooks} from "./worker";
-
-const testEnv = env as unknown as {
-  ChatHookDriver: DurableObjectNamespace;
-  GoogleChatGatekeeperImpl: DurableObjectNamespace;
-  TestHooks: DurableObjectNamespace<TestHooks>;
-  UserAccount: DurableObjectNamespace;
-};
+import {connectAccount, json, testEnv} from "./connected-account";
+import {PUSH_URL, pushKeys, pushSigned} from "./signed-push";
 
 // Each test watches a fresh space, so that no other test's hooks share its space driver.
 let SPACE: string;
 let THREAD: string;
-const PUSH_ACCOUNT = "push@test.iam.gserviceaccount.com";
-const PUSH_URL = "http://localhost:8787/gatekeeper/google/pubsub";
 const CREATED = "google.workspace.chat.message.v1.created";
 const BATCH_CREATED = "google.workspace.chat.message.v1.batchCreated";
-
-const json = (value: unknown, status = 200) =>
-  new Response(JSON.stringify(value), {status, headers: {"Content-Type": "application/json"}});
-
-let signingKey: CryptoKey;
-let jwks: unknown;
-
-beforeAll(async () => {
-  const keys = await generateKeyPair("RS256");
-  signingKey = keys.privateKey;
-  jwks = {keys: [{...await exportJWK(keys.publicKey), kid: "test", alg: "RS256", use: "sig"}]};
-});
 
 beforeEach(() => {
   SPACE = `spaces/${crypto.randomUUID().replaceAll("-", "")}`;
@@ -81,7 +59,7 @@ function mockGoogle() {
     const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
     const method = (init.method ?? "GET").toUpperCase();
     const subject = new Headers(init.headers).get("Authorization")?.replace("Bearer token-", "");
-    if (url.href === "https://www.googleapis.com/oauth2/v3/certs") return json(jwks);
+    if (url.href === "https://www.googleapis.com/oauth2/v3/certs") return json(pushKeys);
     if (url.href === "https://oauth2.googleapis.com/revoke" && method === "POST") return new Response(null);
     if (url.href === "https://www.googleapis.com/oauth2/v3/userinfo") return json({sub: subject});
     if (url.href === "https://workspaceevents.googleapis.com/v1/subscriptions" && method === "POST") {
@@ -160,43 +138,31 @@ function chatMessage(sender: string, thread = THREAD): ChatMessageRaw {
 /** One person's Chat connection, its hook subscribed through the restored facet and enabled. */
 async function connect(subject: string, binding: {threadId?: string} = {}, options?: ChatSubscribeOptions) {
   const name = `chat-hooks-${crypto.randomUUID()}`;
-  const userObject = testEnv.UserAccount.get(testEnv.UserAccount.idFromName(name));
-  await runInDurableObject(userObject, (_instance: unknown, state: DurableObjectState) => {
-    state.storage.kv.put("refreshToken", "refresh-token");
+  const token = `token-${subject}`;
+  const userObjectId = await connectAccount(name, token, {
     // Valid for a day, so faking the clock forward to a renewal needs no token refresh.
-    state.storage.kv.put("accessToken", {token: `token-${subject}`, expires: new Date(Date.now() + 24 * 3_600_000)});
+    accessToken: {token, expires: new Date(Date.now() + 24 * 3_600_000)},
   });
   const props: GoogleChatGatekeeperImplProps = {
-    userObjectId: userObject.id.toString(), spaceId: SPACE.slice("spaces/".length), ...binding,
+    userObjectId, spaceId: SPACE.slice("spaces/".length), ...binding,
   };
   const hooks = testEnv.TestHooks.get(testEnv.TestHooks.idFromName(name));
-  const facet = {facetName: `chat-${name}`, id: testEnv.GoogleChatGatekeeperImpl.idFromName(name).toString(), props};
+  const facet = {gatekeeper: "GoogleChatGatekeeperImpl", facetName: `chat-${name}`, props};
   await hooks.chatSubscribe(facet, options);
-  return {hooks, ...facet};
+  return {hooks, facet, props};
 }
 
-async function push(subscriber: string, messages: ChatMessageRaw[], {
-  audience = PUSH_URL, email = PUSH_ACCOUNT,
-}: {audience?: string; email?: string} = {}): Promise<number> {
-  const token = await new SignJWT({email, email_verified: true})
-    .setProtectedHeader({alg: "RS256", kid: "test"})
-    .setIssuer("https://accounts.google.com").setAudience(audience)
-    .setIssuedAt().setExpirationTime("5m")
-    .sign(signingKey);
+async function push(
+    subscriber: string, messages: ChatMessageRaw[], signed?: {audience?: string; email?: string}): Promise<number> {
   const event = messages.length === 1 ? {message: messages[0]} : {messages: messages.map(message => ({message}))};
-  const response = await SELF.fetch(PUSH_URL, {
-    method: "POST",
-    headers: {Authorization: `Bearer ${token}`, "Content-Type": "application/json"},
-    body: JSON.stringify({message: {
-      attributes: {
-        "ce-type": messages.length === 1 ? CREATED : BATCH_CREATED,
-        "ce-source": `//workspaceevents.googleapis.com/subscriptions/${subscriber}`,
-        "ce-subject": `//chat.googleapis.com/${SPACE}`,
-      },
-      data: btoa(JSON.stringify(event)),
-    }}),
-  });
-  return response.status;
+  return await pushSigned({
+    attributes: {
+      "ce-type": messages.length === 1 ? CREATED : BATCH_CREATED,
+      "ce-source": `//workspaceevents.googleapis.com/subscriptions/${subscriber}`,
+      "ce-subject": `//chat.googleapis.com/${SPACE}`,
+    },
+    data: btoa(JSON.stringify(event)),
+  }, signed);
 }
 
 const driver = () => testEnv.ChatHookDriver.get(testEnv.ChatHookDriver.idFromName(SPACE));
@@ -226,7 +192,7 @@ it("delivers each new message from someone else once, and the hook's reply appli
   const delivered = await ada.hooks.readHook();
   expect(delivered.received.map(info => info.id)).toEqual([fromBob.name]);
   expect(delivered.submissions).toHaveLength(1);
-  await ada.hooks.chatApplyAction(ada.facetName, ada.id, ada.props, delivered.submissions[0].actionId);
+  await ada.hooks.applyAction(ada.facet, delivered.submissions[0].actionId);
   expect(google.posted).toEqual([{text: "On it.", thread: {name: THREAD}}]);
 
   await ada.hooks.chatDisableHook();
@@ -254,7 +220,7 @@ it("delivers the account's Google Chat posts only to hooks that ask, never what 
 
   // Google reports the hook's applied reply, posted as Ada, to her subscription as it does any new
   // message. Bob's post through his own connection is named the same way, but is not hers.
-  await own.hooks.chatApplyAction(own.facetName, own.id, own.props, submissions[0].actionId);
+  await own.hooks.applyAction(own.facet, submissions[0].actionId);
   const reply = google.messages.get(`${SPACE}/messages/posted`)!;
   const bobs = {...chatMessage("bob"), clientAssignedMessageId: `client-${crypto.randomUUID()}`};
   google.messages.set(bobs.name!, bobs);
@@ -298,7 +264,7 @@ it("lets a hook answer through the conversation it watches, where messages have 
   await deliver();
 
   const {submissions} = await ada.hooks.readHook();
-  await ada.hooks.chatApplyAction(ada.facetName, ada.id, ada.props, submissions[0].actionId);
+  await ada.hooks.applyAction(ada.facet, submissions[0].actionId);
   expect(google.posted).toEqual([{text: "On it."}]);
 });
 

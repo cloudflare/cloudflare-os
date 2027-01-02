@@ -4,7 +4,9 @@
 // reading answers of the tab as a whole; nothing mutates its input.
 
 import type { DocsLocation, GoogleDocsRequest, TableCellLocation, TextStyle } from "./docs-api";
-import { atGraphemeBoundary, isGoogleDocsStrippedCharacter, joinsGraphemes } from "./docs-content";
+import {
+  atGraphemeBoundary, commonPrefix, commonSuffix, isGoogleDocsStrippedCharacter, joinsGraphemes,
+} from "./docs-content";
 import {
   addRequest, canonicalizeMarkdownReplacement, canonicalLinkDestination, cellLinkDestination,
   computeReplaceOperations, docsLinkForDestination, isBlankDocTab, isSafeTableLink, lineStart,
@@ -29,7 +31,7 @@ export const MAX_TABLE_COLUMNS = 20;
  * The most cells one new row or column may hold. Filling new cells takes longer the larger
  * their table, and a change has to reach Google Docs as one batch that answers in time.
  */
-export const MAX_NEW_LINE_CELLS = 500;
+const MAX_NEW_LINE_CELLS = 500;
 
 /** The most requests one replacement of the text of table cells may send, for the same reason. */
 export const MAX_TABLE_TEXT_REQUESTS = 8_000;
@@ -360,11 +362,10 @@ function tablePlace(render: DocTabSnapshot, number: number, ref: TableRef, op: s
 }
 
 /**
- * The place, among the rendering's tables, of the one table of the rendering's tab that reads
- * the same as a reference recorded. Throws when none does, when more than one does, or when
- * the one that does no longer reads exactly as recorded, its look aside. The two halves a
- * change's builder makes apart (`tableNumbered` of the tab, then `tablePlace` in the piece
- * around that table), composed on one rendering, which tests hold: nothing that reads or
+ * The place, among the rendering's tables, of the one table of the rendering's tab that reads the
+ * same as a reference recorded. Throws when none does, when more than one does, or when the one
+ * that does no longer reads exactly as recorded, its look aside. Tests hold the two halves a
+ * change's builder makes apart (`tableNumbered`, then `tablePlace`) to it: nothing that reads or
  * edits a document calls it.
  */
 export function resolveTable(render: DocTabSnapshot, ref: TableRef, op: string): number {
@@ -1030,14 +1031,10 @@ function newTableIndex(place: NewTablePlace, after: string | undefined): number 
 }
 
 /**
- * The number, from 0, the table `change` adds has in the tab `tab` reads once it is added:
- * the tables before the piece its place is found in, and the piece's tables that start at
- * or before the index it is inserted at. THE ONE PLACE an inserted table's number is made.
- * Asked once the edit is made (its refusals are the edit's, thrown before): the reading
- * answers the piece it remembers, or makes it again where the edit let go of it, which
- * decodes and renders the closure's runs a second time after one more pass over the
- * summaries to the piece's place; the anchor's place is the reading's to remember, so no
- * Markdown is scanned again.
+ * The number, from 0, the table `change` adds has in the tab `tab` reads once it is added: the
+ * tables before the piece its place is found in, and the piece's tables that start at or before the
+ * index it is inserted at. Asked once the edit is made: the reading makes the piece again where the
+ * edit let go of it.
  */
 export function insertedTableNumber(
   tab: TabReading, change: Extract<TableChange, { type: "insertTable" }>,
@@ -1520,12 +1517,10 @@ function existingTableRequests(
 }
 
 /**
- * The requests that make `change` in the tab `tab` reads, with the piece they were built
- * from: the table a change names, or the place a new one goes, is found in the tab as a
- * whole, the piece around it is asked of the reading, and every check and request is made
- * on that piece. `piece` is the rendering the reading answered (its `part` says where it
- * stands): whoever makes an edit of the requests checks them against it (`pieceOverreach`).
- * Throws the refusal of a change the tab cannot take.
+ * The requests that make `change` in the tab `tab` reads, with the piece they were built from.
+ * `piece` is the rendering the reading answered (its `part` says where it stands): whoever makes an
+ * edit of the requests checks them against it (`pieceOverreach`). Throws the refusal of a change
+ * the tab cannot take.
  */
 export function tabTableChangeRequests(tab: TabReading, change: TableChange): {
   readonly requests: GoogleDocsRequest[];
@@ -1573,39 +1568,6 @@ export type ReplacementPath =
    * the form a read gives, and the rest are refused with `besideTableRefusal(side)`.
    */
   | { kind: "beside"; side: "before" | "after" | "around" };
-
-function isHighSurrogate(code: number): boolean {
-  return code >= 0xd800 && code <= 0xdbff;
-}
-
-function isLowSurrogate(code: number): boolean {
-  return code >= 0xdc00 && code <= 0xdfff;
-}
-
-/** The length of the common prefix of two texts that splits no surrogate pair. */
-export function commonPrefix(left: string, right: string): number {
-  let shortest = Math.min(left.length, right.length);
-  let prefix = 0;
-  while (prefix < shortest && left.charCodeAt(prefix) === right.charCodeAt(prefix)) prefix++;
-  while (prefix > 0 && isHighSurrogate(left.charCodeAt(prefix - 1))) prefix--;
-  return prefix;
-}
-
-/**
- * The length of the common suffix of two texts that reaches no further back than `from` in
- * either and splits no surrogate pair: two emoji can share a surrogate, and Google refuses to
- * delete or insert half of a pair.
- */
-export function commonSuffix(left: string, right: string, from: number): number {
-  let longest = Math.min(left.length, right.length) - from;
-  let suffix = 0;
-  while (suffix < longest &&
-      left.charCodeAt(left.length - 1 - suffix) === right.charCodeAt(right.length - 1 - suffix)) {
-    suffix++;
-  }
-  while (suffix > 0 && isLowSurrogate(left.charCodeAt(left.length - suffix))) suffix--;
-  return suffix;
-}
 
 /**
  * The lengths of the common prefix of two texts and of the common suffix of what remains,

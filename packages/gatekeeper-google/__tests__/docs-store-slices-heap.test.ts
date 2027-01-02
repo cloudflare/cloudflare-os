@@ -1,17 +1,16 @@
 // Whether the model follows a stored Google Doc tab kept under another digest of the code: the
 // store asks it run by run, one run in hand at a time, and its record says it from then on.
 
-import { createSimulationStore } from "@gadgets/gatekeeper-kit/simulation-store";
 import { describe, expect, it } from "vitest";
 import type { GoogleDocsTab } from "../src/docs-api";
-import { hasModelFootnotes, hasModelIndexes, unindexedTabRefusal } from "../src/docs-model";
-import { docTabReducer, type QueuedDocRecord } from "../src/docs-replay";
+import { hasModelFootnotes, hasModelIndexes } from "../src/docs-model";
 import type { RunSizes } from "../src/docs-runs";
-import { DocStore, docStoreCost, type DocVersion } from "../src/docs-store";
-import { MARKDOWN_RENDERING_VERSION } from "../src/markdown-converter";
+import { DocStore, docStoreCost } from "../src/docs-store";
 import { BULLET_LIST, buildTab, footnote, item, para } from "./doc-fixture";
 import { fakeDocStorage, type FakeDocStorage } from "./doc-store-fake";
-import { RUNS_OF_THREE, scenarioBase, under, wholeTabsFetched } from "./doc-store-scenarios";
+import {
+  appendRefusals, RUNS_OF_THREE, scenarioBase, under, UNINDEXED, wholeTabsFetched,
+} from "./doc-store-scenarios";
 import { linesTab } from "./docs-fetched-corpus";
 import { asFetched } from "./docs-store-slice-shadow";
 
@@ -19,16 +18,6 @@ import { asFetched } from "./docs-store-slice-shadow";
 const ONE_EACH: RunSizes = { ...RUNS_OF_THREE, elements: 1 };
 
 describe("whether the model follows a version of another digest", () => {
-  const append = (tabId: string): QueuedDocRecord => ({
-    id: 1,
-    action: { type: "appendText", markdown: "More", tabId, markdownVersion: MARKDOWN_RENDERING_VERSION },
-  });
-  /** What a replay refuses an append to `version` with, where it does. */
-  const refusalOf = (store: DocStore, version: DocVersion) =>
-    createSimulationStore(docTabReducer(store)).fold(version.tabId, version, [append(version.tabId)])
-      .refused.map(({ refusal }) => refusal);
-  const UNINDEXED = [{ reason: unindexedTabRefusal("appendText").message, unindexed: true }];
-
   /** `tab` kept under another digest and asked of the default store twice, the walk's cost held. */
   function asked(tab: GoogleDocsTab, sizes: RunSizes) {
     let storage = fakeDocStorage();
@@ -137,7 +126,7 @@ describe("whether the model follows a version of another digest", () => {
       expect(answer, String(numbers)).toBe(unindexed);
       expect(answer, String(numbers)).toBe(!hasModelFootnotes(tab));
       // The text of the refusal as it is, where the tab takes no edit.
-      expect(refusalOf(store, base), String(numbers)).toEqual(unindexed ? UNINDEXED : []);
+      expect(appendRefusals(store, base), String(numbers)).toEqual(unindexed ? UNINDEXED : []);
     }
   });
 });

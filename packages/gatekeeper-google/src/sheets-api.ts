@@ -4,11 +4,12 @@ import type {
   SpreadsheetValueMode,
 } from "./sheets-read-types";
 import { AccessTokenProvider, fetchWithAuthRetry } from "./auth-retry";
+import { postJson, sendBatchUpdate } from "./batch-update";
 import { GoogleApiError, readGoogleJson } from "./google-response";
 import { combinedDrawing, DRAWING_FIELDS, THEME_FIELDS, type RestDrawing } from "./sheets-drawing";
 import {
   baseFormats, baseSizes, colorStyle, DEFAULT_COLUMN_WIDTH, DEFAULT_ROW_HEIGHT, FORMAT_AREAS_READ_FIELDS,
-  FORMAT_LINES_READ_FIELDS, FORMAT_READ_FIELDS,
+  FORMAT_LINES_READ_FIELDS, FORMAT_READ_FIELDS, rectOf,
   type BaseFormats, type BaseSizes, type RestFormatSheet, type RestGridRange,
 } from "./sheets-format";
 import {
@@ -116,19 +117,12 @@ export type SpreadsheetMetadata = Omit<SpreadsheetInfo, "sheets"> & {
   protectedRanges: SheetProtection[];
 };
 
-/** A `batchUpdate` Google answered with a 4xx status, so it applied none of the requests. */
-export class SheetsWriteRefused extends Error {
-  constructor(readonly status: number) {
-    super(`Google Sheets refused the update [http=${status}]`);
-  }
-}
-
 /**
  * Checks the ranges a read asks for: 1 to 20 bounded A1 ranges, of at most 50,000 cells in all.
  * Throws `Error`.
  */
 export function validateRanges(ranges: string[]): ValidatedRange[] {
-  if (!Array.isArray(ranges) || ranges.length === 0 || ranges.length > MAX_RANGES) {
+  if (ranges.length === 0 || ranges.length > MAX_RANGES) {
     throw new Error(`readRanges requires between 1 and ${MAX_RANGES} ranges.`);
   }
   let validated = ranges.map(validateRange);
@@ -151,14 +145,9 @@ export function parseFormatRange(range: string): { sheet?: string; rect: Rect } 
   return parsed;
 }
 
-function valueRenderOption(mode: SpreadsheetValueMode | undefined): string {
-  switch (mode ?? "formatted") {
-    case "formatted": return "FORMATTED_VALUE";
-    case "raw": return "UNFORMATTED_VALUE";
-    case "formula": return "FORMULA";
-    default: throw new Error(`Unknown Google Sheets value mode: ${String(mode)}`);
-  }
-}
+const VALUE_RENDER_OPTIONS: Record<SpreadsheetValueMode, string> = {
+  formatted: "FORMATTED_VALUE", raw: "UNFORMATTED_VALUE", formula: "FORMULA",
+};
 
 function normalizeCell(value: unknown): SpreadsheetCellValue {
   if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
@@ -206,13 +195,10 @@ function spreadsheetInfo(result: RestSpreadsheet): SpreadsheetInfo {
   };
 }
 
-// A merge's cells. Google bounds every merge.
-function mergeOf(range: RestGridRange): Rect {
-  return {
-    startRow: range.startRowIndex ?? 0, endRow: range.endRowIndex ?? 0,
-    startColumn: range.startColumnIndex ?? 0, endColumn: range.endColumnIndex ?? 0,
-  };
-}
+// A merge's cells. Google sends both ends of every merge, where a protected range leaves out an end it
+// does not bound, so one without an end is read as covering no cells: it has no name to give.
+const mergeOf = (merge: RestGridRange): Rect =>
+  rectOf({ ...merge, endRowIndex: merge.endRowIndex ?? 0, endColumnIndex: merge.endColumnIndex ?? 0 });
 
 // `metadata` with the merges `merges` holds for its sheets, by sheet ID.
 function withMergesOf(
@@ -230,15 +216,7 @@ function withMergesOf(
 
 // A range with no bounds covers the whole sheet it is listed under.
 function areaOf(range: RestGridRange | undefined, sheetId: number): SheetArea {
-  return {
-    sheetId: range?.sheetId ?? sheetId,
-    rect: {
-      startRow: range?.startRowIndex ?? 0,
-      endRow: range?.endRowIndex ?? Infinity,
-      startColumn: range?.startColumnIndex ?? 0,
-      endColumn: range?.endColumnIndex ?? Infinity,
-    },
-  };
+  return { sheetId: range?.sheetId ?? sheetId, rect: rectOf(range) };
 }
 
 // Whether Google's echo of a data filter's `GridRange`, which leaves out its zero fields, is
@@ -304,6 +282,33 @@ function urlsWithin(url: URL, name: string, values: readonly string[], length: n
   }, []);
 }
 
+/**
+ * The URL of a read of a spreadsheet. It asks for compact JSON: Google indents an answer
+ * otherwise, and the indentation is fetched, held as text and counted against the response cap.
+ */
+function readUrl(spreadsheetId: string, path: string, params: string[][]): URL {
+  let url = new URL(`${API_BASE}/${encodeURIComponent(spreadsheetId)}${path}`);
+  url.search = new URLSearchParams([...params, ["prettyPrint", "false"]]).toString();
+  return url;
+}
+
+const areaFilters = (areas: readonly SheetArea[]) =>
+  areas.map(({ sheetId, rect }) => ({ gridRange: gridRange(sheetId, rect) }));
+
+/**
+ * Whether `sheets` hold data starting where each of `areas` does. Google gives each range's cells
+ * a position, and answers them in any order.
+ */
+function answersAll(
+  areas: readonly SheetArea[],
+  sheets?: readonly { properties?: { sheetId?: number }; data?: { startRow?: number; startColumn?: number }[] }[],
+): boolean {
+  let starts = new Set((sheets ?? []).flatMap(({ properties, data }) =>
+    (data ?? []).map(({ startRow, startColumn }) =>
+      `${properties?.sheetId ?? 0}:${startRow ?? 0}:${startColumn ?? 0}`)));
+  return areas.every(({ sheetId, rect }) => starts.has(`${sheetId}:${rect.startRow}:${rect.startColumn}`));
+}
+
 /** The Google Sheets API, as far as the gatekeeper uses it. */
 export class GoogleSheetsApi {
   // The token Google refused a drawing by grid range: the refusal costs each drawing a round
@@ -312,13 +317,13 @@ export class GoogleSheetsApi {
 
   constructor(private getAccessToken: AccessTokenProvider) {}
 
-  async #request<T>(url: URL, operation: string, init: RequestInit = {}): Promise<T> {
+  // A read, POSTed when it has a `body`: however it is sent, it can be sent again.
+  async #read<T>(url: URL, operation: string, body?: object, maxBytes = MAX_RESPONSE_BYTES): Promise<T> {
     let response = await fetchWithAuthRetry(
-      url.toString(), init, this.getAccessToken, { timeoutMs: REQUEST_TIMEOUT_MS },
+      url.toString(), body ? postJson(body) : {}, this.getAccessToken,
+      { timeoutMs: REQUEST_TIMEOUT_MS, idempotent: true },
     );
-    return readGoogleJson<T>(response, {
-      provider: "Google Sheets", operation, maxBytes: MAX_RESPONSE_BYTES,
-    });
+    return readGoogleJson<T>(response, { provider: "Google Sheets", operation, maxBytes });
   }
 
   /** Create a spreadsheet titled `title` in the caller's My Drive, holding one empty sheet. */
@@ -326,13 +331,12 @@ export class GoogleSheetsApi {
     let url = new URL(API_BASE);
     url.searchParams.set("fields", "spreadsheetId");
     let { sheetId, title: sheetTitle, rowCount, columnCount } = BLANK_SHEET;
-    let { spreadsheetId } = await this.#request<{ spreadsheetId?: unknown }>(url, "create spreadsheet", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        properties: { title },
-        sheets: [{ properties: { sheetId, title: sheetTitle, gridProperties: { rowCount, columnCount } } }],
-      }),
+    let response = await fetchWithAuthRetry(url.toString(), postJson({
+      properties: { title },
+      sheets: [{ properties: { sheetId, title: sheetTitle, gridProperties: { rowCount, columnCount } } }],
+    }), this.getAccessToken, { timeoutMs: REQUEST_TIMEOUT_MS });
+    let { spreadsheetId } = await readGoogleJson<{ spreadsheetId?: unknown }>(response, {
+      provider: "Google Sheets", operation: "create spreadsheet", maxBytes: MAX_RESPONSE_BYTES,
     });
     if (typeof spreadsheetId !== "string" || spreadsheetId.length === 0) {
       throw new Error("Google Sheets returned no spreadsheet ID");
@@ -341,12 +345,8 @@ export class GoogleSheetsApi {
   }
 
   async getSpreadsheet(spreadsheetId: string): Promise<SpreadsheetInfo> {
-    let url = new URL(`${API_BASE}/${encodeURIComponent(spreadsheetId)}`);
-    url.searchParams.set("fields", `${SPREADSHEET_FIELDS},sheets(${SHEET_PROPERTIES_FIELDS})`);
-    // Every read asks for compact JSON: Google indents an answer otherwise, and the indentation is
-    // fetched, held as text and counted against the response cap.
-    url.searchParams.set("prettyPrint", "false");
-    return spreadsheetInfo(await this.#request<RestSpreadsheet>(url, "get spreadsheet"));
+    let url = readUrl(spreadsheetId, "", [["fields", `${SPREADSHEET_FIELDS},sheets(${SHEET_PROPERTIES_FIELDS})`]]);
+    return spreadsheetInfo(await this.#read<RestSpreadsheet>(url, "get spreadsheet"));
   }
 
   /**
@@ -354,10 +354,9 @@ export class GoogleSheetsApi {
    * merges, which only `getMerges` reads, for the sheets a caller needs.
    */
   async getMetadata(spreadsheetId: string): Promise<SpreadsheetMetadata> {
-    let url = new URL(`${API_BASE}/${encodeURIComponent(spreadsheetId)}`);
-    url.searchParams.set("fields", `${SPREADSHEET_FIELDS},sheets(${SHEET_PROPERTIES_FIELDS},${PROTECTED_RANGE_FIELDS})`);
-    url.searchParams.set("prettyPrint", "false");
-    let result = await this.#request<RestSpreadsheet>(url, "get spreadsheet metadata");
+    let url = readUrl(spreadsheetId, "", [
+      ["fields", `${SPREADSHEET_FIELDS},sheets(${SHEET_PROPERTIES_FIELDS},${PROTECTED_RANGE_FIELDS})`]]);
+    let result = await this.#read<RestSpreadsheet>(url, "get spreadsheet metadata");
     let protectedRanges = (result.sheets ?? []).flatMap(sheet => {
       let sheetId = sheet.properties?.sheetId;
       if (sheetId === undefined) return [];
@@ -406,30 +405,24 @@ export class GoogleSheetsApi {
    * `spreadsheets:getByDataFilter`; with no IDs nothing is read. That request needs a grant that may
    * edit the spreadsheet, so where Google refuses it for the grant (403), as for an account that has
    * lost its write grant but can still read, the merges of every sheet are read with
-   * `spreadsheets.get` instead, as main reads them. Throws `Error` when Google's list of them is
-   * over 5 MiB.
+   * `spreadsheets.get` instead. Throws `Error` when Google's list of them is over 5 MiB.
    */
   async getMerges(spreadsheetId: string, sheetIds: readonly number[]): Promise<Map<number, Rect[]>> {
     let ids = [...new Set(sheetIds)];
     if (ids.length === 0) return new Map();
-    let url = new URL(`${API_BASE}/${encodeURIComponent(spreadsheetId)}:getByDataFilter`);
-    url.searchParams.set("fields", MERGE_FIELDS);
-    url.searchParams.set("prettyPrint", "false");
+    let fields = [["fields", MERGE_FIELDS]];
     let merges: Map<number, Rect[]>;
     try {
-      merges = await this.#readMerges(url, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ dataFilters: ids.map(sheetId => ({ gridRange: { sheetId } })), includeGridData: false }),
-      }, "The sheets the changes act on hold more merged cells than can be read at once: Google's list of " +
+      merges = await this.#readMerges(
+        readUrl(spreadsheetId, ":getByDataFilter", fields),
+        "The sheets the changes act on hold more merged cells than can be read at once: Google's list of " +
         "them is over 5 MiB, so the changes cannot be checked against them. Unmerge cells on those sheets " +
-        "in Google Sheets, or change other sheets.");
+        "in Google Sheets, or change other sheets.",
+        { dataFilters: ids.map(sheetId => ({ gridRange: { sheetId } })), includeGridData: false });
     } catch (error) {
       if (!(error instanceof GoogleApiError && error.httpStatus === 403)) throw error;
-      let all = new URL(`${API_BASE}/${encodeURIComponent(spreadsheetId)}`);
-      all.searchParams.set("fields", MERGE_FIELDS);
-      all.searchParams.set("prettyPrint", "false");
-      merges = await this.#readMerges(all, {}, "The spreadsheet holds more merged cells than can be read at once " +
+      merges = await this.#readMerges(
+        readUrl(spreadsheetId, "", fields), "The spreadsheet holds more merged cells than can be read at once " +
         "without a grant that may edit it: Google's list of them is over 5 MiB. Reconnect the account with " +
         "edit access, or unmerge cells in Google Sheets.");
     }
@@ -438,17 +431,10 @@ export class GoogleSheetsApi {
 
   // The merges a `MERGE_FIELDS` read answers, by sheet ID, of each sheet that has any, failing with
   // `tooMany` when Google's answer is over 5 MiB.
-  async #readMerges(url: URL, init: RequestInit, tooMany: string): Promise<Map<number, Rect[]>> {
-    let response = await fetchWithAuthRetry(
-      url.toString(), init,
-      // A read, however it is sent.
-      this.getAccessToken, { timeoutMs: REQUEST_TIMEOUT_MS, idempotent: true },
-    );
+  async #readMerges(url: URL, tooMany: string, body?: object): Promise<Map<number, Rect[]>> {
     let result: { sheets?: RestMergeSheet[] };
     try {
-      result = await readGoogleJson(response, {
-        provider: "Google Sheets", operation: "read merges", maxBytes: MAX_RESPONSE_BYTES,
-      });
+      result = await this.#read(url, "read merges", body);
     } catch (error) {
       if (!(error instanceof Error && error.cause instanceof ResponseTooLargeError)) throw error;
       throw new Error(tooMany, { cause: error });
@@ -460,20 +446,16 @@ export class GoogleSheetsApi {
   async readRanges(
     spreadsheetId: string,
     ranges: string[],
-    valueMode?: SpreadsheetValueMode,
+    valueMode: SpreadsheetValueMode = "formatted",
   ): Promise<SpreadsheetRange[]> {
     let validated = validateRanges(ranges);
-    let url = new URL(`${API_BASE}/${encodeURIComponent(spreadsheetId)}/values:batchGet`);
-    for (let range of validated) url.searchParams.append("ranges", range.range);
-    url.searchParams.set("majorDimension", "ROWS");
-    url.searchParams.set("valueRenderOption", valueRenderOption(valueMode));
-    if (valueMode === "raw") url.searchParams.set("dateTimeRenderOption", "SERIAL_NUMBER");
-    url.searchParams.set("prettyPrint", "false");
-
-    let result = await this.#request<{ valueRanges?: RestValueRange[] }>(
-      url,
-      "read ranges",
-    );
+    let url = readUrl(spreadsheetId, "/values:batchGet", [
+      ...validated.map(({ range }) => ["ranges", range]),
+      ["majorDimension", "ROWS"],
+      ["valueRenderOption", VALUE_RENDER_OPTIONS[valueMode]],
+      ...(valueMode === "raw" ? [["dateTimeRenderOption", "SERIAL_NUMBER"]] : []),
+    ]);
+    let result = await this.#read<{ valueRanges?: RestValueRange[] }>(url, "read ranges");
     let returned = result.valueRanges ?? [];
     return validated.map((range, index) => normalizeRange(returned[index] ?? {}, range));
   }
@@ -489,37 +471,11 @@ export class GoogleSheetsApi {
     spreadsheetId: string, areas: readonly SheetArea[],
   ): Promise<EnteredValue[][][]> {
     if (areas.length === 0) return [];
-    let url = new URL(`${API_BASE}/${encodeURIComponent(spreadsheetId)}:getByDataFilter`);
-    url.searchParams.set("fields", ENTERED_FIELDS);
-    url.searchParams.set("prettyPrint", "false");
-    let response = await fetchWithAuthRetry(
-      url.toString(),
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          dataFilters: areas.map(({ sheetId, rect }) => ({
-            gridRange: {
-              sheetId,
-              startRowIndex: rect.startRow,
-              endRowIndex: rect.endRow,
-              startColumnIndex: rect.startColumn,
-              endColumnIndex: rect.endColumn,
-            },
-          })),
-          includeGridData: true,
-        }),
-      },
-      // A read, however it is sent.
-      this.getAccessToken, { timeoutMs: REQUEST_TIMEOUT_MS, idempotent: true },
-    );
-    let result = await readGoogleJson<{ sheets?: RestGridSheet[] }>(response, {
-      provider: "Google Sheets", operation: "read entered values", maxBytes: MAX_RESPONSE_BYTES,
-    });
-    // Each range's cells are placed by the position Google gives them, whichever order they come
-    // in, so a range is answered when its sheet holds data starting where it does. A returned cell
-    // is written straight into every range that holds its position, a later block's over an
-    // earlier one's; a cell Google trims from the end of a row or range stays blank.
+    let result = await this.#read<{ sheets?: RestGridSheet[] }>(
+      readUrl(spreadsheetId, ":getByDataFilter", [["fields", ENTERED_FIELDS]]), "read entered values",
+      { dataFilters: areaFilters(areas), includeGridData: true });
+    // A returned cell is written straight into every range that holds its position, a later block's
+    // over an earlier one's; a cell Google trims from the end of a row or range stays blank.
     let padded = areas.map(({ rect }) =>
       Array.from({ length: rect.endRow - rect.startRow }, () =>
         Array.from({ length: rect.endColumn - rect.startColumn }, (): EnteredValue => null)));
@@ -538,12 +494,10 @@ export class GoogleSheetsApi {
         }
       }
     });
-    let starts = new Set<string>();
     for (let sheet of result.sheets ?? []) {
       let sheetId = sheet.properties?.sheetId ?? 0;
       let tiles = tilesOn.get(sheetId);
       for (let { startRow = 0, startColumn = 0, rowData } of sheet.data ?? []) {
-        starts.add(`${sheetId}:${startRow}:${startColumn}`);
         rowData?.forEach((row, r) => row.values?.forEach((cell, c) => {
           // Converted wherever it lies: a value of a kind this cannot hold is refused, not dropped.
           let value = enteredValue(cell.userEnteredValue);
@@ -557,11 +511,9 @@ export class GoogleSheetsApi {
         }));
       }
     }
-    areas.forEach(({ sheetId, rect }) => {
-      if (!starts.has(`${sheetId}:${rect.startRow}:${rect.startColumn}`)) {
-        throw new Error("Google Sheets did not return every range it was asked for.");
-      }
-    });
+    if (!answersAll(areas, result.sheets)) {
+      throw new Error("Google Sheets did not return every range it was asked for.");
+    }
     return padded;
   }
 
@@ -575,35 +527,14 @@ export class GoogleSheetsApi {
     spreadsheetId: string, areas: readonly SheetArea[], valueMode: SpreadsheetValueMode,
   ): Promise<SpreadsheetCellValue[][][]> {
     if (areas.length === 0) return [];
-    let url = new URL(
-      `${API_BASE}/${encodeURIComponent(spreadsheetId)}/values:batchGetByDataFilter`);
-    url.searchParams.set("prettyPrint", "false");
-    let response = await fetchWithAuthRetry(
-      url.toString(),
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          dataFilters: areas.map(({ sheetId, rect }) => ({
-            gridRange: {
-              sheetId,
-              startRowIndex: rect.startRow,
-              endRowIndex: rect.endRow,
-              startColumnIndex: rect.startColumn,
-              endColumnIndex: rect.endColumn,
-            },
-          })),
-          majorDimension: "ROWS",
-          valueRenderOption: valueRenderOption(valueMode),
-          ...(valueMode === "raw" ? { dateTimeRenderOption: "SERIAL_NUMBER" } : {}),
-        }),
-      },
-      // A read, however it is sent.
-      this.getAccessToken, { timeoutMs: REQUEST_TIMEOUT_MS, idempotent: true },
-    );
-    let result = await readGoogleJson<{
+    let result = await this.#read<{
       valueRanges?: { valueRange?: RestValueRange; dataFilters?: { gridRange?: RestGridRange }[] }[];
-    }>(response, { provider: "Google Sheets", operation: "read cells", maxBytes: MAX_RESPONSE_BYTES });
+    }>(readUrl(spreadsheetId, "/values:batchGetByDataFilter", []), "read cells", {
+      dataFilters: areaFilters(areas),
+      majorDimension: "ROWS",
+      valueRenderOption: VALUE_RENDER_OPTIONS[valueMode],
+      ...(valueMode === "raw" ? { dateTimeRenderOption: "SERIAL_NUMBER" } : {}),
+    });
     // Google answers in an order of its own, so each answer is found by the filter it echoes.
     let returned = result.valueRanges ?? [];
     return areas.map(area => {
@@ -622,12 +553,8 @@ export class GoogleSheetsApi {
    */
   async readFormats(spreadsheetId: string, range: string): Promise<SpreadsheetFormats> {
     let { sheet: name, rect } = parseFormatRange(range);
-    let url = new URL(`${API_BASE}/${encodeURIComponent(spreadsheetId)}`);
-    url.searchParams.append("ranges", range);
-    url.searchParams.set("fields", FORMAT_READ_FIELDS);
-    // Each colour comes back in two forms, so a pretty-printed answer reaches the size cap early.
-    url.searchParams.set("prettyPrint", "false");
-    let result = await this.#request<{ sheets?: RestFormatSheet[] }>(url, "read formats");
+    let url = readUrl(spreadsheetId, "", [["ranges", range], ["fields", FORMAT_READ_FIELDS]]);
+    let result = await this.#read<{ sheets?: RestFormatSheet[] }>(url, "read formats");
     let sheets = (result.sheets ?? []).map(sheet => ({
       sheet,
       title: sheet.properties?.title ?? "",
@@ -672,36 +599,11 @@ export class GoogleSheetsApi {
     spreadsheetId: string, areas: readonly SheetArea[], { linesOnly = false } = {},
   ): Promise<{ formats: BaseFormats; sizes: BaseSizes }> {
     if (areas.length === 0) return { formats: () => null, sizes: () => null };
-    let url = new URL(`${API_BASE}/${encodeURIComponent(spreadsheetId)}:getByDataFilter`);
-    url.searchParams.set("fields", linesOnly ? FORMAT_LINES_READ_FIELDS : FORMAT_AREAS_READ_FIELDS);
-    // Each colour comes back in two forms, so a pretty-printed answer reaches the size cap early.
-    url.searchParams.set("prettyPrint", "false");
-    let response = await fetchWithAuthRetry(
-      url.toString(),
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          dataFilters: areas.map(({ sheetId, rect }) => ({
-            gridRange: {
-              sheetId,
-              startRowIndex: rect.startRow,
-              endRowIndex: rect.endRow,
-              startColumnIndex: rect.startColumn,
-              endColumnIndex: rect.endColumn,
-            },
-          })),
-          includeGridData: true,
-        }),
-      },
-      // A read, however it is sent.
-      this.getAccessToken, { timeoutMs: REQUEST_TIMEOUT_MS, idempotent: true },
-    );
+    let fields = linesOnly ? FORMAT_LINES_READ_FIELDS : FORMAT_AREAS_READ_FIELDS;
     let result: { sheets?: RestFormatSheet[] };
     try {
-      result = await readGoogleJson<{ sheets?: RestFormatSheet[] }>(response, {
-        provider: "Google Sheets", operation: "read formats", maxBytes: MAX_RESPONSE_BYTES,
-      });
+      result = await this.#read(readUrl(spreadsheetId, ":getByDataFilter", [["fields", fields]]), "read formats",
+        { dataFilters: areaFilters(areas), includeGridData: true });
     } catch (error) {
       // Line sizes alone are read beside cells that are all a queued change's: where the grant
       // may only read, they are left unknown, and the cells show as pending, as with no read.
@@ -711,12 +613,7 @@ export class GoogleSheetsApi {
       throw error;
     }
     let sheets = result.sheets ?? [];
-    // Each range's cells are placed by the position Google gives them, whichever order they come
-    // in, so a range is answered when its sheet holds data starting where it does.
-    let answered = areas.every(({ sheetId, rect }) => sheets.some(sheet =>
-      (sheet.properties?.sheetId ?? 0) === sheetId && (sheet.data ?? []).some(data =>
-        (data.startRow ?? 0) === rect.startRow && (data.startColumn ?? 0) === rect.startColumn)));
-    if (!answered) throw new Error("Google Sheets did not return every range it was asked for.");
+    if (!answersAll(areas, sheets)) throw new Error("Google Sheets did not return every range it was asked for.");
     return { formats: baseFormats(sheets), sizes: baseSizes(sheets) };
   }
 
@@ -736,14 +633,9 @@ export class GoogleSheetsApi {
   async readDrawing(
     spreadsheetId: string, areas: readonly SheetArea[], sheets: readonly SpreadsheetSheetInfo[],
   ): Promise<RestDrawing> {
-    let url = (fields: string, path = "") => {
-      let made = new URL(`${API_BASE}/${encodeURIComponent(spreadsheetId)}${path}`);
-      made.searchParams.set("fields", fields);
-      made.searchParams.set("prettyPrint", "false");
-      return made;
-    };
+    let read = (url: URL, body?: object) => this.#read<RestDrawing>(url, "read drawing", body, MAX_DRAWING_BYTES);
     // With no range Google would return every sheet whole: then only the theme is asked for.
-    if (areas.length === 0) return this.#drawingRead(url(THEME_FIELDS));
+    if (areas.length === 0) return read(readUrl(spreadsheetId, "", [["fields", THEME_FIELDS]]));
     if (areas.some(({ sheetId }) => sheetId !== areas[0].sheetId)) throw new Error("A drawing is read of one sheet.");
     // A range Google cannot find is of a sheet renamed, cut short or deleted since it was listed.
     let changed = (cause?: unknown) =>
@@ -759,50 +651,29 @@ export class GoogleSheetsApi {
       return drawing;
     };
     try {
-      if (await this.getAccessToken() !== this.#refused) return asListed(await this.#drawingRead(url(DRAWING_FIELDS, ":getByDataFilter"), {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          dataFilters: areas.map(({ sheetId, rect }) => ({ gridRange: gridRange(sheetId, rect) })),
-          includeGridData: true,
-        }),
-      }));
+      if (await this.getAccessToken() !== this.#refused) {
+        return asListed(await read(readUrl(spreadsheetId, ":getByDataFilter", [["fields", DRAWING_FIELDS]]),
+          { dataFilters: areaFilters(areas), includeGridData: true }));
+      }
     } catch (error) {
       if (!(error instanceof GoogleApiError && error.httpStatus === 403)) throw told(error);
       // The token there is now: the request was tried again with the stored one before it failed.
       this.#refused = await this.getAccessToken();
     }
-    let get = url(DRAWING_FIELDS);
-    get.searchParams.set("includeGridData", "true");
+    let get = readUrl(spreadsheetId, "", [["fields", DRAWING_FIELDS], ["includeGridData", "true"]]);
     let ranges = areas.map(({ rect }) => a1Of(listed.title, rect));
     let drawing = combinedDrawing(await Promise.all(urlsWithin(get, "ranges", ranges, MAX_DRAWING_URL_LENGTH).map(
-      some => this.#drawingRead(some).then(asListed, error => { throw told(error); }))));
-    // A title names whichever sheet has it now: each range is answered when the sheet asked for
-    // holds data starting where it does.
-    let answered = areas.every(({ sheetId, rect }) => drawing.sheets?.some(sheet =>
-      (sheet.properties?.sheetId ?? 0) === sheetId && sheet.data?.some(data =>
-        (data.startRow ?? 0) === rect.startRow && (data.startColumn ?? 0) === rect.startColumn)));
-    if (!answered) throw changed();
+      some => read(some).then(asListed, error => { throw told(error); }))));
+    // A title names whichever sheet has it now.
+    if (!answersAll(areas, drawing.sheets)) throw changed();
     return drawing;
-  }
-
-  // One request of a drawing read, which is a read however it is sent.
-  async #drawingRead(url: URL, init: RequestInit = {}): Promise<RestDrawing> {
-    let response = await fetchWithAuthRetry(
-      url.toString(), init, this.getAccessToken, { timeoutMs: REQUEST_TIMEOUT_MS, idempotent: true });
-    return readGoogleJson<RestDrawing>(response, {
-      provider: "Google Sheets", operation: "read drawing", maxBytes: MAX_DRAWING_BYTES,
-    });
   }
 
   /** A developer metadata entry's value, or undefined if the spreadsheet has none with that ID. */
   async getDeveloperMetadata(
     spreadsheetId: string, metadataId: number,
   ): Promise<{ metadataValue?: string } | undefined> {
-    let url = new URL(
-      `${API_BASE}/${encodeURIComponent(spreadsheetId)}/developerMetadata/${metadataId}`);
-    url.searchParams.set("fields", "metadataValue");
-    url.searchParams.set("prettyPrint", "false");
+    let url = readUrl(spreadsheetId, `/developerMetadata/${metadataId}`, [["fields", "metadataValue"]]);
     let response = await fetchWithAuthRetry(
       url.toString(), {}, this.getAccessToken, { timeoutMs: REQUEST_TIMEOUT_MS },
     );
@@ -815,31 +686,10 @@ export class GoogleSheetsApi {
     });
   }
 
-  /**
-   * Apply `requests` together. Throws `SheetsWriteRefused` for a 4xx answer, which applied
-   * nothing; any other failure leaves the outcome unknown, since the update may have been
-   * committed before the response was lost.
-   */
-  async batchUpdate(spreadsheetId: string, requests: unknown[]): Promise<void> {
-    let response = await fetchWithAuthRetry(
-      `${API_BASE}/${encodeURIComponent(spreadsheetId)}:batchUpdate`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ requests }),
-      },
-      this.getAccessToken, { timeoutMs: REQUEST_TIMEOUT_MS },
-    );
-    if (response.ok) {
-      await response.body?.cancel();
-      return;
-    }
-    // Always rejects, having logged Google's diagnostics.
-    let failure = await readGoogleJson(response, {
-      provider: "Google Sheets", operation: "batch update", maxBytes: MAX_RESPONSE_BYTES,
-    }).catch((error: unknown) => error);
-    let refused = response.status >= 400 && response.status < 500;
-    throw refused ? new SheetsWriteRefused(response.status) : failure;
+  /** Apply `requests` together, as `sendBatchUpdate` says. */
+  batchUpdate(spreadsheetId: string, requests: unknown[]): Promise<void> {
+    return sendBatchUpdate(
+      "Google Sheets", `${API_BASE}/${encodeURIComponent(spreadsheetId)}`, { requests }, this.getAccessToken);
   }
 }
 
@@ -847,7 +697,7 @@ export class GoogleSheetsApi {
  * The size of each row and column of `rect`, padded to its size, from `size`; null past `clipped`,
  * the cells of `rect` the sheet has.
  */
-export function lineSizes(
+function lineSizes(
   rect: Rect, clipped: Rect, size: (axis: "rows" | "columns", index: number) => number | null,
 ): { rowHeights: (number | null)[]; columnWidths: (number | null)[] } {
   return {
@@ -861,6 +711,19 @@ export function lineSizes(
 /** The reads a spreadsheet session makes with no change queued, and those a drawing is made from. */
 export type SpreadsheetReader =
   Pick<GoogleSheetsApi, "getSpreadsheet" | "readRanges" | "readFormats" | "getMetadata" | "readDrawing">;
+
+/** Refuses a range Google would not find in the blank spreadsheet: `parsed` is `range`'s. */
+function checkBlank(range: string, { sheet, rect }: { sheet?: string; rect: Rect }): void {
+  let { title, rowCount, columnCount } = BLANK_SHEET;
+  // Google matches sheet names case-insensitively, as it keeps them unique.
+  if (sheet !== undefined && sheet.toLowerCase() !== title.toLowerCase()) {
+    throw new Error(`No sheet named "${sheet}": a spreadsheet awaiting creation has only "${title}".`);
+  }
+  if (rect.endRow > rowCount || rect.endColumn > columnCount) {
+    throw new Error(
+      `A1 range "${range}" exceeds the ${rowCount} rows and ${columnCount} columns of "${title}".`);
+  }
+}
 
 /**
  * A spreadsheet not yet created, read as the one createSpreadsheet() makes: one empty sheet. Makes
@@ -891,35 +754,19 @@ export class BlankSpreadsheet implements SpreadsheetReader {
 
   /** Every requested cell is empty. */
   async readRanges(_spreadsheetId: string, ranges: string[]): Promise<SpreadsheetRange[]> {
-    let { title, rowCount, columnCount } = BLANK_SHEET;
     return validateRanges(ranges).map(range => {
-      let { sheet, rect } = parseRange(range.range);
-      // Google matches sheet names case-insensitively, as it keeps them unique.
-      if (sheet !== undefined && sheet.toLowerCase() !== title.toLowerCase()) {
-        throw new Error(
-          `No sheet named "${sheet}": a spreadsheet awaiting creation has only "${title}".`);
-      }
-      if (rect.endRow > rowCount || rect.endColumn > columnCount) {
-        throw new Error(`A1 range "${range.range}" exceeds the ${rowCount} rows and ${columnCount} ` +
-          `columns of "${title}".`);
-      }
+      checkBlank(range.range, parseRange(range.range));
       return normalizeRange({}, range);
     });
   }
 
   /** No cell has formatting. */
   async readFormats(_spreadsheetId: string, range: string): Promise<SpreadsheetFormats> {
-    let { title, rowCount, columnCount } = BLANK_SHEET;
-    let { sheet, rect } = parseFormatRange(range);
-    if (sheet !== undefined && sheet.toLowerCase() !== title.toLowerCase()) {
-      throw new Error(`No sheet named "${sheet}": a spreadsheet awaiting creation has only "${title}".`);
-    }
-    if (rect.endRow > rowCount || rect.endColumn > columnCount) {
-      throw new Error(`A1 range "${range}" exceeds the ${rowCount} rows and ${columnCount} columns ` +
-        `of "${title}".`);
-    }
+    let parsed = parseFormatRange(range);
+    checkBlank(range, parsed);
+    let { rect } = parsed;
     return {
-      range: a1Of(title, rect),
+      range: a1Of(BLANK_SHEET.title, rect),
       formats: Array.from({ length: rect.endRow - rect.startRow }, () =>
         Array.from({ length: rect.endColumn - rect.startColumn }, () => null)),
       ...lineSizes(rect, rect, axis => axis === "rows" ? DEFAULT_ROW_HEIGHT : DEFAULT_COLUMN_WIDTH),

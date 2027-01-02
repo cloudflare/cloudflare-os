@@ -2,23 +2,12 @@
 // subresources for the Workshop to check, how verifyObserverAccess() answers for them, and what
 // addObserver() still enforces itself.
 
-import {env} from "cloudflare:workers";
 import {runInDurableObject} from "cloudflare:test";
 import {afterEach, describe, expect, it, vi} from "vitest";
 import {stageCredentials} from "@gadgets/gatekeeper-kit/credential-stage";
-import type {
-  GoogleCalendarGatekeeperImpl, GoogleCalendarGatekeeperImplProps, UserAccount,
-} from "../../src/google";
-import type {TestHooks} from "./worker";
-
-const testEnv = env as unknown as {
-  GoogleCalendarGatekeeperImpl: DurableObjectNamespace<GoogleCalendarGatekeeperImpl>;
-  UserAccount: DurableObjectNamespace<UserAccount>;
-  TestHooks: DurableObjectNamespace<TestHooks>;
-};
-
-const json = (value: unknown, status = 200) =>
-  new Response(JSON.stringify(value), {status, headers: {"Content-Type": "application/json"}});
+import type {GoogleCalendarGatekeeperImplProps, UserAccount} from "../../src/google";
+import {expectSixAtOnce, holdGoogle, json, testEnv} from "./connected-account";
+import type {TestFacet, TestHooks} from "./worker";
 
 const BOUND = "team@group.calendar.google.com";
 const ALICE = "alice@example.com";
@@ -189,37 +178,30 @@ function calendarHarness(
 
   const name = `calendar-test-${crypto.randomUUID()}`;
   const hook = testEnv.TestHooks.get(testEnv.TestHooks.idFromName(name));
-  const id = testEnv.GoogleCalendarGatekeeperImpl.idFromName(name).toString();
-  const facetName = `calendar-${name}`;
   const queueId = `queue-${crypto.randomUUID()}`;
-  const ready = connectAccount(name, "owner").then(async userObjectId => {
-    const props: GoogleCalendarGatekeeperImplProps = {userObjectId, calendarId: BOUND, availabilityMode, ...marker};
-    await hook.calendarStartSession(facetName, id, props, queueId);
-    return props;
-  });
+  const facet = connectAccount(name, "owner").then((userObjectId): TestFacet => ({
+    gatekeeper: "GoogleCalendarGatekeeperImpl", facetName: `calendar-${name}`,
+    props: {userObjectId, calendarId: BOUND, availabilityMode, ...marker} satisfies GoogleCalendarGatekeeperImplProps,
+  }));
 
   return {
     backend,
-    session: async () => hook.openCalendarSession(facetName, id, await ready, queueId),
+    session: async () => hook.openCalendarSession(await facet, queueId),
     observations: async () => {
-      await ready;
       // Read in the object: what the queue recorded is `unknown` to the stub's types.
       const {observations} = await runInDurableObject(hook, (instance: TestHooks) => instance.readQueue(queueId));
       return observations as Array<Record<string, unknown>>;
     },
     submissions: async () => {
-      await ready;
       const {submissions} = await runInDurableObject(hook, (instance: TestHooks) => instance.readQueue(queueId));
       return submissions;
     },
     /** How often every stub of the queue, the gatekeeper's copies included, has been let go. */
     letGo: async () => {
-      await ready;
       return (await runInDurableObject(hook, (instance: TestHooks) => instance.readQueue(queueId))).disposals;
     },
     /** Holds the next observation titled `title` in authorization until released. */
     pauseObservation: async (title: string) => {
-      await ready;
       await runInDurableObject(hook, (instance: TestHooks) => instance.pauseObservation(queueId, title));
     },
     waitForPausedObservation: () =>
@@ -228,23 +210,21 @@ function calendarHarness(
       runInDurableObject(hook, (instance: TestHooks) => instance.releasePausedObservation(queueId)),
     /** Denies the next observation titled `title`, once. */
     failNextObservation: async (title: string) => {
-      await ready;
       await runInDurableObject(hook, (instance: TestHooks) => instance.failNextObservation(queueId, title));
     },
-    autoApprovable: async () => hook.calendarAutoApprovable(facetName, id, await ready),
-    describe: async () => hook.calendarDescribe(facetName, id, await ready),
+    autoApprovable: async () => hook.getAutoApprovableActions(await facet),
+    describe: async () => hook.describe(await facet),
     /** Admits an observer whose account holds `token`. */
     addObserver: async (observerId: string, token: string) =>
-      hook.calendarAddObserver(facetName, id, await ready, observerId,
+      hook.addObserver(await facet, observerId,
         await connectAccount(`${name}-${token}`, token)),
     /** verifyObserverAccess() for observers named by id, each holding the given token. */
     verify: async (observers: Record<string, string>, subresources: string[]) => {
-      const props = await ready;
       const withAccounts = await Promise.all(Object.entries(observers).map(
         async ([observerId, token]) => ({
           id: observerId, userObjectId: await connectAccount(`${name}-${token}`, token),
         })));
-      return hook.calendarVerifyObserverAccess(facetName, id, props, withAccounts, subresources);
+      return hook.verifyObserverAccess(await facet, withAccounts, subresources);
     },
     /** The name the binding's own account is connected under. */
     ownerAccount: name,
@@ -266,7 +246,7 @@ function calendarHarness(
     },
     /** What a version that tracked availability itself recorded for a calendar it read. */
     recordLegacyCalendar: async (calendarId: string) =>
-      hook.calendarApplyStorage(facetName, id, await ready, [{
+      hook.applyStorage(await facet, [{
         kind: "put", key: `observedAvailabilityCalendar:${encodeURIComponent(calendarId)}`, value: "observed",
       }]),
   };
@@ -904,7 +884,7 @@ describe("Google Calendar verifyObserverAccess", () => {
     const calendar = calendarHarness();
     calendar.backend.roles.reader = "reader";
     calendar.backend.roles.writer = "writer";
-    await calendar.observations(); // Bound before the account loses the calendar.
+    using _session = await calendar.session(); // Bound before the account loses the calendar.
     change(calendar.backend);
 
     await expect(calendar.verify({reader: "reader", writer: "writer"}, [BOUND_EVENTS, RETRO_EVENT]))
@@ -1067,6 +1047,16 @@ describe("Google Calendar verifyObserverAccess", () => {
     expect(calendar.backend.lookups).toHaveLength(2);
   });
 
+  it("checks six events at a time", async () => {
+    const calendar = calendarHarness();
+    calendar.backend.roles.alice = "reader";
+    const [event] = calendar.backend.events;
+    calendar.backend.events = Array.from({length: 8}, (_, i) => ({...event, id: `event-${i}`}));
+
+    await expectSixAtOnce(url => url.pathname.includes("/events/"), () =>
+      calendar.verify({alice: "alice"}, calendar.backend.events.map(({id}) => `${BOUND_EVENTS}/event/${id}`)));
+  });
+
   it("reuses an account's recent answers, asking Google only about calendars it hasn't", async () => {
     const calendar = calendarHarness();
     calendar.backend.freeBusy.alice = id => id === ALICE;
@@ -1148,5 +1138,37 @@ describe("Google Calendar addObserver", () => {
     await expect(calendar.addObserver("writer", "writer"))
       .rejects.toThrow(/cannot see free\/busy availability for alice@example\.com/);
     await calendar.addObserver("alice", "alice");
+  });
+
+  it("names the calendar refused, not another it checked", async () => {
+    const calendar = calendarHarness();
+    calendar.backend.roles.alice = "writer";
+    calendar.backend.freeBusy.alice = id => id === ALICE;
+    await calendar.recordLegacyCalendar(ALICE);
+    await calendar.recordLegacyCalendar(HOLIDAYS);
+
+    await expect(calendar.addObserver("alice", "alice")).rejects.toThrow(`free/busy availability for ${HOLIDAYS},`);
+  });
+
+  it("checks six recorded calendars at a time", async () => {
+    const calendar = calendarHarness();
+    calendar.backend.roles.alice = "writer";
+    calendar.backend.freeBusy.alice = () => true;
+    for (let i = 0; i < 8; i++) await calendar.recordLegacyCalendar(`room-${i}@example.com`);
+
+    await expectSixAtOnce(url => url.pathname === "/calendar/v3/freeBusy", () => calendar.addObserver("alice", "alice"));
+  });
+
+  it("reports a failed free/busy check while another is unanswered", async () => {
+    const calendar = calendarHarness();
+    calendar.backend.roles.alice = "writer";
+    calendar.backend.freeBusy.alice = () => "backendError";
+    await calendar.recordLegacyCalendar(ALICE);
+    await calendar.recordLegacyCalendar(HOLIDAYS);
+    const held = holdGoogle((url, init) =>
+      url.pathname === "/calendar/v3/freeBusy" && String(init.body).includes(ALICE));
+
+    await expect(calendar.addObserver("alice", "alice")).rejects.toThrow(/backendError/);
+    expect(held).toHaveLength(1);
   });
 });

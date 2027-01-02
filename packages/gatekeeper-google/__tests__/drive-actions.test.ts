@@ -5,13 +5,14 @@ import {
   DRIVE_ACTIONS, type DriveAction, type DriveActions, type DriveHost,
 } from "../src/drive-actions";
 import {
-  DriveApiRequestError, FOLDER_MIME_TYPE, type DriveApi, type DriveCommentRecord,
+  DriveApiRequestError, FOLDER_MIME_TYPE, type DriveCommentRecord,
   type DrivePermissionRecord, type DriveScopeNode,
 } from "../src/drive-api";
 import type { WriteAttempt } from "../src/drive-writes";
 import type { GoogleDocEdits } from "../src/doc-actions";
 import type { SheetsActions } from "../src/sheets-simulation";
 import type { SlidesActions } from "../src/slides-simulation";
+import { driveApi, NO_DOCS, unexpected } from "./drive-write-harness";
 import { FakeKv } from "./fake-kv";
 
 const COMMENTS: ActionKind = { tag: "driveComments", label: "Drive comments" };
@@ -149,11 +150,6 @@ function folder(id: string): DriveScopeNode {
   };
 }
 
-/** A Drive call no case here makes. */
-const unexpected = async (): Promise<never> => {
-  throw new Error("Unexpected call");
-};
-
 beforeEach(() => {
   // A write that is made is logged, which no case here reads.
   vi.spyOn(console, "info").mockImplementation(() => {});
@@ -162,15 +158,6 @@ beforeEach(() => {
 afterEach(() => {
   vi.restoreAllMocks();
 });
-
-/** The Docs API, through which no sharing change or move is sent. */
-const NO_DOCS: DriveHost["docs"] = {
-  getDocumentWithSuggestions: async () => { throw new Error("Unexpected call"); },
-  getRevisionId: async () => { throw new Error("Unexpected call"); },
-  insertComment: async () => { throw new Error("Unexpected call"); },
-  suggest: async () => { throw new Error("Unexpected call"); },
-  replyToSuggestion: async () => { throw new Error("Unexpected call"); },
-};
 
 /**
  * The Drive set bound over an in-memory journal, as an all-of-Drive binding's gatekeeper binds it.
@@ -201,48 +188,34 @@ function harness() {
     id: "doco.posted", content: COMMENT.content, author: { displayName: "Me", me: true },
     createdTime: "2026-10-20T10:00:01.000Z", resolved: false, deleted: false, replies: [],
   };
-  let api = {
-    getScopeNodes: vi.fn<DriveApi["getScopeNodes"]>(async (ids, options) => ids.map(id =>
-      nodes[id] && { ...structuredClone(nodes[id]), ...(id === options?.nameOf ? { name: names[id] } : {}) })),
-    getComment: vi.fn<DriveApi["getComment"]>(unexpected),
-    listComments: vi.fn<DriveApi["listComments"]>(unexpected),
-    listReplies: vi.fn<DriveApi["listReplies"]>(unexpected),
-    createComment: vi.fn<DriveApi["createComment"]>(async () => posted),
-    createReply: vi.fn<DriveApi["createReply"]>(unexpected),
-    listPermissions: vi.fn<DriveApi["listPermissions"]>(
-      async () => ({ permissions: structuredClone(permissions) })),
-    createPermission: vi.fn<DriveApi["createPermission"]>(async (_fileId, grant) => {
+  let api = driveApi({
+    getScopeNodes: async (ids, options) => ids.map(id =>
+      nodes[id] && { ...structuredClone(nodes[id]), ...(id === options?.nameOf ? { name: names[id] } : {}) }),
+    createComment: async () => posted,
+    listPermissions: async () => ({ permissions: structuredClone(permissions) }),
+    createPermission: async (_fileId, grant) => {
       let made = person(ZOE_ID, "Zoe", grant.role);
       permissions.push(made);
       return structuredClone(made);
-    }),
-    updatePermission: vi.fn<DriveApi["updatePermission"]>(async (_fileId, permissionId, role) => {
+    },
+    updatePermission: async (_fileId, permissionId, role) => {
       let listed = held(permissionId);
       listed.role = role;
       listed.details = [{ role, inherited: false }];
       return structuredClone(listed);
-    }),
-    deletePermission: vi.fn<DriveApi["deletePermission"]>(async (_fileId, permissionId) => {
+    },
+    deletePermission: async (_fileId, permissionId) => {
       permissions.splice(permissions.indexOf(held(permissionId)), 1);
-    }),
-    swapParent: vi.fn<DriveApi["swapParent"]>(async (fileId, { addParent }) => {
+    },
+    swapParent: async (fileId, { addParent }) => {
       nodes[fileId] = { ...nodes[fileId], parents: [addParent] };
       return { id: fileId, parents: [addParent] };
-    }),
-    renameFile: vi.fn<DriveApi["renameFile"]>(async (fileId, name) => {
+    },
+    renameFile: async (fileId, name) => {
       names[fileId] = name;
       return { id: fileId, name };
-    }),
-    copyFile: vi.fn<DriveApi["copyFile"]>(unexpected),
-    findByToken: vi.fn<DriveApi["findByToken"]>(unexpected),
-    getConversionSource: vi.fn<DriveApi["getConversionSource"]>(unexpected),
-    getMaxImportSize: vi.fn<DriveApi["getMaxImportSize"]>(unexpected),
-    openExport: vi.fn<DriveApi["openExport"]>(unexpected),
-    upload: vi.fn<DriveApi["upload"]>(unexpected),
-    findNamed: vi.fn<DriveApi["findNamed"]>(unexpected),
-    getContentVersion: vi.fn<DriveApi["getContentVersion"]>(unexpected),
-    keepRevision: vi.fn<DriveApi["keepRevision"]>(unexpected),
-  };
+    },
+  });
   let attempts = new Map<number, WriteAttempt>();
   let host: DriveHost = {
     api,

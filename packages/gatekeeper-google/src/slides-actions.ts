@@ -17,8 +17,10 @@ import {
   buildDescription, codeSpan, plainInline, sanitizeTitle,
 } from "@gadgets/gatekeeper-kit/action-description";
 import type { ActionKind } from "@gadgets/workshop-shared/gatekeeper";
+import { WriteRefused } from "./batch-update";
 import { obsContext } from "./observability";
-import { SlidesWriteRefused, type GoogleSlidesApi, type RestSlide } from "./slides-api";
+import { ChangeConflict } from "./queued-changes";
+import type { GoogleSlidesApi, RestSlide } from "./slides-api";
 import {
   designDeck, pageOf, slideIdOf, type DesignChange, type DesignPage, type DesignStep,
 } from "./slides-design";
@@ -31,7 +33,7 @@ import {
   type DesignBatch, type SlideLabel, type SlidesActions, type ThemeLabel,
 } from "./slides-simulation";
 import { elementIdsOf, locate, textOfTarget, type TextAddress } from "./slides-target";
-import { ChangeConflict, projectedText, richTextOf } from "./slides-text";
+import { projectedText, richTextOf } from "./slides-text";
 import type { ShapeOutline, TextFormatChange } from "./slides-types";
 
 const logger = obsContext.createLogger({ component: "gatekeeper.google.slides", vendorId: "google" });
@@ -74,60 +76,35 @@ function isFormatting(change: DesignChange): boolean {
   }
 }
 
-// Whether a change makes Google download a URL. Exhaustive, as `deletes` is, so a new change
-// cannot join `edit-slides` without a decision here.
-function downloads(change: DesignChange): boolean {
-  switch (change.op) {
-    case "insertImage":
-    case "replaceImage":
-      return true;
-    case "setBackground":
-      return change.background !== null && typeof change.background === "object";
-    case "deleteElement":
-    case "deleteTableRows":
-    case "deleteTableColumns":
-    case "editText":
-    case "formatText":
-    case "formatParagraphs":
-    case "createShape":
-    case "updateShape":
-    case "setBounds":
-    case "setAltText":
-    case "arrange":
-    case "createTable":
-    case "insertTableRows":
-    case "insertTableColumns":
-    case "setThemeColors":
-    case "formatTableCells":
-      return false;
-  }
-}
+// What a change does that its kind must say, for every op, so a new one cannot join `edit-slides`
+// without a decision here. `setBackground` downloads when given a picture: see `downloads`.
+const EFFECTS: Record<DesignChange["op"], "downloads" | "deletes" | "keeps"> = {
+  insertImage: "downloads",
+  replaceImage: "downloads",
+  deleteElement: "deletes",
+  deleteTableRows: "deletes",
+  deleteTableColumns: "deletes",
+  editText: "keeps",
+  formatText: "keeps",
+  formatParagraphs: "keeps",
+  createShape: "keeps",
+  updateShape: "keeps",
+  setBounds: "keeps",
+  setAltText: "keeps",
+  arrange: "keeps",
+  createTable: "keeps",
+  insertTableRows: "keeps",
+  insertTableColumns: "keeps",
+  setBackground: "keeps",
+  setThemeColors: "keeps",
+  formatTableCells: "keeps",
+};
 
-// Whether a change deletes content.
-function deletes(change: DesignChange): boolean {
-  switch (change.op) {
-    case "deleteElement":
-    case "deleteTableRows":
-    case "deleteTableColumns":
-      return true;
-    case "insertImage":
-    case "replaceImage":
-    case "setBackground":
-    case "editText":
-    case "formatText":
-    case "formatParagraphs":
-    case "createShape":
-    case "updateShape":
-    case "setBounds":
-    case "setAltText":
-    case "arrange":
-    case "createTable":
-    case "insertTableRows":
-    case "insertTableColumns":
-    case "setThemeColors":
-    case "formatTableCells":
-      return false;
-  }
+// Whether a change makes Google download a URL.
+function downloads(change: DesignChange): boolean {
+  return change.op === "setBackground"
+    ? change.background !== null && typeof change.background === "object"
+    : EFFECTS[change.op] === "downloads";
 }
 
 /** The kind a batch is queued as, so approving a kind approves no more than it says. */
@@ -137,7 +114,7 @@ export function batchKind(
   if (changes.every(change => change.op === "editText")) return "editText";
   if (changes.every(isFormatting)) return "formatSlides";
   if (changes.some(downloads)) return "updateSlides";
-  return changes.some(deletes) ? "deleteSlideContent" : "editSlides";
+  return changes.some(change => EFFECTS[change.op] === "deletes") ? "deleteSlideContent" : "editSlides";
 }
 
 // Planning against a fresh read, and resending a batch whose response was lost.
@@ -204,7 +181,7 @@ async function write(
       await host.api.batchUpdate(host.presentationId, current.requests, current.revisionId);
       return;
     } catch (error) {
-      if (!(error instanceof SlidesWriteRefused)) {
+      if (!(error instanceof WriteRefused)) {
         sent = current;
         continue;
       }
@@ -580,13 +557,15 @@ function slideIdsOf(changes: readonly DesignChange[]): string[] {
   return [...new Set(changes.flatMap(change => slideIdOf(change) ?? []))];
 }
 
+/** How every Slides change is applied. */
+const WRITTEN_ONCE = { delivery: "continue-with-simulation", claimBeforeApply: true } as const;
+
 /** A design batch's definition, the same for each kind but its `kind` and verdict. */
 function designBatch(kind: ActionKind, autoApprovable: boolean): ActionDefinition<DesignBatch, SlidesHost> {
   return {
     kind,
+    ...WRITTEN_ONCE,
     autoApprovable,
-    delivery: "continue-with-simulation",
-    claimBeforeApply: true,
     describe: batch => {
       let { changes, slides, themes } = batch;
       let ids = slideIdsOf(changes);
@@ -634,9 +613,8 @@ export const SLIDES_DEFINITIONS: { [K in keyof SlidesActions]: ActionDefinition<
 
   duplicateSlide: {
     kind: ARRANGE_SLIDES,
+    ...WRITTEN_ONCE,
     autoApprovable: true,
-    delivery: "continue-with-simulation",
-    claimBeforeApply: true,
     describe: ({ slide }) => ({
       title: sanitizeTitle(`Duplicate ${slideName(slide)}`),
       description: `Adds a copy of ${slideName(slide)}, with its speaker notes, right after it.`,
@@ -661,9 +639,8 @@ export const SLIDES_DEFINITIONS: { [K in keyof SlidesActions]: ActionDefinition<
   // which the presentation's version history restores.
   deleteSlide: {
     kind: DELETE_SLIDES,
+    ...WRITTEN_ONCE,
     autoApprovable: true,
-    delivery: "continue-with-simulation",
-    claimBeforeApply: true,
     describe: ({ slide }) => ({
       title: sanitizeTitle(`Delete ${slideName(slide)}`),
       description: `Deletes ${slideName(slide)}, with its content and speaker notes.`,
@@ -681,9 +658,8 @@ export const SLIDES_DEFINITIONS: { [K in keyof SlidesActions]: ActionDefinition<
 
   moveSlides: {
     kind: ARRANGE_SLIDES,
+    ...WRITTEN_ONCE,
     autoApprovable: true,
-    delivery: "continue-with-simulation",
-    claimBeforeApply: true,
     describe: ({ slides, afterSlide }) => {
       let names = slides.map(slideName).join(", ");
       let where = afterSlide ? `to follow ${slideName(afterSlide)}` : "to the start of the presentation";
@@ -713,9 +689,8 @@ export const SLIDES_DEFINITIONS: { [K in keyof SlidesActions]: ActionDefinition<
 
   createSlide: {
     kind: ARRANGE_SLIDES,
+    ...WRITTEN_ONCE,
     autoApprovable: true,
-    delivery: "continue-with-simulation",
-    claimBeforeApply: true,
     describe: ({ layout, after, afterSlide }) => {
       let where = after === undefined ? "at the end of the presentation"
         : afterSlide ? `after ${slideName(afterSlide)}` : "at the start of the presentation";
@@ -749,9 +724,8 @@ export const SLIDES_DEFINITIONS: { [K in keyof SlidesActions]: ActionDefinition<
 
   skipSlides: {
     kind: SKIP_SLIDES,
+    ...WRITTEN_ONCE,
     autoApprovable: true,
-    delivery: "continue-with-simulation",
-    claimBeforeApply: true,
     describe: ({ skipped, slides }) => {
       let names = slides.map(slideName).join(", ");
       let verb = skipped ? "Skip" : "Stop skipping";

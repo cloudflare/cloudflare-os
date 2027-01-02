@@ -15,8 +15,6 @@ export const MAX_TASK_TITLE_LENGTH = 1024;
 export const MAX_TASK_NOTES_LENGTH = 8192;
 /** Maximum tasks per page documented by Google Tasks API v1. */
 export const MAX_TASKS_PAGE_SIZE = 100;
-/** Maximum task lists per page documented by Google Tasks API v1. */
-export const MAX_TASK_LISTS_PAGE_SIZE = 1000;
 /** Default page size requested from `tasklists.list` (keeps worst-case JSON well under the cap). */
 export const DEFAULT_TASK_LISTS_PAGE_SIZE = 100;
 /** Default page size requested from `tasks.list`. */
@@ -30,7 +28,8 @@ const MAX_TASKS_RESPONSE_BYTES = 8 * 1024 * 1024;
 const TASKS_REQUEST_TIMEOUT_MS = 30_000;
 
 const CALENDAR_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
-const RESOURCE_ID_RE = /^[^\s/?#]{1,256}$/;
+// oxlint-disable-next-line no-control-regex -- an ID goes into request paths and approval text
+const RESOURCE_ID_RE = /^[^\s/?#\x00-\x1f\x7f]{1,256}$/;
 // Google's reasons for a 403 that limited a request rather than refused it: the user's rate, or
 // the project's daily quota.
 const RATE_LIMIT_REASONS: ReadonlySet<string> = new Set([
@@ -111,7 +110,7 @@ async function tasksApiFailure(operation: string, response: Response): Promise<n
 
 /** Validates a concrete Google Tasks list ID (rejects `@default`, `.`, `..`, slashes, whitespace, control chars). */
 export function validateTaskListId(id: string): string {
-  if (typeof id !== "string" || id === "." || id === ".." || !RESOURCE_ID_RE.test(id) || hasControlChars(id)) {
+  if (typeof id !== "string" || id === "." || id === ".." || !RESOURCE_ID_RE.test(id)) {
     throw new Error("Task list ID must be a non-empty identifier without spaces, slashes, or control characters.");
   }
   if (id === "@default") {
@@ -122,18 +121,10 @@ export function validateTaskListId(id: string): string {
 
 /** Validates a Google Tasks task ID (concrete or provisional; rejects `.`, `..`, slashes, whitespace, control chars). */
 export function validateTaskId(id: string): string {
-  if (typeof id !== "string" || id === "." || id === ".." || !RESOURCE_ID_RE.test(id) || hasControlChars(id)) {
+  if (typeof id !== "string" || id === "." || id === ".." || !RESOURCE_ID_RE.test(id)) {
     throw new Error("Task ID must be a non-empty identifier without spaces, slashes, or control characters.");
   }
   return id;
-}
-
-function hasControlChars(value: string): boolean {
-  for (let i = 0; i < value.length; i++) {
-    const code = value.charCodeAt(i);
-    if (code < 0x20 || code === 0x7f) return true;
-  }
-  return false;
 }
 
 /** Validates a task or task list title without silently trimming legitimate characters. */
@@ -195,7 +186,7 @@ export function calendarDateToRfc3339(date: string): string {
 }
 
 function validateFiniteDate(value: Date, fieldName: string): Date {
-  if (!(value instanceof Date) || !Number.isFinite(value.valueOf())) {
+  if (!Number.isFinite(value.valueOf())) {
     throw new Error(`${fieldName} must be a valid Date.`);
   }
   return value;
@@ -245,7 +236,6 @@ export function normalizeListTasksOptions(
   let maxResults = DEFAULT_TASKS_PAGE_SIZE;
   if (options?.maxResults !== undefined) {
     if (
-      typeof options.maxResults !== "number" ||
       !Number.isInteger(options.maxResults) ||
       options.maxResults < 1 ||
       options.maxResults > MAX_TASKS_PAGE_SIZE
@@ -258,11 +248,7 @@ export function normalizeListTasksOptions(
   return {
     includeCompleted,
     includeAssigned,
-    ...(dueMin !== undefined ? { dueMin } : {}),
-    ...(dueMax !== undefined ? { dueMax } : {}),
-    ...(completedMin !== undefined ? { completedMin } : {}),
-    ...(completedMax !== undefined ? { completedMax } : {}),
-    ...(updatedMin !== undefined ? { updatedMin } : {}),
+    dueMin, dueMax, completedMin, completedMax, updatedMin,
     maxResults,
   };
 }
@@ -347,10 +333,10 @@ export type LiveGoogleTask = {
   deleted: boolean;
 };
 
-function parseTimestamp(value: unknown, fallback = new Date(0)): Date {
-  if (typeof value !== "string") return fallback;
-  const parsed = Date.parse(value);
-  return Number.isFinite(parsed) ? new Date(parsed) : fallback;
+/** The time `value` names, or the epoch where it names none. */
+function parseTimestamp(value: unknown): Date {
+  const parsed = typeof value === "string" ? Date.parse(value) : NaN;
+  return new Date(Number.isFinite(parsed) ? parsed : 0);
 }
 
 function parseDueDate(value: unknown): string | undefined {
@@ -453,6 +439,12 @@ export function parseRawTask(listId: string, raw: RawTask): LiveGoogleTask {
 
 // ── REST Client ─────────────────────────────────────────────────────
 
+type TasksRequestOptions = {
+  query?: Record<string, string | undefined>;
+  body?: unknown;
+  ifMatch?: string;
+};
+
 /** Thin REST client for Google Tasks API v1. */
 export class GoogleTasksApi {
   #getToken: AccessTokenProvider;
@@ -465,11 +457,7 @@ export class GoogleTasksApi {
     operation: string,
     method: string,
     path: string,
-    options?: {
-      query?: Record<string, string | undefined>;
-      body?: unknown;
-      ifMatch?: string;
-    },
+    options?: TasksRequestOptions,
   ): Promise<Response> {
     const url = new URL(`${TASKS_API_BASE}${path}`);
     if (options?.query) {
@@ -501,8 +489,10 @@ export class GoogleTasksApi {
     return response;
   }
 
-  async #readJson<T>(response: Response, operation: string): Promise<T> {
-    return readGoogleJson<T>(response, {
+  async #json<T>(
+    operation: string, method: string, path: string, options?: TasksRequestOptions,
+  ): Promise<T> {
+    return readGoogleJson<T>(await this.#request(operation, method, path, options), {
       provider: "Google Tasks API",
       operation,
       maxBytes: MAX_TASKS_RESPONSE_BYTES,
@@ -513,14 +503,14 @@ export class GoogleTasksApi {
     maxResults?: number;
     pageToken?: string;
   }): Promise<{ items: LiveGoogleTaskList[]; nextPageToken?: string }> {
-    const response = await this.#request("tasklists.list", "GET", "/users/@me/lists", {
-      query: {
-        maxResults: String(options?.maxResults ?? DEFAULT_TASK_LISTS_PAGE_SIZE),
-        pageToken: options?.pageToken,
+    const data = await this.#json<{ items?: RawTaskList[]; nextPageToken?: string }>(
+      "tasklists.list", "GET", "/users/@me/lists",
+      {
+        query: {
+          maxResults: String(options?.maxResults ?? DEFAULT_TASK_LISTS_PAGE_SIZE),
+          pageToken: options?.pageToken,
+        },
       },
-    });
-    const data = await this.#readJson<{ items?: RawTaskList[]; nextPageToken?: string }>(
-      response, "tasklists.list",
     );
     return {
       items: (data.items ?? []).map(parseRawTaskList),
@@ -529,35 +519,31 @@ export class GoogleTasksApi {
   }
 
   async getDefaultTaskList(): Promise<LiveGoogleTaskList> {
-    const response = await this.#request("tasklists.get", "GET", "/users/@me/lists/@default");
-    const data = await this.#readJson<RawTaskList>(response, "tasklists.get");
+    const data = await this.#json<RawTaskList>("tasklists.get", "GET", "/users/@me/lists/@default");
     return parseRawTaskList(data);
   }
 
   async getTaskList(listId: string): Promise<LiveGoogleTaskList> {
     const safeId = validateTaskListId(listId);
-    const response = await this.#request(
+    const data = await this.#json<RawTaskList>(
       "tasklists.get", "GET", `/users/@me/lists/${encodeURIComponent(safeId)}`,
     );
-    const data = await this.#readJson<RawTaskList>(response, "tasklists.get");
     return parseRawTaskList(data);
   }
 
   async createTaskList(title: string): Promise<LiveGoogleTaskList> {
-    const response = await this.#request("tasklists.insert", "POST", "/users/@me/lists", {
+    const data = await this.#json<RawTaskList>("tasklists.insert", "POST", "/users/@me/lists", {
       body: { title: validateTitle(title, "Task list title") },
     });
-    const data = await this.#readJson<RawTaskList>(response, "tasklists.insert");
     return parseRawTaskList(data);
   }
 
-  async renameTaskList(listId: string, title: string, ifMatch?: string): Promise<LiveGoogleTaskList> {
+  async renameTaskList(listId: string, title: string): Promise<LiveGoogleTaskList> {
     const safeId = validateTaskListId(listId);
-    const response = await this.#request(
+    const data = await this.#json<RawTaskList>(
       "tasklists.patch", "PATCH", `/users/@me/lists/${encodeURIComponent(safeId)}`,
-      { body: { title: validateTitle(title, "Task list title") }, ifMatch },
+      { body: { title: validateTitle(title, "Task list title") } },
     );
-    const data = await this.#readJson<RawTaskList>(response, "tasklists.patch");
     return parseRawTaskList(data);
   }
 
@@ -573,7 +559,7 @@ export class GoogleTasksApi {
     opts: NormalizedListTasksOptions & { pageToken?: string },
   ): Promise<{ items: LiveGoogleTask[]; nextPageToken?: string }> {
     const safeListId = validateTaskListId(listId);
-    const response = await this.#request(
+    const data = await this.#json<{ items?: RawTask[]; nextPageToken?: string }>(
       "tasks.list", "GET", `/lists/${encodeURIComponent(safeListId)}/tasks`,
       {
         query: {
@@ -595,9 +581,6 @@ export class GoogleTasksApi {
         },
       },
     );
-    const data = await this.#readJson<{ items?: RawTask[]; nextPageToken?: string }>(
-      response, "tasks.list",
-    );
     return {
       items: (data.items ?? []).map(item => parseRawTask(safeListId, item)),
       ...(data.nextPageToken ? { nextPageToken: data.nextPageToken } : {}),
@@ -607,11 +590,10 @@ export class GoogleTasksApi {
   async getTask(listId: string, taskId: string): Promise<LiveGoogleTask> {
     const safeListId = validateTaskListId(listId);
     const safeTaskId = validateTaskId(taskId);
-    const response = await this.#request(
+    const data = await this.#json<RawTask>(
       "tasks.get", "GET",
       `/lists/${encodeURIComponent(safeListId)}/tasks/${encodeURIComponent(safeTaskId)}`,
     );
-    const data = await this.#readJson<RawTask>(response, "tasks.get");
     return parseRawTask(safeListId, data);
   }
 
@@ -632,7 +614,7 @@ export class GoogleTasksApi {
     if (input.notes !== undefined) body.notes = validateNotes(input.notes);
     if (input.due !== undefined) body.due = calendarDateToRfc3339(input.due);
 
-    const response = await this.#request(
+    const data = await this.#json<RawTask>(
       "tasks.insert", "POST", `/lists/${encodeURIComponent(safeListId)}/tasks`,
       {
         query: {
@@ -642,7 +624,6 @@ export class GoogleTasksApi {
         body,
       },
     );
-    const data = await this.#readJson<RawTask>(response, "tasks.insert");
     return parseRawTask(safeListId, data);
   }
 
@@ -667,12 +648,11 @@ export class GoogleTasksApi {
     if (patch.status !== undefined) body.status = patch.status;
     if (patch.completed === null) body.completed = null;
 
-    const response = await this.#request(
+    const data = await this.#json<RawTask>(
       "tasks.patch", "PATCH",
       `/lists/${encodeURIComponent(safeListId)}/tasks/${encodeURIComponent(safeTaskId)}`,
       { body, ifMatch },
     );
-    const data = await this.#readJson<RawTask>(response, "tasks.patch");
     return parseRawTask(safeListId, data);
   }
 
@@ -690,7 +670,7 @@ export class GoogleTasksApi {
     const safeTaskId = validateTaskId(taskId);
     const destId = opts.destinationListId !== undefined
       ? validateTaskListId(opts.destinationListId) : safeListId;
-    const response = await this.#request(
+    const data = await this.#json<RawTask>(
       "tasks.move", "POST",
       `/lists/${encodeURIComponent(safeListId)}/tasks/${encodeURIComponent(safeTaskId)}/move`,
       {
@@ -702,17 +682,15 @@ export class GoogleTasksApi {
         ifMatch,
       },
     );
-    const data = await this.#readJson<RawTask>(response, "tasks.move");
     return parseRawTask(destId, data);
   }
 
-  async deleteTask(listId: string, taskId: string, ifMatch?: string): Promise<void> {
+  async deleteTask(listId: string, taskId: string): Promise<void> {
     const safeListId = validateTaskListId(listId);
     const safeTaskId = validateTaskId(taskId);
     await this.#request(
       "tasks.delete", "DELETE",
       `/lists/${encodeURIComponent(safeListId)}/tasks/${encodeURIComponent(safeTaskId)}`,
-      { ifMatch },
     );
   }
 

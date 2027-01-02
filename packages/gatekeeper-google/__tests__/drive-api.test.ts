@@ -2901,6 +2901,13 @@ describe("copyFile and findByToken", () => {
     expect(JSON.parse(calls[0].body ?? "")).toEqual({ id: "C", name: "Copy of F", parents: ["T"] });
   });
 
+  it("takes a 409 for the reserved ID from its status, and cancels a body that never ends", async () => {
+    let cancel = vi.fn();
+    stubFetch([new Response(new ReadableStream({ cancel }), { status: 409 })]);
+    await expect(api().copyFile("F", { id: "C", name: "x", parents: ["T"] })).resolves.toBeUndefined();
+    expect(cancel).toHaveBeenCalledOnce();
+  });
+
   it("refuses an answer that names another file than the one reserved", async () => {
     stubFetch([jsonResponse({ id: "D" })]);
     await expect(api().copyFile("F", { id: "C", name: "x", parents: ["T"] }))
@@ -3156,6 +3163,21 @@ describe("findNamed, getContentVersion and keepRevision", () => {
     expect(calls[0].method).toBe("PATCH");
     expect(calls[0].url.pathname).toBe("/drive/v3/files/F/revisions/r2");
     expect(JSON.parse(calls[0].body ?? "")).toEqual({ keepForever: true });
+  });
+
+  it.each([
+    ["a pin", (drive: DriveApi) => drive.keepRevision("F", "r2")],
+    ["a created file's move", (drive: DriveApi) => drive.moveFile("F", "P", [])],
+  ])("takes %s as done on Drive's status, whatever becomes of the answer's body", async (_name, write) => {
+    let broken = new ReadableStream({
+      pull: controller => controller.error(new TypeError("network lost")),
+    }, { highWaterMark: 0 });
+    let failed = new ReadableStream({ start: controller => controller.error(new TypeError("network lost")) });
+    for (let body of [broken, failed, "{\"id\":", ""]) {
+      let calls = stubFetch([new Response(body)]);
+      await expect(write(api())).resolves.toBeUndefined();
+      expect(calls).toHaveLength(1);
+    }
   });
 
   it("sends a pin only once, leaving a failure Drive could retry to the approval that sent it", async () => {

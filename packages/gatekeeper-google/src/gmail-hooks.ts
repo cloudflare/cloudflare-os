@@ -14,6 +14,7 @@ import { validateRpc } from "capnweb-validate";
 import { HookRegistry, type HookCapabilities, type HookDelivery } from "@gadgets/gatekeeper-kit/hook-registry";
 import { SingleFlight } from "@gadgets/gatekeeper-kit/single-flight";
 import type { HookController, HookInitiator, HookTargetMetadata } from "@gadgets/workshop-shared/gatekeeper";
+import { userAccount } from "./auth-retry";
 import { GmailApi, GmailApiError } from "./google-api";
 import { obsContext } from "./observability";
 import type { PushHooksEnv } from "./pubsub-push";
@@ -407,7 +408,7 @@ export class GmailHookDriver extends DurableObject<Env> {
   }
 
   #account(userObjectId: string) {
-    return this.ctx.exports.UserAccount.get(this.ctx.exports.UserAccount.idFromString(userObjectId));
+    return userAccount(this.ctx.exports, userObjectId);
   }
 
   /** Watch the mailbox, joining any watch already in flight. */

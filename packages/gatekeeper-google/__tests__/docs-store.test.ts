@@ -1,43 +1,39 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { createSimulationStore } from "@gadgets/gatekeeper-kit/simulation-store";
 import { describe, expect, it, vi } from "vitest";
 import type { GoogleDocsRequest, GoogleDocsTab } from "../src/docs-api";
 import * as model from "../src/docs-model";
 import {
   applyDocsRequests, hasModelFootnotes, hasModelIndexes, isModelIndexed, replayCost,
-  unindexedTabRefusal,
 } from "../src/docs-model";
 import { storedTabReading, unwrapped } from "../src/docs-reading";
 import {
-  docEditKey, docEditResult, docTabReducer, renderTab, type DocEdit, type DocRefusal,
-  type QueuedDocRecord,
+  docEditKey, docEditResult, renderTab, type DocEdit, type DocRefusal,
 } from "../src/docs-replay";
 import { DOC_COPY_FORMAT_VERSION, DOC_COPY_UNREADABLE, pruneTab } from "../src/docs-replica";
 import {
   DOC_COPY_APPROVAL_GRAIN_MS, DOC_ROW_BYTES, DOC_STORE_FORMAT, DocRowTooLargeError, DocStore,
   docStoreCost, heldDoc, runId, type DocCopyHead, type DocPending, type DocRunSummary,
-  type DocStoreCost, type DocVersion, type StoredRun,
+  type DocVersion, type StoredRun,
 } from "../src/docs-store";
 import { cutRuns, RUN_SIZES, type RunSizes } from "../src/docs-runs";
 import { tableCellCount, tableShape } from "../src/docs-tables";
 import {
-  advanceCarry, docTabToMarkdown, initialCarry, joinRenderedRun, MARKDOWN_RENDERING_VERSION,
-  renderRun, type DocTabSnapshot,
+  advanceCarry, docTabToMarkdown, initialCarry, joinRenderedRun, renderRun, type DocTabSnapshot,
 } from "../src/markdown-converter";
 import {
-  buildTab, BULLET_LIST, footnote, grid, item, NUMBERED_LIST, para, tableAt, type BlockSpec,
-  type Lists,
+  buildTab, BULLET_LIST, footnote, grid, item, NUMBERED_LIST, para, storeCost, tableAt,
+  type BlockSpec, type Lists,
 } from "./doc-fixture";
 import { fakeDocStorage, fakeDocStore, type FakeDocStorage } from "./doc-store-fake";
 import { readFixtures } from "./docs-live-fixtures";
 import { appendRun, largeTabs, summaryOf, throughJson } from "./render-run-tabs";
 import {
-  ANOTHER_DIGEST_SCENARIO, anotherDigestScenario, CAP_COST, CAP_COST_PAIRS, capCostScenario,
-  countedStorage, fetchedRows, listRunsTab, proseTab, RUNS_OF_THREE, scenarioEdit,
+  ANOTHER_DIGEST_SCENARIO, anotherDigestScenario, appendRefusals, CAP_COST, CAP_COST_PAIRS,
+  capCostScenario, countedStorage, fetchedRows, listRunsTab, proseTab, RUNS_OF_THREE, scenarioEdit,
   spent as statementsSpent, STORE_SCENARIO, storedRows, storeScenario, SWEEP_COST, SWEEP_COST_PAIRS,
-  sweepCostScenario, tableScans, tinyTablesTab, wholeTabsFetched, type CapCase, type SweepCase,
-  type WholeTabsFetched,
+  sweepCostScenario, tableScans, tinyTablesTab, UNINDEXED, wholeTabsFetched,
+  type CapCase, type SweepCase, type WholeTabsFetched,
 } from "./doc-store-scenarios";
 
 // The SHA-256 of `text`'s UTF-8 as the Web Crypto API gives it, in lowercase hex.
@@ -130,31 +126,12 @@ function scenarioBaseResult(store: DocStore, version: DocVersion): DocVersion {
   return found.after;
 }
 
-/**
- * The store's costs a test measures: the ingest peak, the widenings and a card's span
- * comparisons are measured where asked.
- */
-type Spent = Omit<
-  DocStoreCost, "ingestPeakBufferedBytes" | "viewWidenings" | "pieceWidenings" | "spanCharsCompared"
->;
-
 /** What `run` spent in the store: the counts' differences, and the peaks from 0. */
-function spent(run: () => unknown): Spent {
-  let before = { ...docStoreCost };
-  docStoreCost.peakRunBytesInHand = 0;
-  docStoreCost.peakMarkdownCharsInHand = 0;
-  run();
-  return {
-    runsDecoded: docStoreCost.runsDecoded - before.runsDecoded,
-    runsRendered: docStoreCost.runsRendered - before.runsRendered,
-    runsKeyed: docStoreCost.runsKeyed - before.runsKeyed,
-    peakRunBytesInHand: docStoreCost.peakRunBytesInHand,
-    peakMarkdownCharsInHand: docStoreCost.peakMarkdownCharsInHand,
-    rowsWritten: docStoreCost.rowsWritten - before.rowsWritten,
-    resultsStored: docStoreCost.resultsStored - before.resultsStored,
-    resultsFound: docStoreCost.resultsFound - before.resultsFound,
-  };
-}
+const spent = (run: () => unknown) => storeCost([
+  "runsDecoded", "runsRendered", "runsKeyed", "peakRunBytesInHand", "peakMarkdownCharsInHand",
+  "rowsWritten", "resultsStored", "resultsFound",
+], run);
+type Spent = ReturnType<typeof spent>;
 
 /** The summary of `version` as storage holds it: read with no run decoded and nothing rendered. */
 function storedSummary(store: DocStore, version: DocVersion): DocRunSummary {
@@ -2538,17 +2515,6 @@ describe("DocStore, runs cut by content", () => {
   /** The digest each stored rendering was made under. */
   const madeBy = (storage: FakeDocStorage) => rowsOf(storage, "doc_md").map(row => row.made);
 
-  /** The record of an append to tab `tabId`, as a replay folds it. */
-  const append = (tabId: string): QueuedDocRecord => ({
-    id: 1,
-    action: { type: "appendText", markdown: "More", tabId, markdownVersion: MARKDOWN_RENDERING_VERSION },
-  });
-  /** What a replay refuses an append to `version` with, where it does. */
-  const refusalOf = (store: DocStore, version: DocVersion) =>
-    createSimulationStore(docTabReducer(store)).fold(version.tabId, version, [append(version.tabId)])
-      .refused.map(({ refusal }) => refusal);
-  const UNINDEXED = [{ reason: unindexedTabRefusal("appendText").message, unindexed: true }];
-
   it("stores a large tab as runs of about 32 KiB, and reads it back", () => {
     let { storage, store } = opened();
     let tab = LARGE();
@@ -3388,13 +3354,13 @@ describe("DocStore, runs cut by content", () => {
     let markdown = store.markdown(version);
     expect(markdown).toBe(docTabToMarkdown(tab).markdown);
     expect(markdown).not.toBe(docTabToMarkdown(placed).markdown);
-    expect(refusalOf(store, version)).toEqual(UNINDEXED);
-    expect(refusalOf(store, store.putTab(DOC, placed, []))).toEqual([]);
+    expect(appendRefusals(store, version)).toEqual(UNINDEXED);
+    expect(appendRefusals(store, store.putTab(DOC, placed, []))).toEqual([]);
 
     // Under another digest the answer is worked out again from the tab decoded, and is the same.
     let other = new DocStore(storage, undefined, "b");
     expect(spent(() => expect(other.unindexed(version)).toBe(true)).runsDecoded).toBe(1);
-    expect(refusalOf(other, version)).toEqual(UNINDEXED);
+    expect(appendRefusals(other, version)).toEqual(UNINDEXED);
     expect(other.unindexed(store.putTab(DOC, placed, []))).toBe(false);
   });
 
@@ -3538,7 +3504,7 @@ describe("DocStore, runs cut by content", () => {
     expect(Number.isInteger(version.bodyEndIndex)).toBe(true);
     expect(store.tab(version)).toEqual(tab);
     expect(store.unindexed(version)).toBe(true);
-    expect(refusalOf(store, version)).toEqual(UNINDEXED);
+    expect(appendRefusals(store, version)).toEqual(UNINDEXED);
   });
 
   it("works the keys of a kept base version out again before any rendering is looked up", () => {

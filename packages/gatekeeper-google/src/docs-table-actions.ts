@@ -1,9 +1,8 @@
 // From a call on a Google Doc to what the connection stores and submits: the checks a call gets
-// once, when it is made, the change to queue with the reference it records of its table, and
-// what the approval card shows. Everything here is a pure function of the tab as it stands and
-// the call. A call is checked by making its change in the tab with the model of Google Docs
-// (`./docs-replay`), so every check a replay repeats is the request builders', which also word
-// its refusal.
+// once, when it is made, the change to queue with the reference it records of its table, and what
+// the approval card shows. A call is checked by making its change in the tab with the model of
+// Google Docs (`./docs-replay`), so every check a replay repeats is the request builders', which
+// also word its refusal.
 
 import {
   buildDescription, sanitizeTitle, truncateToBytes, type RenderedDescription,
@@ -391,7 +390,7 @@ function htmlOf(render: DocTabSnapshot, table: MarkdownRange): string {
 /**
  * The piece of the tab `tab` reads around the table a call names by its number, and the
  * table's place among that piece's tables; or the refusal of a number that names no table.
- * THE ONE PLACE a call's table number becomes a place in a rendering.
+ * The one place a call's table number becomes a place in a rendering.
  */
 function tableAt(
   tab: TabReading, table: number, op: string,
@@ -600,11 +599,9 @@ type ShownResult = {
 export type TableChangeResult = Pick<ChangedMarkdown, "before" | "after" | "span" | "tables">;
 
 /**
- * The lines of `after` that differ from `before`, the Markdown of a tab around a table change
- * with the span the two differ in, without the line breaks around them; `undefined` when the
- * change adds no line to those it replaces, as a deletion does. `tables` are the tables of the
- * tab after the change that stand in `after`, which say whether the lines shown are all of one
- * table.
+ * The lines of `after` that differ from `before`, without the line breaks around them; `undefined`
+ * when the change adds no line to those it replaces, as a deletion does. `tables` are the tables of
+ * the tab after the change, which say whether the lines shown are all of one table.
  */
 function shownResult({ before, after, span, tables }: TableChangeResult): ShownResult | undefined {
   let from = span.start;
@@ -683,11 +680,10 @@ function lineNames(first: number, count: number, noun: string): string {
 }
 
 /**
- * The card of a change to an existing table but for its result: its title, its description
- * so far, not finished, and `shown`, the texts its fields show, which the result must not
- * repeat. Made BEFORE the edit, because the reading lets go of the piece when the edit is
- * made. It holds strings alone: slices of the piece's Markdown, which may keep that one
- * string alive, and nothing of its source map.
+ * The card of a change to an existing table but for its result: its title, its description so far,
+ * and `shown`, the texts its fields show, which the result must not repeat. Made before the edit,
+ * because the reading lets go of the piece when the edit is made. It holds strings alone, and
+ * nothing of the piece's source map.
  */
 type PendingTableCard = {
   title: string;
@@ -947,10 +943,9 @@ function newTableChange(
 }
 
 /**
- * The change a call becomes, checked against the tab `tab` reads in the order a caller
- * meets the checks; for `insertTable`, the change as it is stored. What the builders and
- * the model refuse of it is refused when it is made (`docEditResult`). A call to add a table
- * answers a new table's change, and any other call the change of an existing table.
+ * The change a call becomes, checked against the tab `tab` reads in the order a caller meets the
+ * checks. What the builders and the model refuse of it is refused when it is made
+ * (`docEditResult`).
  */
 export function tableCallChange(
   tab: TabReading, call: Extract<TableCall, { method: "insertTable" }>,
@@ -1000,13 +995,11 @@ function asked<T>(ask: () => T): T {
 
 /**
  * `call` checked against the tab `tab` reads, and the change to queue with its card: what
- * `prepareTableChange` answers, over any reading of the tab and with no store. The call's
- * checks and an existing table's card, but for its result, are made first, from the piece
- * `tab` answers; then `made(change)` makes the change in the tab, once (what the builders and
- * the model refuse of it is thrown there), and answers how to read what the tab reads as with
- * it; a new table's number is asked of `tab` (`insertedTableNumber`); the change's stored size
- * is checked; and only then is what `made` answered called, once, for the card's last field.
- * Nothing of a piece `tab` answered is named here while `made` runs.
+ * `prepareTableChange` answers, over any reading of the tab and with no store. The call's checks
+ * and an existing table's card, but for its result, are made first, from the piece `tab` answers;
+ * then `made(change)` makes the change, once, and answers how to read what the tab reads as with
+ * it, which is called for the card's last field only once every check passed. Nothing of a piece
+ * `tab` answered is named here while `made` runs.
  */
 export function tableChangeFrom(
   tab: TabReading, call: TableCall, label: string,
@@ -1040,29 +1033,19 @@ export function tableChangeFrom(
 }
 
 /**
- * Check a call against the tab as it stands, with every pending edit applied, and build the
- * change to queue and its card (`tableChangeFrom`). The change is made in the tab by the model,
- * so a call the builders or the model refuse never becomes a card, and the card shows the lines
- * of the tab that will read otherwise once the change is made. `label` names the tab in
- * approval text.
+ * Check a call against the tab as it stands, with every pending edit applied, and build the change
+ * to queue and its card (`tableChangeFrom`). The change is made in the tab by the model, so a call
+ * the builders or the model refuse never becomes a card, and the card shows the lines of the tab
+ * that will read otherwise once the change is made. `label` names the tab in approval text.
  *
- * `version` is the tab in `store`, read through one reading (`storedTabReading`) that the
- * checks and the edit ask: the table a call names is found by its number in the runs'
- * summaries, and the checks, the requests and the card of a change to it are made from the
- * piece around it; a new table's place is found by a scan of the stored Markdown or at the
- * tab's end. The card of a change to an existing table is written from that piece BEFORE the
- * edit, but for its result: the reading lets go of the piece as the edit is made, so no
- * rendering of the tab before is in hand while the model runs. The change is made with
- * `docEditResult`, which stores what it makes, before the caller's later checks and before
- * the change is queued (the editor sweeps the copy before it prepares, so a preparation that
- * fails later leaves rows the next one removes). A new table's number is then read from the
- * piece around its place, made once more (`insertedTableNumber`). The card's result reads the
- * stored Markdown of the runs in which the tab reads otherwise with the change
- * (`changedMarkdown`), and neither tab's Markdown whole: where the change renumbers a list
- * far after its table, those runs reach that far, bounded by the tab's Markdown. What storage
- * throws beneath the reading passes as storage threw it (`unwrapped`); the card's reads run
- * after the edit is stored, in no transaction, so a copy they find unreadable is dropped by
- * the store where it throws.
+ * The change is made with `docEditResult`, which stores what it makes before the caller's later
+ * checks and before the change is queued: the editor sweeps the copy before it prepares, so a
+ * preparation that fails later leaves rows the next one removes. The card's result reads the stored
+ * Markdown of the runs in which the tab reads otherwise with the change (`changedMarkdown`), and
+ * neither tab's Markdown whole: where the change renumbers a list far after its table, those runs
+ * reach that far. What storage throws beneath the reading passes as storage threw it (`unwrapped`);
+ * the card's reads run after the edit is stored, in no transaction, so a copy they find unreadable
+ * is dropped by the store where it throws.
  */
 export function prepareTableChange(
   store: DocStore, version: DocVersion, call: TableCall, label: string,
@@ -1556,17 +1539,13 @@ function replacementPlace(
 }
 
 /**
- * Check a replacement against the tab as it stands, on the path it takes, and say what its card
- * shows: the tab's rendering before and after the replacement is made in it, over the span that
- * differs (`changedSpan`). Throws the refusal of text that is not in the tab exactly once, and
- * whatever the builders or the model refuse. `label` names the tab in approval text. `version`
- * is the tab in `store`: the text is found by a scan of its stored Markdown and the path from
- * the piece around it, through one reading (`storedTabReading`) that the edit asks too; the
- * replacement is made with `docEditResult`, which stores what it makes; and the card reads the
- * stored Markdown of the runs in which the tab reads otherwise with it (`changedMarkdown`),
- * and neither tab's Markdown whole. What storage throws beneath the reading passes as storage
- * threw it (`unwrapped`); the card's reads run after the edit is stored, in no transaction, so
- * a copy they find unreadable is dropped by the store where it throws.
+ * Check a replacement against the tab as it stands, and say what its card shows: the tab's
+ * rendering before and after the replacement is made in it, over the span that differs
+ * (`changedSpan`). Throws the refusal of text that is not in the tab exactly once, and whatever the
+ * builders or the model refuse. `label` names the tab in approval text. The replacement is made
+ * with `docEditResult`, which stores what it makes; the card then reads the stored Markdown of the
+ * runs in which the tab reads otherwise with it (`changedMarkdown`), in no transaction, so a copy
+ * found unreadable is dropped by the store where it throws.
  * @param limit The display limit of the caller: a card whose span holds more than
  * `limit.chars` characters before the text named, or after it, is refused with
  * `limit.refusal()` before any of them is joined. The caller's own check of what the card
@@ -1611,17 +1590,12 @@ export function prepareTextReplacement(
 }
 
 /**
- * Check an append against the tab as it stands and give what it adds as a read will return it:
- * the text the tab's rendering gains once the append is made, every empty paragraph the append
- * writes included, without the one line break that sets it off from the tab's text before it and
- * without the line break that ends its last line. On a blank tab that is the tab's whole text.
- * `version` is the tab in `store`: the append is built from the piece at the tab's end, through
- * one reading (`storedTabReading`), and made with `docEditResult`, which stores what it makes;
- * what it adds is read from the stored Markdown of the runs in which the tab reads otherwise
- * with it (`changedMarkdown`), and on a blank tab from the Markdown of the tab it gives, which
- * is the append's own text. What storage throws beneath the reading passes as storage threw it
- * (`unwrapped`); the reads after the edit run in no transaction, so a copy they find unreadable
- * is dropped by the store where it throws.
+ * Check an append against the tab as it stands and give what it adds as a read will return it: the
+ * text the tab's rendering gains once the append is made, every empty paragraph the append writes
+ * included, without the one line break that sets it off from the tab's text before it and without
+ * the line break that ends its last line. On a blank tab that is the tab's whole text. The append
+ * is made with `docEditResult`, which stores what it makes; what it adds is then read from the
+ * stored Markdown of the runs in which the tab reads otherwise with it (`changedMarkdown`).
  */
 export function prepareAppend(store: DocStore, version: DocVersion, markdown: string): string {
   return unwrapped(() => {
