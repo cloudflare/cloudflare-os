@@ -215,12 +215,14 @@ export function alwaysAvailableResources(seeds: SeedBindingInfo[]): AlwaysAvaila
 }
 
 /**
- * The history one agent pass replays: the active compaction checkpoint, if any, the chat log from
- * it on, and the token total the provider reported for the chat's last model step (zero when none
- * is recorded). See AgentHooks.loadChatHistory.
+ * The history one agent pass replays: the active compaction checkpoint, if any, with the changes
+ * still proposed before it composed into one (see CompactionCheckpoint.proposedSequences), the
+ * chat log from it on, and the token total the provider reported for the chat's last model step
+ * (zero when none is recorded). See AgentHooks.loadChatHistory.
  */
 export type ChatHistory = {
   checkpoint?: CompactionCheckpoint;
+  compactedChange?: CodeChange;
   chatMessages: StoredChatMessage[];
   measuredTokens: number;
 };
@@ -232,7 +234,7 @@ export type ChatHistory = {
 type AgentPassOutcome =
   | {type: "finished"; lastRequest?: CachedRequest}
   | {type: "reloadForCompaction"}
-  | {type: "compacted"; checkpoint: CompactionCheckpoint}
+  | {type: "compacted"}
   | {type: "transientFailure"; error: AgentTurnError};
 
 type AgentProgress = {
@@ -1788,7 +1790,6 @@ export async function runAgent(
       hooks.emitChatStreamEvent(chatId, {type: "streamReset"});
       await scheduler.wait(1000 * retries);
     }
-    if (outcome.type === "compacted") hooks.commitChatCompaction(chatId, outcome.checkpoint);
     if (outcome.type === "finished") return outcome.lastRequest;
     if (isCompactionTurn(history.chatMessages.toReversed())) return undefined;
     abortSignal.throwIfAborted();
@@ -1800,7 +1801,7 @@ async function runAgentPass(
     handle: ModelHandle,
     chatId: number,
     author: AiChatAuthorInfo,
-    {checkpoint, chatMessages, measuredTokens}: ChatHistory,
+    {checkpoint, compactedChange, chatMessages, measuredTokens}: ChatHistory,
     abortSignal: AbortSignal,
     initiator: AiChatAuthorInfo,
     modelConfig: AiModelConfig,
@@ -2483,9 +2484,9 @@ async function runAgentPass(
   for (let pin of checkpoint?.pins ?? []) {
     await applyReplayedPin(pin);
   }
-  if (checkpoint?.proposedChange) {
-    await seedWorktreeBasesForChange(checkpoint.proposedChange);
-    applyReplayedChange(checkpoint.proposedChange, false);
+  if (compactedChange) {
+    await seedWorktreeBasesForChange(compactedChange);
+    applyReplayedChange(compactedChange, false);
   }
 
   // Which images and PDFs go inline. Whether one does depends only on its own message, so a
@@ -4889,7 +4890,8 @@ async function runAgentPass(
               ]),
               checkpoint),
         };
-        return {type: "compacted", checkpoint: compacted};
+        hooks.commitChatCompaction(chatId, compacted);
+        return {type: "compacted"};
       } catch (error) {
         // Compaction for the token budget triggers below the limit, so the turn's own prompt
         // still fits and a failed summary must not fail the turn. Cancellation, an explicit

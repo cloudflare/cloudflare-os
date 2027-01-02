@@ -2,7 +2,7 @@ import {
   COMPACTION_TRIGGER_RATIO, SUGGESTED_MODELS, WORKERS_AI_OUTPUT_LIMIT, type AiChatMessage,
   type AiModelConfig, type ChatGadgetPinRecord,
 } from "@gadgets/workshop-shared/api";
-import {composeEpochChanges, type CodeChange} from "@gadgets/workshop-shared/code-change";
+import type {CodeChange} from "@gadgets/workshop-shared/code-change";
 import type {Api, Message, Model} from "@earendil-works/pi-ai";
 import type {ChatBindingEntry, CompactionCheckpoint} from "./storage-schema/overseer-storage";
 import {zeroUsage} from "./ai-invoke";
@@ -445,10 +445,13 @@ export function buildCompactionState(
  * epoch it lies in, and the changes still proposed before it. `messages` start at `previous`'s
  * boundary and may run past `compactedTo`, so a revert recorded after the boundary still drops the
  * changes before it. That is how a revert refolds a checkpoint without touching its summary.
+ *
+ * A `previous` from before batches were named (see CompactionCheckpoint.proposedChange) names
+ * none to carry forward: fold the log from the start of the epoch without it instead.
  */
 export function foldCompactedCode(
     messages: AiChatMessage[], compactedTo: number, previous: CompactionCheckpoint | undefined)
-    : Pick<CompactionCheckpoint, "pins" | "epoch" | "proposedChange"> {
+    : Pick<CompactionCheckpoint, "pins" | "epoch" | "proposedSequences"> {
   let compacted = messages.filter(message => message.sequence < compactedTo);
 
   // Pins active at the boundary, and the epoch it lies in: seeded from the previous checkpoint
@@ -480,23 +483,18 @@ export function foldCompactedCode(
   }
 
   // Proposed changes stay addressable by sequence until a merge accepts them or a revert drops
-  // them; the checkpoint carries their composition so replay needn't load the compacted
-  // messages. A carried-forward prefix is addressed below every message in this span: the
-  // previous checkpoint already folded it, so nothing here can accept or revert part of it.
-  // Composition is bounded by content size, not edit count, so `proposedChange` can't grow with
-  // history the way merged CRDT updates could. A declaration in the span re-roots its gadget,
-  // dropping that gadget's part of what came before it, the carried-forward prefix included.
-  // A later merge is not applied here, since replay applies it to the whole checkpoint, but a
-  // later revert is: replay can't take back part of a composed change.
-  let proposedChange = composeEpochChanges(foldProposedChanges(
-      compacted,
-      previous?.proposedChange !== undefined
-          ? [{sequence: -1, change: previous.proposedChange}] : [])
-      .filter(batch => statuses.get(batch.sequence) !== "reverted"));
+  // them, so the checkpoint names them rather than copying them: composed, they can outgrow
+  // the one storage record a checkpoint is (see CompactionCheckpoint.proposedSequences). The
+  // previous checkpoint's are carried forward. A later merge is not applied here, since replay
+  // applies it to the whole checkpoint, but a later revert is: replay can't take back part of
+  // a composed change.
+  let proposed = foldProposedChanges(
+      compacted, (previous?.proposedSequences ?? []).map(sequence => ({sequence})))
+      .filter(batch => statuses.get(batch.sequence) !== "reverted");
 
   return {
     pins: pins.size === 0 ? undefined : [...pins.values()],
     epoch,
-    proposedChange,
+    proposedSequences: proposed.map(batch => batch.sequence),
   };
 }

@@ -884,7 +884,7 @@ export type ChatBindingEntry =
  * Stores replay state for one compacted chat prefix. A chat keeps every checkpoint it has
  * published, so reading history or reverting can select the newest checkpoint below any sequence.
  * The summary never changes; a revert reaching below the boundary refolds the code state (`pins`,
- * `epoch`, `proposedChange`) from the log.
+ * `epoch`, `proposedSequences`) from the log.
  */
 export type CompactionCheckpoint = {
   /** Chat this checkpoint belongs to. */
@@ -938,7 +938,8 @@ export type CompactionCheckpoint = {
 
   /**
    * The pins active at the boundary: each gadget's last surviving declaration before it (see
-   * ChatGadgetPinRecord). Replay establishes their base trees before applying `proposedChange`.
+   * ChatGadgetPinRecord). Replay establishes their base trees before applying the proposed
+   * changes.
    */
   pins?: ChatGadgetPinRecord[];
 
@@ -951,22 +952,31 @@ export type CompactionCheckpoint = {
   /**
    * Historical (pre-git-storage): still-proposed and accepted Yjs updates from before the
    * boundary. Survive only as stored data on pre-conversion checkpoints, read by the migration's
-   * conversion; new checkpoints record `proposedChange` instead.
+   * conversion; new checkpoints record `proposedSequences` instead.
    */
   acceptedChanges?: Uint8Array;
   proposedChanges?: Uint8Array;
 
   /**
-   * Still-proposed code changes from before the boundary, composed into one change over `pins`
-   * (bounded by content size, not edit history). Individual batches remain addressable through
-   * the chat log, so reverting to a point before the boundary is still possible.
+   * The sequences of the "changes" messages before the boundary that are still proposed, in log
+   * order. Replay and history pages compose them into one change over `pins` when they read
+   * the checkpoint (see Overseer's compactedChange). The checkpoint names the batches instead
+   * of holding their composition because a storage record is capped at 8 MiB, and the changes
+   * of a few steps can compose past that: each step's alone may come close to it.
    *
-   * This is content and nothing else: what replay applies over the pins' trees. It is absent
-   * when the composition leaves nothing, which says nothing about whether the prefix proposes
-   * anything. A pin can be the whole of a proposal (a merge commit, see ChatGadgetPinRecord), and
-   * provisional gadget creations and binding additions are recorded by the registry rows they
-   * created (`GadgetRecord.pending`, `BindingRecord.pending`), untouched by compaction. What a
-   * chat proposes is read from that state, never from this (see mergeChanges).
+   * The composition is content and nothing else: what replay applies over the pins' trees. That
+   * it is empty says nothing about whether the prefix proposes anything. A pin can be the whole
+   * of a proposal (a merge commit, see ChatGadgetPinRecord), and provisional gadget creations
+   * and binding additions are recorded by the registry rows they created
+   * (`GadgetRecord.pending`, `BindingRecord.pending`), untouched by compaction. What a chat
+   * proposes is read from that state, never from this (see mergeChanges).
+   */
+  proposedSequences?: number[];
+
+  /**
+   * Historical: on a checkpoint written before batches were named, their composition, in place
+   * of `proposedSequences`. It is read as it is until the chat next compacts or a revert
+   * refolds the checkpoint, either of which names the batches from the log.
    */
   proposedChange?: CodeChange;
 };

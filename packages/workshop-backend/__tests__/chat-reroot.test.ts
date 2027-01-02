@@ -167,15 +167,16 @@ async function updateAsBefore(impl: any, files: Record<string, string>): Promise
 }
 
 // Publishes a checkpoint compacting everything before `compactedTo`, as a compaction would.
+// Returns its pins and the change it composes to.
 function compact(impl: any, compactedTo: number) {
   let previous = impl.getActiveChatCompaction(CHAT);
   let messages = chatMessages(impl)
       .filter(msg => previous === undefined || msg.sequence >= previous.compactedTo);
-  let state = buildCompactionState(messages, compactedTo, [], previous);
-  impl.storage.chatCompactions.put(
-      { chatId: CHAT, compactedTo, summary: "Earlier work.", ...state });
+  let checkpoint = { chatId: CHAT, compactedTo, summary: "Earlier work.",
+                     ...buildCompactionState(messages, compactedTo, [], previous) };
+  impl.storage.chatCompactions.put(checkpoint);
   impl.storage.chatMeta.put({ ...impl.storage.chatMeta.get(CHAT), compactedTo });
-  return state;
+  return { pins: checkpoint.pins, proposedChange: impl.compactedChange(checkpoint) };
 }
 
 // Runs one agent turn, prompted by a new user message, in which the model makes `calls` and
@@ -232,7 +233,8 @@ async function expectLogFolds(impl: any, expected: Record<string, string>, chatI
   let checkpointPin = state.pins!.find(p => p.gadgetId === GADGET)!;
   expect(checkpointPin.baseCommit).toBe(pin(impl, chatId)!.baseCommit);
   let replayed = await commitTree(impl, checkpointPin.baseCommit);
-  if (state.proposedChange) replayed = applyCodeChange(replayed, state.proposedChange);
+  let change = impl.compactedChange({ chatId, ...state });
+  if (change) replayed = applyCodeChange(replayed, change);
   expect(Object.fromEntries(replayed.get(GADGET)!)).toEqual(expected);
 }
 

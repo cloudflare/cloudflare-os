@@ -312,6 +312,24 @@ describe("composeEpochChanges", () => {
     });
   });
 
+  it("leaves what applying each batch in order leaves, through edits after a set", () => {
+    let changes: CodeChange[] = [
+      { 1: [["f.txt", { set: "one\ntwo\n" }], ["g.txt", { set: "gee" }]] },
+      { 1: [["f.txt", { edit: [3, [0, "!"], 5] }]] },
+      { 1: [["f.txt", { edit: [9, [0, "three", ""]] }], ["g.txt", { remove: true }]] },
+      { 1: [["g.txt", { set: "new" }]] },
+      { 1: [["g.txt", { edit: [[3, "newer"]] }]] },
+    ];
+    let applied: CodeContent = new Map();
+    for (let change of changes) applied = applyCodeChange(applied, change);
+
+    let composed = composeEpochChanges(changes.map(change => ({ change })));
+    expect(composed).toEqual({
+      1: [["f.txt", { set: "one!\ntwo\nthree\n" }], ["g.txt", { set: "newer" }]],
+    });
+    expect(toPlain(applyCodeChange(new Map(), composed!))).toEqual(toPlain(applied));
+  });
+
   it("returns no change, never an empty one, when a re-root leaves nothing", () => {
     expect(composeEpochChanges([
       { change: { 1: [["a.txt", { set: "a" }]] } },
