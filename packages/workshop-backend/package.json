@@ -14,7 +14,7 @@
     "import:bundled-blueprint": "node scripts/import-bundled-blueprint.ts"
   },
   "dependencies": {
-    "@cloudflare/puppeteer": "^2.0.1",
+    "@cloudflare/puppeteer": "^3.0.0",
     "@earendil-works/pi-agent-core": "1.11.0",
     "@earendil-works/pi-ai": "1.11.0",
     "@gadgets/error-reporting": "workspace:*",
