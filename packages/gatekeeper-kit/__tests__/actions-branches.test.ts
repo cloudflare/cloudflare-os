@@ -25,10 +25,14 @@ type Actions = {
 const presentation = { title: "Act", description: "…", implementsRevert: false };
 const policy = { autoApprovable: true, delivery: "continue-with-simulation" } as const;
 
-type Host = { bound: Map<string, string>; applied: string[]; rejected: string[] };
+type Host = {
+  bound: Map<string, string>; applied: string[]; rejected: string[];
+  /** What a reject hook was told was still waiting for its submission's reply. */
+  unconfirmed: string[];
+};
 
 function newHost(): Host {
-  return { bound: new Map(), applied: [], rejected: [] };
+  return { bound: new Map(), applied: [], rejected: [], unconfirmed: [] };
 }
 
 const nameOf = (action: TaggedAction<Actions>) =>
@@ -81,7 +85,10 @@ function declare(options: Options = {}) {
         if (error) throw error;
         host.applied.push(payload.text);
       },
-      reject: async (payload, host) => void host.rejected.push(payload.text),
+      reject: async (payload, host, { unconfirmed }) => {
+        host.rejected.push(payload.text);
+        if (unconfirmed) host.unconfirmed.push(payload.text);
+      },
     },
   }, {
     fence: "none",
@@ -606,6 +613,19 @@ describe("a submission an earlier activation never saw answered", () => {
     expect(journal.get(id)).toBeUndefined();
     expect(host.rejected).toEqual(["unconfirmed"]);
     expect(session.pending()).toEqual([]);
+  });
+
+  it("tells the reject hook a record was unconfirmed, as it was before the rejection confirmed it", async () => {
+    const kv = fakeKv();
+    const id = crashedSubmission(kv);
+    const { set, host } = activation(kv);
+    // Rejected before any session settles it.
+    await set.reject(id);
+    const shown = await (await set.session(acceptingQueue(() => true).queue, B))
+      .submit("note", { text: "shown" });
+    await set.reject(shown);
+    expect(host.rejected).toEqual(["unconfirmed", "shown"]);
+    expect(host.unconfirmed).toEqual(["unconfirmed"]);
   });
 
   it("keeps a submission whose call failed when the Workshop holds it", async () => {
