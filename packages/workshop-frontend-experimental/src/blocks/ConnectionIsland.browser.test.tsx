@@ -65,6 +65,37 @@ describe('ConnectionIsland & ConnectButton browser behavior', () => {
     }
   })
 
+  it('keeps Sign in inside a 320px viewport, says what to do once the window was blocked, then that the viewer is signed in', async () => {
+    await page.viewport(320, 640)
+    function Harness() {
+      const [state, setState] = useState<ConnectionIslandState>({ status: 'signedOut', blocked: false, onSignIn: () => {} })
+      if (state.status !== 'signedOut') return <ConnectionIsland state={state} onDismiss={() => {}} />
+      // The first window is blocked; the next opens, and is signed in.
+      const onSignIn = () => setState(state.blocked ? { status: 'reconnected', signedIn: true } : { ...state, blocked: true })
+      return <ConnectionIsland state={{ ...state, onSignIn }} onDismiss={() => {}} />
+    }
+
+    const container = mount(<Harness />, 'fixed inset-x-0 top-3 flex justify-center')
+    const signIn = () => Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Sign in')
+    const fits = async () => {
+      await vi.waitFor(() => {
+        const rect = signIn()!.getBoundingClientRect()
+        expect(rect.width).toBeGreaterThan(0)
+        expect(rect.left).toBeGreaterThanOrEqual(0)
+        expect(rect.right).toBeLessThanOrEqual(320)
+      })
+    }
+
+    await vi.waitFor(() => expect(container.textContent).toContain('You’re signed out'))
+    await fits()
+    await userEvent.click(signIn()!)
+    await vi.waitFor(() => expect(container.textContent).toContain('Allow pop-ups to sign in'))
+    await fits()
+    await userEvent.click(signIn()!)
+    await vi.waitFor(() => expect(container.textContent).toContain('Signed in'))
+    expect(signIn()).toBeUndefined()
+  })
+
   it('transitions from expired notice to reconnected confirmation', async () => {
     await page.viewport(1024, 640)
     function Harness() {

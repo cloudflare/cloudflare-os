@@ -114,6 +114,16 @@ beside the page read again over what is shown, and the lists load again with the
 meanwhile. Nothing loads over the lost connection, which could only fail: what opens meanwhile
 says it is loading until the new `api` is there.
 
+Behind Cloudflare Access, a session that ran out turns every request away to its sign-in page,
+the socket's included, which looks to the page like a server it cannot reach. So while the
+connection is down a tab that is shown asks Access (`useAccessSignedOut`, `rpc/accessSession.ts`,
+plain and tested: the 401 it answers a request sent with `X-Requested-With`), and once it says so
+the island says the viewer is signed out, with Sign in (`ConnectionNotice.setSignedOut`,
+`useAccessSignInWindow`). The page is never reloaded for it. Signing in is in a window beside the
+page (`openAccessSignIn`), which ends on `/signed-in` (`SignedInPane`, beneath `RpcGate`), tells
+every page of the app in the browser and closes itself; each makes its connection again at once,
+and says that the viewer is signed in. The old app has its page at the same path.
+
 `OutputsFeedProvider` and `WorkspaceSummariesProvider` keep one store across connections. They
 stop the old subscription and start it on the new API, showing the last account snapshot until the
 new snapshot arrives. `UserPreferencesProvider` does the same (see above).

@@ -13,6 +13,8 @@ import GadgetUI, { type GadgetUIFocus } from './GadgetUI'
 import { WorkshopButton } from './components/WorkshopControls'
 import UserMenu from './components/UserMenu'
 import { GadgetPresence } from './components/GadgetPresence'
+import ReconnectingChip from './components/ReconnectingChip'
+import { useIsAccessSignedOut } from './features/stale-session/AccessSignedOutContext'
 import TopBarNotice from './TopBarNotice'
 import { ExpiredGatekeepersButton } from './components/ExpiredAccountsProvider'
 import GadgetExportMenu from './GadgetExportMenu'
@@ -79,6 +81,7 @@ export default function GadgetUseView({
   authenticatedApi,
   currentUserId,
 }: Props) {
+  const signedOut = useIsAccessSignedOut()
   return (
     <div className="relative flex h-full flex-col overflow-hidden bg-kumo-base">
       {/* ═══ TOP BAR ════════════════════════════════════════════════════════════ */}
@@ -116,6 +119,8 @@ export default function GadgetUseView({
 
         {/* Right: snapshot status, presence and user menu */}
         <div className="flex items-center gap-2 flex-shrink-0">
+          {/* A drop mends itself and reopens the gadget, so only one the viewer has to end is said. */}
+          {signedOut && <ReconnectingChip />}
           {snapshot && gadgetOpenFailure === null && (
             <GadgetSnapshotStatus {...snapshot} />
           )}

@@ -27,9 +27,10 @@ self.addEventListener("push", (event) => {
 });
 
 // Pages that render without the Workshop, so nothing there opens the chat: a connect popup that a
-// failed connect left open, and sign-up. The handoff path is kept in step with HANDOFF_PATH in
-// src/connectHandoff.ts by serviceWorker.test.ts.
-const STANDALONE_PATHS = new Set(["/connect/handoff", "/signup"]);
+// failed connect left open, the window to sign in again in, and sign-up. The handoff path is kept
+// in step with HANDOFF_PATH in src/connectHandoff.ts, and the signed-in path with
+// ACCESS_SIGNED_IN_PATH in src/features/stale-session/accessSession.ts, by serviceWorker.test.ts.
+const STANDALONE_PATHS = new Set(["/connect/handoff", "/signed-in", "/signup"]);
 
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();

@@ -39,6 +39,7 @@ import { readLayoutPrefs, writeLayoutPrefs } from '@/prefs/layoutPrefs'
 import { useApi } from '@/rpc/ApiContext'
 import { signOut } from '@/rpc/signOut'
 import { useConnectionNotice } from '@/rpc/ConnectionNoticeContext'
+import { useAccessSignInWindow } from '@/rpc/useAccessSignIn'
 import { FeatureFlagsProvider } from '@/rpc/FeatureFlagsProvider'
 import { RpcGate } from '@/rpc/RpcGate'
 import { hasNextUiCookie, switchToClassicUi, useClassicUiFallback } from '@/rpc/useClassicUiFallback'
@@ -768,8 +769,10 @@ const AppFrame = () => {
   // on screen does not show at all.
   const { notice: taskNotice, dismiss: dismissNotice } = useTaskNotices((inWorkspace, inChat) =>
     chatPage?.params.workspaceId === inWorkspace && chatPage.params.chatId === inChat)
+  // Signed out, the way to sign in again is in a window beside the page, which stays as it is.
+  const signIn = useAccessSignInWindow(connectionState.status === 'reconnecting' && connectionState.signedOut)
   const island: ConnectionIslandState | undefined = connectionState.status !== 'hidden'
-    ? connectionState
+    ? signIn ? { status: 'signedOut', blocked: signIn.blocked, onSignIn: signIn.open } : connectionState
     : taskNotice
       ? {
           status: 'notified',

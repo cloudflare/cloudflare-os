@@ -19,6 +19,7 @@ import { Route as GatekeepersRouteImport } from './routes/gatekeepers'
 import { Route as OutputsRouteImport } from './routes/outputs'
 import { Route as ProfileRouteImport } from './routes/profile'
 import { Route as ProvidersRouteImport } from './routes/providers'
+import { Route as SignedInRouteImport } from './routes/signed-in'
 import { Route as SignupRouteImport } from './routes/signup'
 import { Route as UnreadRouteImport } from './routes/unread'
 import { Route as WorkspacesRouteImport } from './routes/workspaces'
@@ -78,6 +79,11 @@ const ProvidersRoute = ProvidersRouteImport.update({
   path: '/providers',
   getParentRoute: () => rootRouteImport,
 } as any)
+const SignedInRoute = SignedInRouteImport.update({
+  id: '/signed-in',
+  path: '/signed-in',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const SignupRoute = SignupRouteImport.update({
   id: '/signup',
   path: '/signup',
@@ -130,6 +136,7 @@ export interface FileRoutesByFullPath {
   '/outputs': typeof OutputsRoute
   '/profile': typeof ProfileRoute
   '/providers': typeof ProvidersRoute
+  '/signed-in': typeof SignedInRoute
   '/signup': typeof SignupRoute
   '/unread': typeof UnreadRoute
   '/workspaces': typeof WorkspacesRoute
@@ -150,6 +157,7 @@ export interface FileRoutesByTo {
   '/outputs': typeof OutputsRoute
   '/profile': typeof ProfileRoute
   '/providers': typeof ProvidersRoute
+  '/signed-in': typeof SignedInRoute
   '/signup': typeof SignupRoute
   '/unread': typeof UnreadRoute
   '/workspaces': typeof WorkspacesRoute
@@ -171,6 +179,7 @@ export interface FileRoutesById {
   '/outputs': typeof OutputsRoute
   '/profile': typeof ProfileRoute
   '/providers': typeof ProvidersRoute
+  '/signed-in': typeof SignedInRoute
   '/signup': typeof SignupRoute
   '/unread': typeof UnreadRoute
   '/workspaces': typeof WorkspacesRoute
@@ -193,6 +202,7 @@ export interface FileRouteTypes {
     | '/outputs'
     | '/profile'
     | '/providers'
+    | '/signed-in'
     | '/signup'
     | '/unread'
     | '/workspaces'
@@ -213,6 +223,7 @@ export interface FileRouteTypes {
     | '/outputs'
     | '/profile'
     | '/providers'
+    | '/signed-in'
     | '/signup'
     | '/unread'
     | '/workspaces'
@@ -233,6 +244,7 @@ export interface FileRouteTypes {
     | '/outputs'
     | '/profile'
     | '/providers'
+    | '/signed-in'
     | '/signup'
     | '/unread'
     | '/workspaces'
@@ -254,6 +266,7 @@ export interface RootRouteChildren {
   OutputsRoute: typeof OutputsRoute
   ProfileRoute: typeof ProfileRoute
   ProvidersRoute: typeof ProvidersRoute
+  SignedInRoute: typeof SignedInRoute
   SignupRoute: typeof SignupRoute
   UnreadRoute: typeof UnreadRoute
   WorkspacesRoute: typeof WorkspacesRoute
@@ -336,6 +349,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ProvidersRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/signed-in': {
+      id: '/signed-in'
+      path: '/signed-in'
+      fullPath: '/signed-in'
+      preLoaderRoute: typeof SignedInRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/signup': {
       id: '/signup'
       path: '/signup'
@@ -406,6 +426,7 @@ const rootRouteChildren: RootRouteChildren = {
   OutputsRoute: OutputsRoute,
   ProfileRoute: ProfileRoute,
   ProvidersRoute: ProvidersRoute,
+  SignedInRoute: SignedInRoute,
   SignupRoute: SignupRoute,
   UnreadRoute: UnreadRoute,
   WorkspacesRoute: WorkspacesRoute,

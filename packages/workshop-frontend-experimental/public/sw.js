@@ -27,9 +27,11 @@ self.addEventListener("push", (event) => {
 });
 
 // Pages that render without the Workshop, so nothing there opens the chat: a connect popup that a
-// failed connect left open, and sign-up. The handoff path is kept in step with HANDOFF_PATH in
-// the old app's src/connectHandoff.ts; this app has the page at the same path (`routes/connect.handoff.tsx`).
-const STANDALONE_PATHS = new Set(["/connect/handoff", "/signup"]);
+// failed connect left open, the window to sign in again in, and sign-up. The handoff path is kept
+// in step with HANDOFF_PATH in the old app's src/connectHandoff.ts, and the signed-in path with
+// its ACCESS_SIGNED_IN_PATH; this app has both pages at the same paths (`routes/connect.handoff.tsx`,
+// `routes/signed-in.tsx`).
+const STANDALONE_PATHS = new Set(["/connect/handoff", "/signed-in", "/signup"]);
 
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
