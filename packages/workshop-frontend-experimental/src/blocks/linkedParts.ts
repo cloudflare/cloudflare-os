@@ -6,6 +6,10 @@ export type ShownPart = UserMessagePart | { type: 'link'; url: string }
 
 type Capsule = Extract<UserMessagePart, { type: 'capsule' }>
 
+/** A part as it reads in plain text, where it is copied or quoted: what was mentioned by its name, a link by its address. */
+export const writtenPart = (part: ShownPart) =>
+  part.type === 'text' ? part.text : part.type === 'capsule' ? part.title : part.type === 'format' ? part.noun : part.type === 'link' ? part.url : `/${part.name}`
+
 // A space between the words and what is after them.
 const isGap = (part: ShownPart | undefined) => part?.type === 'text' && !part.text.trim()
 

@@ -423,18 +423,25 @@ const formatMentions = (formats: Message<'message'>['formats'], shiftFrom = Infi
 const senderOf = ({ type, id, name }: AiChatAuthorInfo, viewerId: string | undefined) =>
   type === 'user' && id === viewerId ? undefined : name
 
-const userItem = (message: Message<'message'>, viewerId: string | undefined): Omit<UserItem, 'key'> => ({
-  kind: 'user',
-  id: message.sequence,
-  text: message.message,
-  parts: withMentions(message.message, [
+/**
+ * What a message says, with what it mentions where it names them: a connection is sent as a
+ * placeholder among its words (`[0]`), which only these say the name of.
+ */
+export const messageParts = (message: Message<'message'>): MessagePart[] =>
+  withMentions(message.message, [
     ...(message.capsules ?? []).map(({ position, length, description }): Mention => ({
       position,
       length,
       part: { type: 'capsule', title: description.title, url: webUrl(description.url), snippet: description.snippet || undefined },
     })),
     ...formatMentions(message.formats),
-  ]),
+  ])
+
+const userItem = (message: Message<'message'>, viewerId: string | undefined): Omit<UserItem, 'key'> => ({
+  kind: 'user',
+  id: message.sequence,
+  text: message.message,
+  parts: messageParts(message),
   attachments: (message.attachments ?? []).map(({ id, oid, name, mimeType, size, content }) => ({
     id,
     oid,

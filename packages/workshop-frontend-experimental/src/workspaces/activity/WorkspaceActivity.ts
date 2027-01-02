@@ -8,6 +8,8 @@ import {
   type AiChatMetadata,
   type Overseer,
 } from '@gadgets/workshop-shared/api'
+import { linkedParts, writtenPart } from '@/blocks/linkedParts'
+import { messageParts } from '@/chat/chatItems'
 import { ActionUpdates, ChatSubscriber } from '@/chat/ChatSubscriber'
 import { isAgentRun } from '@gadgets/workshop-shared/api'
 import type { ActionEntry } from './activityEntries'
@@ -107,10 +109,29 @@ export const askOf = (message: AiChatMessage): LatestMessage | undefined => {
   return undefined
 }
 
-/** What a message says, as a list's line has it: its first line with words in it, if it has any. */
+/**
+ * What a message says, as a list's line has it: its first line with words in it, if it has any,
+ * read as its bubble draws it, so that a connection is its name and not the placeholder it was
+ * sent as. The name is put in once the words' Markdown is read (`plainLine`), which would take
+ * its punctuation for marks, and is one line whatever it is called, as its pill is. Until then
+ * its place is held by its number between two of a character the words do not have.
+ */
 export const latestOf = (message: AiChatMessage): LatestMessage | undefined => {
   if (message.type !== 'message') return undefined
-  const line = message.message.split('\n').map((each) => plainLine(each.trim())).find(Boolean)
+  const parts = linkedParts(messageParts(message))
+  const written = parts.map((part) => (part.type === 'capsule' ? '' : writtenPart(part))).join('')
+  let code = 0xe000
+  while (written.includes(String.fromCharCode(code))) code++
+  const mark = String.fromCharCode(code)
+  const names: string[] = []
+  const words = parts
+    .map((part) => (part.type === 'capsule' ? `${mark}${names.push(part.title.replace(/\s+/g, ' ').trim()) - 1}${mark}` : writtenPart(part)))
+    .join('')
+  const named = (line: string) => line.split(mark).map((piece, at) => (at % 2 ? names[Number(piece)] ?? '' : piece)).join('')
+  const line = words
+    .split('\n')
+    .map((each) => named(plainLine(each.trim())).trim())
+    .find(Boolean)
   return line ? { text: line.slice(0, PREVIEW), author: message.author, at: message.timestamp } : undefined
 }
 
