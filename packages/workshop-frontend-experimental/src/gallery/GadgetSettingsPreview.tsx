@@ -18,7 +18,7 @@ const BINDINGS: GadgetBinding[] = [
   { name: 'GITHUB', target: 3, resourceTitle: 'cloudflare/gadgets', vendorId: 'github', kind: 'service' },
   { name: 'CALENDAR', target: 4, resourceTitle: 'Team calendar', vendorId: 'google', kind: 'service', chatId: 12 },
   { name: 'SUMMARY_MODEL', target: 5, resourceTitle: 'Claude Haiku', kind: 'model', model: 'claude-haiku-4-5', modelId: 'haiku' },
-  { name: 'TRIAGE', target: 6, resourceTitle: 'Triage', kind: 'agent', model: 'Claude Sonnet', agentConfig: { displayName: 'Triage', modelId: 'sonnet', env: [{ name: 'GITHUB', target: 3, targetTitle: 'cloudflare/gadgets' }] } },
+  { name: 'TRIAGE', target: 6, resourceTitle: 'Triage', kind: 'agent', model: 'Claude Sonnet', agentConfig: { displayName: 'Triage', modelId: 'sonnet', env: [{ name: 'GITHUB', target: 3, targetTitle: 'cloudflare/gadgets' }], webAccess: false } },
 ]
 
 const TEMPLATE: UpdateTemplate = { title: 'Tip jar', description: 'Counts tips for the team lunch, and shows everyone the total.', version: 4, status: 'available' }
@@ -307,7 +307,7 @@ export const GadgetSettingsPreview = () => {
               onUpdateAgent={async (spawnerId, setup) => {
                 await later()
                 setBindings((current) => current.map((binding) => (binding.target === spawnerId
-                  ? { ...binding, resourceTitle: setup.displayName, agentConfig: { displayName: setup.displayName, modelId: setup.modelId, env: Object.entries(setup.env).map(([name, target]) => ({ name, target, targetTitle: name })) } }
+                  ? { ...binding, resourceTitle: setup.displayName, agentConfig: { displayName: setup.displayName, modelId: setup.modelId, env: Object.entries(setup.env).map(([name, target]) => ({ name, target, targetTitle: name })), webAccess: setup.webAccess ?? binding.agentConfig?.webAccess ?? true } }
                   : binding)))
                 say(`updated agent ${spawnerId}: ${setup.displayName}`)
               }}

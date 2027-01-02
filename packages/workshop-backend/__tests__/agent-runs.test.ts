@@ -151,6 +151,39 @@ describe("agent runs", () => {
   }));
 });
 
+describe("agent spawner web access", () => {
+  it("is stored by an update that changes only it, kept by one that omits it, and frozen per run",
+      () => withClient(async (impl, client) => {
+    let spawnerId = await addSpawner(impl, "Investigator");
+    let config: AgentSpawnerConfig = { displayName: "Investigator", modelId: null, env: {} };
+    let stored = async () =>
+        (await client.listAgentSpawners()).find(s => s.id === spawnerId)!.config.webAccess;
+    let runWebAccess = (run: AiChatMetadata) =>
+        impl.storage.chatContext.get(run.id).spawnerConfig.webAccess;
+    let itself: GatekeeperCaller = { from: "gadget", gadgetId: spawnerId };
+
+    await client.updateAgentSpawner(spawnerId, { ...config, webAccess: false });
+    expect(await stored()).toBe(false);
+    let off = await spawn(impl, spawnerId, itself, "Off");
+    expect(runWebAccess(off)).toBe(false);
+
+    // A client that predates the setting renames the spawner.
+    await client.updateAgentSpawner(spawnerId, { ...config, displayName: "Renamed" });
+    expect(await stored()).toBe(false);
+    // Kept by the write itself, against the record as it stands then, not as the client's call
+    // read it before awaiting the model lookup.
+    impl.updateAgentSpawner(spawnerId, { displayName: "Renamed", modelId: null }, {},
+        { modelChanged: false, actorUserId: OWNER_USER_ID });
+    expect(await stored()).toBe(false);
+
+    await client.updateAgentSpawner(spawnerId, { ...config, displayName: "Renamed", webAccess: true });
+    expect(await stored()).toBe(true);
+    let on = await spawn(impl, spawnerId, itself, "On");
+    expect(runWebAccess(on)).toBe(true);
+    expect(runWebAccess(off)).toBe(false);
+  }));
+});
+
 describe("listChats", () => {
   // The chatMeta collection as it was before byListing was declared.
   function preIndexStorage(mock: DurableObjectStorage) {

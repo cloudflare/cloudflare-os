@@ -36,6 +36,8 @@ export type AgentSetup = {
   modelId: string
   /** What it is given, each by the name its runs' code knows it by. None where nothing was offered or chosen. */
   access: { id: number; name: string }[]
+  /** Whether its runs can fetch web pages (`AgentSpawnerConfig.webAccess`). */
+  webAccess: boolean
 }
 
 export type SetUpAgentDialogProps = {
@@ -85,6 +87,7 @@ const SetUpAgentContent = ({ reason, models, initialModel, access, onBack, onSet
   const [model, setModel] = useState<string>()
   // What was changed of what it can be given, by id: whether it is, and the name typed for it.
   const [changed, setChanged] = useState<Record<number, AccessChange>>({})
+  const [webAccess, setWebAccess] = useState(true)
   const [pending, setPending] = useState(false)
   const [problem, setProblem] = useState<string>()
   const modelId = model ?? (models?.some(({ id }) => id === initialModel) ? initialModel : models?.[0]?.id)
@@ -100,7 +103,7 @@ const SetUpAgentContent = ({ reason, models, initialModel, access, onBack, onSet
     setProblem(undefined)
     setPending(true)
     try {
-      await onSetUp({ name: trimmed, modelId, access: accessGiven(rows) })
+      await onSetUp({ name: trimmed, modelId, access: accessGiven(rows), webAccess })
       onDone()
     } catch (error) {
       setProblem(messageOf(error))
@@ -132,6 +135,13 @@ const SetUpAgentContent = ({ reason, models, initialModel, access, onBack, onSet
           {models === undefined
             ? <span role="status" className="appears-late text-sm text-kumo-subtle">Reading your models…</span>
             : <Select aria-label="Model" value={modelId ?? ''} onValueChange={setModel} options={models.map(({ id, name: label }) => ({ id, label }))} placeholder="No models" />}
+        </div>
+        <div className="flex items-center justify-between gap-4">
+          <span className="flex flex-col">
+            <span className="text-base/5 text-kumo-default">Web access</span>
+            <span className="text-sm/5 text-kumo-subtle">When off, new runs can’t fetch web pages themselves. Their connections and gadgets still can, and runs already started keep their setting.</span>
+          </span>
+          <Switch aria-label="Web access" checked={webAccess} disabled={pending} onCheckedChange={setWebAccess} />
         </div>
         {reading ? <p role="status" className="appears-late text-sm/5 text-kumo-subtle">Reading what it can use…</p>
           : rows.length === 0 ? <p className="text-sm/5 text-kumo-subtle">It starts with access to nothing. What the chat gives it later, it can use.</p>

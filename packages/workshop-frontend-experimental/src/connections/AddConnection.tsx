@@ -25,7 +25,7 @@ import type { WorkspaceConnection } from './workspaceConnections'
  * (`newAgentSpawnerGatekeeper`), or as the deployment's admin connection (`newAdminGatekeeper`),
  * so that it can be made again in another workspace.
  */
-export type ConnectionSource = { accountId: number; resourceUrl: string } | { modelId: string } | { agent: { name: string; modelId: string; /** How many of its workspace's connections it was given, which no other workspace has. */ grants?: number } } | { admin: true }
+export type ConnectionSource = { accountId: number; resourceUrl: string } | { modelId: string } | { agent: { name: string; modelId: string; /** How many of its workspace's connections it was given, which no other workspace has. */ grants?: number; /** Set when its web access was turned off (`AgentSpawnerConfig.webAccess`), so it is made again so. */ webAccess?: false } } | { admin: true }
 
 /** A connection just made in a workspace (`newGatekeeper`), as much of it as is shown. */
 export type AddedConnection = {
@@ -146,7 +146,7 @@ export const AddConnection = memo(function AddConnection({ workspaceId, open, on
           onMade={async ({ agent, setup }) => {
             const [gatekeeperId, description] = await Promise.all([agent.getId(), agent.describe()])
             // What it was given here is this workspace's, so it cannot be made again in another as it is: that is said there, rather than making it with nothing.
-            await onAdded({ gatekeeperId, workspaceId, source: { agent: { name: setup.name, modelId: setup.modelId, grants: setup.access.length } }, description: { ...description, title: setup.name }, vendorId: AGENT_KEY, service: AGENT_SERVICE, kind: 'Agent' })
+            await onAdded({ gatekeeperId, workspaceId, source: { agent: { name: setup.name, modelId: setup.modelId, grants: setup.access.length, ...(setup.webAccess ? {} : { webAccess: false as const }) } }, description: { ...description, title: setup.name }, vendorId: AGENT_KEY, service: AGENT_SERVICE, kind: 'Agent' })
           }}
         />
       ) : chosen.key === ADMIN_KEY ? (

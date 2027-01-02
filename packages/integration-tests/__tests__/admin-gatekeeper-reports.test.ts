@@ -8,8 +8,8 @@ import { SCRIPTED_MODEL_ID } from "../src/mock-model.js";
 import { NetworkInterceptor } from "../src/network-interceptor.js";
 import { waitFor, waitForIdleChat } from "../src/rpc-client.js";
 import {
-  addAdminConnection, adminApiOf, agentTurn, isRestricted, newMember, newUser, newWorkspace,
-  observationTitles, OWNER, pendingActions, startAdminHarness, TAGS, turnModels,
+  addAdminConnection, adminActions, adminApiOf, agentTurn, isRestricted, newMember, newUser,
+  newWorkspace, observationTitles, OWNER, pendingActions, startAdminHarness, TAGS, turnModels,
   type AdminConnection, type Suite, type SuiteUser,
 } from "./admin-gatekeeper-harness.js";
 
@@ -94,7 +94,7 @@ it("holds an agent's reply to a reporter for a person, and writes it once approv
   expect(await isRestricted(ws)).toBe(false);
 });
 
-it("reads a report's image through the connection byte for byte, observed as restricted data",
+it("reads a report's image through the connection byte for byte, observed and unmarked",
     async () => {
   const { reporter, report } = await fileReport("pictured");
   // A PNG's signature and filler, which is all the store reads of an image.
@@ -110,7 +110,7 @@ it("reads a report's image through the connection byte for byte, observed as res
       { connection });
   expect(await turn.resumed()).toEqual({ image: { value: [...bytes] } });
   expect(await observationTitles(ws)).toContain("Read a feedback report's image");
-  expect(await isRestricted(ws)).toBe(true);
+  expect(await isRestricted(ws)).toBe(false);
 });
 
 it("queues an agent's note, status and claim as actions a rule may approve, and labels each",
@@ -138,6 +138,37 @@ it("queues an agent's note, status and claim as actions a rule may approve, and 
     assignee: { id: OWNER, via: "gatekeeper", agent: { workspaceId: id } } });
   expect(read.entries.map(entry => [entry.visibility, entry.via])).toEqual(
       [["admins", "gatekeeper"], ["public", "gatekeeper"], ["admins", "gatekeeper"]]);
+});
+
+it("applies a note under a rule after the agent has read the report, and holds a reply for a " +
+    "person", async () => {
+  const { report } = await fileReport("ruled");
+  const { ws, connection } = await triageWorkspace("Triage, rules");
+  await ws.setAutoApprovedActionKind(connection.id, {
+    tag: TAGS.feedbackReportNote, label: "Write an admins-only note on a feedback report",
+  });
+
+  const turn = await agentTurn(owner, ws, [
+    attempt("read", `env.ADMIN.getFeedbackReport(${json(report.id)}).then(read => read.id)`),
+    attempt("note", `env.ADMIN.addFeedbackReportEntry(${json(report.id)}, "Likely the quota bug.", "admins")`),
+    attempt("reply", `env.ADMIN.addFeedbackReportEntry(${json(report.id)}, "Which browser?", "public")`),
+  ].join("\n"), { connection });
+  // The read is recorded and marks nothing, so the rule still applies the note, with no card.
+  const [card] = await pendingActions(ws, 1);
+  expect(card!.description.actionKind?.tag).toBe(TAGS.feedbackReportReply);
+  expect(await observationTitles(ws)).toEqual(["Read a feedback report"]);
+  expect(await isRestricted(ws)).toBe(false);
+  const [note] = await adminActions(ws);
+  expect(note).toMatchObject({ state: "approved", autoApproved: true,
+    description: { actionKind: { tag: TAGS.feedbackReportNote } } });
+  expect((await admin.getFeedbackReport(report.id)).entries.map(entry => entry.visibility))
+      .toEqual(["admins"]);
+
+  await ws.approveAction(card!.id);
+  expect(await turn.resumed()).toEqual(
+      { read: { value: report.id }, note: { value: null }, reply: { value: null } });
+  expect((await admin.getFeedbackReport(report.id)).entries.map(entry => entry.visibility))
+      .toEqual(["admins", "public"]);
 });
 
 // A gadget whose watcher records each event it is called with.
@@ -206,7 +237,7 @@ it("calls a gadget's watcher, once a person enables it, with each report filed a
   ]));
   expect(JSON.stringify(events)).not.toContain(report.text);
   expect(JSON.stringify(events)).not.toContain(before.id);
-  // Each delivery is recorded in the workspace, and marks it as reading through the binding does.
+  // Each delivery is recorded in the workspace, and marks nothing, as a read through the binding.
   expect(await observationTitles(ws)).toEqual(Array(2).fill("Receive a feedback report event"));
-  expect(await isRestricted(ws)).toBe(true);
+  expect(await isRestricted(ws)).toBe(false);
 });

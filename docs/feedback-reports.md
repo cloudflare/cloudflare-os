@@ -547,10 +547,8 @@ Admin API, and four writes queued as actions, which are made only once approved.
   release can be approved by a rule, since they stay among the admins, and so can a change of
   status, which reaches the reporter: they read a change of the status they see, and a rule that
   closes a report leaves its reporter unable to reply or add an image. A chat in Auto mode applies
-  any of these three at once, with no rule. Any of them is approved without a person only in a
-  workspace that holds no restricted data: once it has read a report or received
-  a watcher's event through the connection, nothing there is approved without a person, so
-  unattended triage waits for one too.
+  any of these three at once, with no rule. Neither applies in a workspace marked as holding
+  restricted data.
 - **What it writes says so.** An entry, a change of status and a claim made through the
   connection carry `via: "gatekeeper"`, which the reporter reads too, and the workspace that holds
   the connection (`agent`), which only admins read.
@@ -571,7 +569,7 @@ event in the same step as the write, so nothing of the delivery can refuse or de
 delivers from its alarm, which runs the retention sweep too, on the sweep's own schedule: an alarm
 brought forward for a delivery sweeps nothing. A delivery that fails is retried, so
 an event can arrive twice, under the same `eventId`, and events arrive in no set order. Each
-delivery is recorded in the watching workspace and marks it as holding restricted data. What the
+delivery is recorded in the watching workspace. What the
 reporter attaches after filing (an image, a grant linked to the report) is told too, as `"image"`
 and `"grant"`, so a watcher learns of the evidence that follows a filing. A grant is told only when
 the report did not show it already, and once a day per report at most. An event that comes due
