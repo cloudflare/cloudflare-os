@@ -10,7 +10,7 @@ import { GraphApiError } from "./graph-api";
 import type { StoredIdentity } from "./microsoft-credentials";
 import { VENDOR_ID } from "./microsoft-env";
 import { obsContext } from "./observability";
-import { qualifiedSubresourceId, tenantSubresourceId } from "./subresources";
+import { isObjectId, qualifiedSubresourceId, tenantSubresourceId } from "./subresources";
 
 const logger = obsContext.createLogger({ component: "gatekeeper.microsoft.binding", vendorId: VENDOR_ID });
 
@@ -76,6 +76,22 @@ export class PinnedUser {
     }
     this.#memo = { value: identity, at: now };
     return identity;
+  }
+
+  /** Read the origin of an observation without minting a pin or reviving the connection. */
+  async observerOrigin(fixedTenant: string | null,
+      originIfUnused?: () => Promise<Pick<StoredIdentity, "tenantId" | "objectId"> | null>) {
+    const pin = this.#kv.get<string>(PINNED_USER_KEY);
+    if (pin === undefined && originIfUnused && Array.from(this.#kv.list({ prefix: OBSERVED_UNIT_PREFIX, limit: 1 })).length === 0) {
+      const live = await originIfUnused().catch(() => null);
+      if (live && (fixedTenant === null || live.tenantId.toLowerCase() === fixedTenant)) return live;
+    }
+    const [tenantId, objectId, ...extra] = pin?.split("/") ?? [];
+    if (!isObjectId(tenantId) || !isObjectId(objectId) || extra.length ||
+        (fixedTenant !== null && tenantId.toLowerCase() !== fixedTenant)) {
+      throw new Error(`Cannot verify the original ${this.#bound} binding identity.`);
+    }
+    return { tenantId, objectId };
   }
 
   /** What every action is submitted and applied under, so one proposed as this user applies only as them. */

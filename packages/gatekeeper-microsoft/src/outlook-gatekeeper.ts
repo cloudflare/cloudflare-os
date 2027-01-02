@@ -64,7 +64,8 @@ export class OutlookGatekeeper extends DurableObject<Env, OutlookGatekeeperProps
   readonly #files = new ActionFileStore(this.ctx.storage, {
     filePrefix: "files:", allocationPrefix: "fileAllocations:", maxFileBytes: MAX_ATTACHMENT_BYTES, maxTotalBytes: PENDING_FILE_BYTES,
   });
-  readonly #observers = outlookObservers(this.ctx.storage.kv, () => this.#user.get());
+  readonly #observers = outlookObservers(this.ctx.storage.kv,
+    () => this.#user.observerOrigin(fixedTenant(this.env), () => this.#account().verifiedIdentity()));
 
   readonly #user = new PinnedUser(this.ctx.storage.kv, () => this.#account().getIdentity(), "Outlook");
 
@@ -231,7 +232,7 @@ export class OutlookGatekeeper extends DurableObject<Env, OutlookGatekeeperProps
     observers: { id: string; verifier: Fetcher<GatekeeperUserVerifier> }[], subresources: string[],
   ): Promise<{ allowedObserverIds: string[] }> {
     return await verifyMicrosoftObserverAccess(observers, subresources, {
-      resource: "outlook", owner: () => this.#user.get(), fixesTenant: fixedTenant(this.env) !== null,
+      resource: "outlook", owner: () => this.#user.observerOrigin(fixedTenant(this.env)), fixesTenant: fixedTenant(this.env) !== null,
     });
   }
 

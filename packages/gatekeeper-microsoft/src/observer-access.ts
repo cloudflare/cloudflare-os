@@ -17,7 +17,7 @@ import { parseBindingSubresources, type BindingResource } from "./subresources";
  */
 export type ObserverAccessBinding = {
   resource: BindingResource;
-  owner(): Promise<StoredIdentity>;
+  owner(): Promise<Pick<StoredIdentity, "tenantId" | "objectId">>;
   fixesTenant: boolean;
   acl?: OwnerAcl;
 };
