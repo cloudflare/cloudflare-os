@@ -82,9 +82,9 @@ function deployment(options: {
   const deploymentEnv = {
     ADMINS: [ADMIN], SUPER_ADMINS: [ADMIN], FEEDBACK_REPORTS: "on", ...options.vars,
   } as unknown as Cloudflare.Env;
-  const mint = (adminUserId = ADMIN, via: AdminVia = "cli") => {
+  const mint = (adminUserId = ADMIN, via: AdminVia = "cli", askedAt?: number) => {
     const api = new AdminApiImpl(ctx, deploymentEnv, adminUserId,
-        via === "gatekeeper" ? { via, workspaceId: AGENT_WORKSPACE } : { via });
+        via === "gatekeeper" ? { via, workspaceId: AGENT_WORKSPACE, askedAt } : { via });
     calls.length = 0;
     return api;
   };
@@ -722,6 +722,62 @@ describe("AdminApiImpl.writeWorkspace", () => {
     expect(calls).toEqual([]);
   });
 
+  it("refuses a rollback from an admin who is no super admin before touching anything",
+      async () => {
+    const { mint, calls, callsTo } = deployment(
+        { vars: { ...ON, ADMINS: [ADMIN, "grace@example.test"], SUPER_ADMINS: [ADMIN] } });
+    const rollback = (admin: string) => mint(admin).writeWorkspace(
+        workspaceId(), "rollbackWorkspace", { to: "2026-01-31T12:00:00Z" }, REASON);
+    expect(getAdminAccessErrorCode(await rejection(rollback("grace@example.test"))))
+        .toBe(ADMIN_ACCESS_ERROR_CODES.superAdminRequired);
+    expect(calls).toEqual([]);
+
+    // Her other writes reach the workspace, and so does a super admin's rollback. Each mint
+    // empties the calls.
+    let handed = () => callsTo("overseer", "applyAdminWrite").map(call => call.args[0]);
+    await mint("grace@example.test").writeWorkspace(workspaceId(), "restartWorkspace", {}, REASON);
+    expect(handed()).toMatchObject([{ action: "restartWorkspace", admin: "grace@example.test" }]);
+    await rollback(ADMIN);
+    expect(handed()).toMatchObject([{ action: "rollbackWorkspace", admin: ADMIN }]);
+  });
+
+  // The restore is made by the workspace's next start, which also writes its gadgets' addresses
+  // again, and an address with no entry never reaches the workspace to start it.
+  it("starts the workspace once a rollback, or the undoing of one, is taken, and after no " +
+      "other write", async () => {
+    let failing = 0;
+    const { mint, callsTo } = deployment({
+      vars: { ...ON, SUPER_ADMINS: [ADMIN] },
+      handlers: { overseer: { wake: () => {
+        if (failing-- > 0) throw new Error("Gadget restarted.");
+      } } },
+    });
+    await mint().writeWorkspace(workspaceId(), "restartWorkspace", {}, REASON);
+    expect(callsTo("overseer", "wake")).toEqual([]);
+
+    // The first call reached the instance that was being restarted, and failed with it.
+    failing = 1;
+    await mint().writeWorkspace(
+        workspaceId(), "rollbackWorkspace", { to: "2026-01-31T12:00:00Z" }, REASON);
+    expect(callsTo("overseer", "wake")).toHaveLength(2);
+
+    // A workspace that cannot be started fails nothing: the rollback was made.
+    failing = Infinity;
+    await mint().writeWorkspace(workspaceId(), "undoRollback", {}, REASON);
+    expect(callsTo("overseer", "wake")).toHaveLength(3);
+  });
+
+  it("refuses a rollback through the admin connection, a super admin's own included",
+      async () => {
+    // Whoever approved the action made the write as the connection's owner, and need not be a
+    // super admin.
+    const { mint, calls } = deployment({ vars: ON });
+    const error = await rejection(mint(ADMIN, "gatekeeper").writeWorkspace(
+        workspaceId(), "rollbackWorkspace", { to: "2026-01-31T12:00:00Z" }, REASON));
+    expect(getAdminAccessErrorCode(error)).toBe(ADMIN_ACCESS_ERROR_CODES.superAdminRequired);
+    expect(calls).toEqual([]);
+  });
+
   it("refuses a malformed id as not found, before any workspace is reached", async () => {
     const { mint, calls } = deployment({ vars: ON });
     const error = await rejection(
@@ -773,6 +829,17 @@ describe("AdminApiImpl.writeWorkspace", () => {
     expect(callsTo("overseer", "applyAdminWrite")[0].args).toStrictEqual([{
       action: "restartWorkspace", args: {}, reason: REASON, admin: ADMIN,
       sessionId: expect.any(String), via: "gatekeeper", agent: { workspaceId: AGENT_WORKSPACE },
+    }]);
+  });
+
+  it("says when a write that waited in the admin connection was asked for", async () => {
+    const { mint, callsTo } = deployment({ vars: ON });
+    await mint(ADMIN, "gatekeeper", 1_800_000_000_000)
+        .writeWorkspace(workspaceId(), "stopAgent", { chatId: 3 }, REASON);
+    expect(callsTo("overseer", "applyAdminWrite")[0].args).toStrictEqual([{
+      action: "stopAgent", args: { chatId: 3 }, reason: REASON, admin: ADMIN,
+      sessionId: expect.any(String), via: "gatekeeper", agent: { workspaceId: AGENT_WORKSPACE },
+      askedAt: 1_800_000_000_000,
     }]);
   });
 

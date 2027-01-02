@@ -163,6 +163,8 @@ function decisionClient(impl: Impl, profile = USER, overrides: object = {}) {
     resumeAgentAfterDecision: impl.resumeAgentAfterDecision.bind(impl),
     getChatTimestamp: impl.getChatTimestamp.bind(impl),
     assertChatNotActive: impl.assertChatNotActive.bind(impl),
+    restoreSettled: impl.restoreSettled.bind(impl),
+    releaseHeldAgentCalls: impl.releaseHeldAgentCalls.bind(impl),
     materializeChatChanges: impl.materializeChatChanges.bind(impl),
     addChatMessages: impl.addChatMessages.bind(impl),
     startAgent: impl.startAgent.bind(impl),
@@ -263,6 +265,31 @@ describe("awaitingDecision on a chat's metadata", () => {
     expect(heard.filter(({awaiting}) => awaiting)).toEqual([]);
     await s.visit(impl => impl.waitForAllAgentsToComplete());
     expect(requests()).toBe(1);
+  });
+
+  // A call held since a rollback is put in the chat without a turn being started for it (see
+  // #drainPendingAgentCalls in overseer.ts), which may be while a turn waits on a decision.
+  it("resumes a turn whose decision is made after held calls were put under its request", async () => {
+    const requests = inference(), bodies = modelRequestBodies(), s = await scenario("action");
+    await s.visit(impl => {
+      fakeGatekeeper(impl);
+      const sequence = impl.nextChatSequence(CHAT);
+      impl.storage.agentCallbackArgs.put({chatId: CHAT, sequence, args: []});
+      impl.storage.chats.put({chatId: CHAT, sequence, timestamp: impl.getChatTimestamp(),
+        author: USER, type: "agentCallback", methodName: "sendInvoice", argsSummary: "",
+        bindingName: "sendInvoice_ARGS", held: true});
+      impl.postAgentErrorMessage(CHAT, USER, "Held.", "workspace_restored");
+      expect(delivered(impl).awaitingDecision).toBe(true);
+    });
+    using client = await openClient(s);
+    await client.approveAction(7);
+    await s.visit(async impl => {
+      await impl.waitForAllAgentsToComplete();
+      expect(impl.storage.activeAgents.get(CHAT)).toBeUndefined();
+    });
+    expect(requests()).toBe(1);
+    expect(bodies[0]).toContain("have been approved and applied");
+    expect(bodies[0]).not.toContain("sendInvoice");
   });
 
   it("is cleared when the action's connection is deleted, which rejects the action once", async () => {
@@ -451,10 +478,268 @@ describe("decision handoff using the existing execution row", () => {
     expect(requests()).toBe(1);
   });
 
+  // What a rollback restores holds the turns that were under way at the instant restored, and
+  // going on with one would do again what it did after that, at services no rollback reaches.
+  // A turn is told by when it began: making the decision it waited on does not make it newer.
+  it.each<[string, number | undefined, number | undefined, number, string]>([
+    ["stops a turn that began before the workspace was rolled back, when its decision is made " +
+      "after", -60_000, -30_000, 0, "workspace_restored"],
+    ["resumes a turn that began after the workspace was rolled back", -60_000, -90_000, 1, ""],
+    ["stops a turn from before turns said when they began, in a workspace rolled back since",
+      undefined, -30_000, 0, "workspace_restored"],
+    ["resumes such a turn in a workspace never rolled back", undefined, 0, 1, ""],
+    ["does not resume a turn while it cannot tell whether the workspace was rolled back",
+      -60_000, undefined, 0, ""],
+  ])("%s", async (_name, began, rolledBack, inferences, code) => {
+    const s = await scenario(), requests = inference();
+    await s.visit(async impl => {
+      // Times before this instance started: the turn paused, the workspace was rolled back or
+      // not, and the decision is made now.
+      const before = (ago: number | undefined) => ago && impl.streamGeneration + ago;
+      impl.storage.activeAgents.put({...impl.storage.activeAgents.get(CHAT)!, startedAt: before(began)});
+      vi.spyOn(impl, "rolledBackAt").mockResolvedValue(before(rolledBack));
+      decide(impl, "connection"); impl.resumeAgentAfterDecision(CHAT);
+      await impl.waitForAllAgentsToComplete();
+      expect(impl.storage.activeAgents.get(CHAT)).toBeUndefined();
+      expect(impl.storage.chatMeta.get(CHAT)?.activeAgent).toBeUndefined();
+      const errors = [...impl.storage.chats.list()].filter(message => message.type === "error");
+      if (inferences) expect(errors).toEqual([]);
+      else if (code) expect(errors).toMatchObject([{code, message: expect.stringContaining("restored")}]);
+      else expect(errors).toMatchObject([{message: expect.stringContaining("cannot tell whether")}]);
+    });
+    expect(requests()).toBe(inferences);
+  });
+
+  // A call that started the turn came back with it, already in the chat: no turn a later call
+  // starts is given it, and a member's Retry runs the turn again with it.
+  it.each([["the next call's turn is not given", false], ["a Retry is given", true]] as const)(
+      "holds the calls that started a turn stopped for a rollback, which %s", async (_name, retried) => {
+    const s = await scenario(null), gadget = {type: "gadget", id: USER.id, name: "Resume"} as const;
+    const callback = (impl: Impl, methodName: string) => {
+      const sequence = impl.nextChatSequence(CHAT);
+      impl.storage.agentCallbackArgs.put({chatId: CHAT, sequence, args: []});
+      impl.storage.chats.put({chatId: CHAT, sequence, timestamp: impl.getChatTimestamp(),
+        author: gadget, type: "agentCallback", methodName, argsSummary: "",
+        bindingName: `${methodName}_ARGS`});
+    };
+    await s.visit(async impl => {
+      // The call started a turn, which asked for a connection and was waiting when restored.
+      callback(impl, "sendInvoice");
+      request(impl, "connection");
+      impl.storage.activeAgents.put({chatId: CHAT, modelId: MODEL.profile.id,
+        initiatorUserId: s.user.id.toString(), initiator: gadget, callbackInitiated: true,
+        startedAt: impl.streamGeneration - 60_000});
+      vi.spyOn(impl, "rolledBackAt").mockResolvedValue(impl.streamGeneration - 30_000);
+      decide(impl, "connection"); impl.resumeAgentAfterDecision(CHAT);
+      await impl.waitForAllAgentsToComplete();
+      const log = [...impl.storage.chats.list()];
+      expect(log.at(-1)).toMatchObject({type: "error", code: "workspace_restored",
+        message: expect.stringContaining("Retry to have it handle its call(s) again")});
+      expect(log.find(m => m.type === "agentCallback")).toMatchObject({methodName: "sendInvoice", held: true});
+
+      inference();
+      const bodies = modelRequestBodies();
+      if (retried) {
+        using client = await decisionClient(impl);
+        await client.retryAgent(CHAT, MODEL.profile.id);
+      } else {
+        callback(impl, "refresh");
+        impl.storage.chatMeta.put({...impl.storage.chatMeta.get(CHAT)!, activeAgent: MODEL.profile});
+        impl.startAgent(CHAT, MODEL, gadget, s.user.id.toString(), true);
+      }
+      await impl.waitForAllAgentsToComplete();
+      expect(bodies).toHaveLength(1);
+      expect(bodies[0].includes("sendInvoice")).toBe(retried);
+      expect(bodies[0].includes("refresh")).toBe(!retried);
+      expect([...impl.storage.chats.list()].some(m => m.type === "agentCallback" && m.held)).toBe(!retried);
+    });
+  });
+
+  // However the turn ends: the rollback is asked of apart from the model, and a turn that cannot
+  // be told not to have come back is treated as one that did.
+  it.each<[string, number | undefined, boolean, RegExp]>([
+    ["its model is gone", -30_000, true, /restored to an earlier time/],
+    ["the workspace cannot tell whether it was rolled back", undefined, false, /cannot tell whether/],
+  ])("holds the calls of a turn that is not resumed when %s", async (_name, rolledBack, modelGone, said) => {
+    const s = await scenario(null), gadget = {type: "gadget", id: USER.id, name: "Resume"} as const;
+    await s.visit(async impl => {
+      const sequence = impl.nextChatSequence(CHAT);
+      impl.storage.agentCallbackArgs.put({chatId: CHAT, sequence, args: []});
+      impl.storage.chats.put({chatId: CHAT, sequence, timestamp: impl.getChatTimestamp(),
+        author: gadget, type: "agentCallback", methodName: "sendInvoice", argsSummary: "",
+        bindingName: "sendInvoice_ARGS"});
+      request(impl, "connection");
+      impl.storage.activeAgents.put({chatId: CHAT, modelId: MODEL.profile.id,
+        initiatorUserId: s.user.id.toString(), initiator: gadget, callbackInitiated: true,
+        startedAt: impl.streamGeneration - 60_000});
+      vi.spyOn(impl, "rolledBackAt")
+          .mockResolvedValue(rolledBack === undefined ? undefined : impl.streamGeneration + rolledBack);
+      if (modelGone) modelLookup(impl, async () => { throw new Error("No such model: gone"); });
+      decide(impl, "connection"); impl.resumeAgentAfterDecision(CHAT);
+      await impl.waitForAllAgentsToComplete();
+      const log = [...impl.storage.chats.list()];
+      expect(log.at(-1)).toMatchObject({type: "error", message: expect.stringMatching(said)});
+      expect(log.find(m => m.type === "agentCallback")).toMatchObject({methodName: "sendInvoice", held: true});
+      expect(impl.storage.activeAgents.get(CHAT)).toBeUndefined();
+    });
+  });
+
+  // A checkpoint made past a held call left it out: handing the call over drops it, and the
+  // chat's metadata must point at the one before, not at one that is gone.
+  it("a Retry that hands calls over leaves the chat on the checkpoint before them", async () => {
+    const s = await scenario(null);
+    await s.visit(async impl => {
+      impl.addChatMessages(CHAT, USER, [{type: "message", message: "Earlier"}]);
+      impl.addChatMessages(CHAT, MODEL.profile, [{type: "message", message: "Done."}]);
+      const sequence = impl.nextChatSequence(CHAT);
+      impl.storage.agentCallbackArgs.put({chatId: CHAT, sequence, args: []});
+      impl.storage.chats.put({chatId: CHAT, sequence, timestamp: impl.getChatTimestamp(),
+        author: USER, type: "agentCallback", methodName: "sendInvoice", argsSummary: "",
+        bindingName: "sendInvoice_ARGS", held: true});
+      impl.postAgentErrorMessage(CHAT, USER, "Held.", "workspace_restored");
+      for (const compactedTo of [sequence, sequence + 2]) {
+        impl.storage.chatCompactions.put({chatId: CHAT, compactedTo, summary: "Earlier work.",
+          chatBindings: [], nextChangeId: 0});
+      }
+      impl.storage.chatMeta.put({...impl.storage.chatMeta.get(CHAT)!, compactedTo: sequence + 2,
+        totalTokens: 9_000});
+
+      inference();
+      const bodies = modelRequestBodies();
+      using client = await decisionClient(impl);
+      await client.retryAgent(CHAT, MODEL.profile.id);
+      await impl.waitForAllAgentsToComplete();
+
+      expect(impl.storage.chatMeta.get(CHAT)?.compactedTo).toBe(sequence);
+      expect([...impl.storage.chatCompactions.list()].map(c => c.compactedTo)).toEqual([sequence]);
+      expect(bodies).toHaveLength(1);
+      expect(bodies[0]).toContain("sendInvoice_ARGS");
+    });
+  });
+
+  // The calls a turn had not finished with at the instant restored are held by the first
+  // instance to learn of the restore. Until one has, a turn would be given them, whatever
+  // starts it.
+  it("runs no turn while it cannot tell whether a restore brought the chat back", async () => {
+    const s = await scenario(null), requests = inference();
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    await s.visit(async impl => {
+      impl.addChatMessages(CHAT, USER, [{type: "message", message: "Do the work"}]);
+      // The next instance cannot reach its owner's account.
+      impl.storage.ownerId.put("unreachable");
+      await impl.ctx.storage.sync();
+    });
+    await reset(s.stub);
+    await s.visit(async impl => {
+      expect(await impl.restoreSettled()).toBe(false);
+      impl.storage.chatMeta.put({...impl.storage.chatMeta.get(CHAT)!, activeAgent: MODEL.profile});
+      impl.startAgent(CHAT, MODEL, USER, s.user.id.toString());
+      await impl.waitForAllAgentsToComplete();
+      expect([...impl.storage.chats.list()].at(-1)).toMatchObject({type: "error",
+        message: expect.stringContaining("cannot tell whether")});
+      using client = await decisionClient(impl);
+      await expect(client.retryAgent(CHAT, MODEL.profile.id)).rejects.toThrow(/cannot tell whether/);
+    });
+    expect(requests()).toBe(0);
+  });
+
+  // An instance that finds a turn paused, its record still in place, tells its initiator of the
+  // pause as the turn's own end would have. One that came back with a rollback paused before
+  // it, and they were told then: their account has dropped what it held, and would alert again.
+  it.each([["tells of a pause it recovers", false, 1], ["tells of none that a rollback brought back", true, 0]])(
+      "%s", async (_name, rolledBack, alerts) => {
+    const s = await scenario("connection", true);
+    await s.visit(impl => impl.ctx.storage.sync());
+    if (rolledBack) {
+      await s.user.recordWorkspaceRollback(s.stub.id.toString(), Date.now() + 2_000, 8);
+    }
+    await reset(s.stub);
+    await s.visit(async impl => {
+      await impl.waitForAllAgentsToComplete();
+      expect(impl.storage.chatMeta.get(CHAT)?.activeAgent).toBeUndefined();
+      expect([...impl.storage.chatNotifications.list()].map(event => event.kind))
+          .toEqual(Array.from({length: alerts}, () => "permissionRequested"));
+    });
+  });
+
+  // An ordinary restart, with the owner's account out of reach for a moment: the pause is not
+  // taken for one a rollback brought back, which would never be told of.
+  it("keeps a recovered pause to be told of while it cannot tell whether a rollback brought it back", async () => {
+    const s = await scenario("connection", true);
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    await s.visit(async impl => {
+      impl.storage.ownerId.put("unreachable");
+      await impl.ctx.storage.sync();
+    });
+    await reset(s.stub);
+    await s.visit(async impl => {
+      await impl.waitForAllAgentsToComplete();
+      expect([...impl.storage.chatNotifications.list()]).toEqual([]);
+      expect(impl.storage.activeAgents.get(CHAT)).toBeDefined();
+      expect(impl.storage.chatMeta.get(CHAT)?.activeAgent).toBeDefined();
+
+      // The account answers by the time the alarm asks again.
+      impl.storage.ownerId.put(s.user.id.toString());
+      impl.ownerId = s.user.id.toString();
+      await (impl as any).runAlarmTasks();
+      await impl.waitForAllAgentsToComplete();
+      expect([...impl.storage.chatNotifications.list()].map(event => event.kind))
+          .toEqual(["permissionRequested"]);
+      expect(impl.storage.chatMeta.get(CHAT)?.activeAgent).toBeUndefined();
+    });
+  });
+
+  // A Retry that was handed held calls is handling them, whatever started it: brought back
+  // unfinished by a later rollback, it is stopped and they are held again.
+  it("holds again the calls a Retry was handed, when a rollback brings that Retry back unfinished", async () => {
+    const s = await scenario(null), gate = Promise.withResolvers<void>();
+    const stalled = inference(gate.promise);
+    const held = (impl: Impl) => [...impl.storage.chats.list()]
+        .flatMap(m => m.type === "agentCallback" && m.held ? [m.methodName] : []);
+    await s.visit(async impl => {
+      const sequence = impl.nextChatSequence(CHAT);
+      impl.storage.agentCallbackArgs.put({chatId: CHAT, sequence, args: []});
+      impl.storage.chats.put({chatId: CHAT, sequence, timestamp: impl.getChatTimestamp(),
+        author: USER, type: "agentCallback", methodName: "sendInvoice", argsSummary: "",
+        bindingName: "sendInvoice_ARGS", held: true});
+      impl.postAgentErrorMessage(CHAT, USER, "Held.", "workspace_restored");
+      using client = await decisionClient(impl);
+      await client.retryAgent(CHAT, MODEL.profile.id);
+      await vi.waitFor(() => expect(stalled()).toBe(1));
+      expect(held(impl)).toEqual([]);
+      await impl.ctx.storage.sync();
+    });
+    // Rolled back to a time at which that Retry was running.
+    await s.user.recordWorkspaceRollback(s.stub.id.toString(), Date.now() + 2_000, 8);
+    await reset(s.stub);
+    gate.resolve();
+    await s.visit(async impl => {
+      await impl.waitForAllAgentsToComplete();
+      expect([...impl.storage.chats.list()].at(-1)).toMatchObject({type: "error",
+        code: "workspace_restored", message: expect.stringContaining("Retry to have it handle")});
+      expect(held(impl)).toEqual(["sendInvoice"]);
+    });
+    expect(stalled()).toBe(1);
+  });
+
+  it("does not ask whether the workspace was rolled back for a turn that began in this instance", async () => {
+    const s = await scenario(), requests = inference();
+    await s.visit(async impl => {
+      impl.storage.activeAgents.put({...impl.storage.activeAgents.get(CHAT)!, startedAt: Date.now()});
+      const asked = vi.spyOn(impl, "rolledBackAt");
+      decide(impl, "connection"); impl.resumeAgentAfterDecision(CHAT);
+      await impl.waitForAllAgentsToComplete();
+      expect(asked).not.toHaveBeenCalled();
+    });
+    expect(requests()).toBe(1);
+  });
+
   it("does not resume a collaborator whose original build authority was revoked", async () => {
     const s = await scenario(), requests = inference();
     await s.visit(async impl => {
-      impl.ownerId = "another-user";
+      impl.ownerId = env.TEST_USER.idFromName("another-user").toString();
       const authorize = vi.spyOn(impl, "authorizeCollaborator").mockResolvedValue(null);
       decide(impl, "connection"); impl.resumeAgentAfterDecision(CHAT);
       await impl.waitForAllAgentsToComplete();
@@ -832,6 +1117,50 @@ describe("decision handoff using the existing execution row", () => {
       const messages: {role: string}[] = JSON.parse(bodies[0]).messages;
       expect(messages.map(m => m.role)).toEqual(["user"]);
       expect(JSON.stringify(messages)).toContain("Do the work");
+    });
+  });
+
+  // A call that came back with a rollback is held (see #drainPendingAgentCalls in overseer.ts):
+  // its chat shows it, and the agent is given neither it nor its arguments until a member
+  // retries under it.
+  it("a Retry hands the agent the held calls that end the log, and no turn is given one " +
+      "before that", async () => {
+    const s = await scenario(null);
+    await s.visit(async impl => {
+      const callback = (methodName: string, held?: true) => {
+        const sequence = impl.nextChatSequence(CHAT);
+        impl.storage.agentCallbackArgs.put({chatId: CHAT, sequence, args: [methodName]});
+        impl.storage.chats.put({chatId: CHAT, sequence, timestamp: impl.getChatTimestamp(),
+          author: USER, type: "agentCallback", methodName, argsSummary: `[0]: "${methodName}"`,
+          bindingName: `${methodName}_ARGS`, ...held && {held}});
+      };
+      const sent = async () => {
+        inference();
+        const bodies = modelRequestBodies();
+        using client = await decisionClient(impl);
+        await client.retryAgent(CHAT, MODEL.profile.id);
+        await impl.waitForAllAgentsToComplete();
+        expect(bodies).toHaveLength(1);
+        return bodies[0];
+      };
+      // The agent went on from a call made since without the one held before it: a Retry there
+      // is of that turn.
+      callback("sendInvoice", true);
+      callback("refresh");
+      impl.postAgentErrorMessage(CHAT, MODEL.profile, "The model request failed.");
+      let body = await sent();
+      expect(body).toContain("refresh");
+      expect(body).not.toContain("sendInvoice");
+
+      // One that ends the log, under the error that offers the Retry, is handed over by it.
+      callback("sendReminder", true);
+      impl.postAgentErrorMessage(CHAT, MODEL.profile, "Held.", "workspace_restored");
+      body = await sent();
+      expect(body).toContain("sendReminder_ARGS");
+      expect(body).not.toContain("sendInvoice");
+      const held = [...impl.storage.chats.list()]
+          .flatMap(m => m.type === "agentCallback" && m.held ? [m.methodName] : []);
+      expect(held).toEqual(["sendInvoice"]);
     });
   });
 

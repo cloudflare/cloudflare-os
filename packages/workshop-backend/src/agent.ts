@@ -3209,6 +3209,11 @@ async function runAgentPass(
       }
 
       case "agentCallback": {
+        // A call held since a rollback is its chat's to show, and not the agent's to act on: it
+        // is given neither the call nor its arguments until a member's Retry hands it over (see
+        // #drainPendingAgentCalls in overseer.ts).
+        if (msg.held) break;
+
         // The args binding name was stamped on the message when the call was appended to the log
         // (drainPendingAgentCalls in overseer.ts), unique in the chat's scope at that point. A
         // message without one predates durable calls: its arguments were transient and are gone.

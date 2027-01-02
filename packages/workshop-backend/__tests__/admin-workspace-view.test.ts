@@ -195,6 +195,8 @@ async function seed(ws: Workspace): Promise<void> {
         ws.account.asked.push(id);
         return ws.account.answer();
       },
+      // Never rolled back: every live grant the workspace stores counts.
+      workspaceRolledBackAt: async () => null,
       // What the workspace tells its owner's account of members' activity, taken and dropped.
       messageArrived: async () => {}, setWorkspaceLastActive: async () => {},
       getWorkspace: async () => null,
@@ -2351,6 +2353,8 @@ function initForOwnerSession(ws: Workspace, profile: AiChatAuthorInfo = OWNER): 
         ws.account.asked.push(id);
         return ws.account.answer();
       },
+      // Never rolled back: every live grant the workspace stores counts.
+      workspaceRolledBackAt: async () => null,
       listGatekeeperVendors: async () => [], setWorkspaceLastActive: async () => {},
       recordSharedWorkspaceOpen: async () => {}, workspaceRemoved: async () => {},
       messageArrived: async () => {}, getWorkspace: async () => null,

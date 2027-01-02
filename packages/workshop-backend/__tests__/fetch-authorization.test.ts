@@ -22,6 +22,103 @@ async function inOverseer(
 
 const AGENT = { from: "agent", chatId: 1 } as const;
 
+// A fetcher is kept by whatever code it was handed to, and a rollback puts the fetch policy back
+// with everything else: a workspace restored to before it observed restricted data no longer
+// knows that it did, while the code holding the fetcher may still hold that data.
+describe("a fetcher minted before the workspace was rolled back", () => {
+  const GADGET = { from: "gadget", gadgetId: 2 } as const;
+  const URL = "https://example.com/";
+  const REFUSED = { allowed: false, message: expect.stringContaining("restored to an earlier time") };
+  const ALLOWED = { allowed: true, restricted: false, approved: false };
+
+  // Runs `fn` on the workspace's object, whose owner's account says it was last rolled back at
+  // `rolledBack` (a time relative to when this instance started), never, or cannot say.
+  async function withFetchers(rolledBack: number | undefined,
+      fn: (instance: any, impl: any, at: (since: number) => number) => Promise<void>) {
+    let stub = env.TEST_OVERSEER.getByName(`fetch-authorization-${++doCounter}`);
+    await runInDurableObject(stub, async (instance: OverseerDurableObject) => {
+      let impl = instance["impl"] as any;
+      impl.ownerId = "owner";
+      impl.env = { ...impl.env, BLUEPRINTS: { get: async () => "{}" } };
+      let at = (since: number) => impl.streamGeneration + since;
+      vi.spyOn(impl, "rolledBackAt")
+          .mockResolvedValue(rolledBack === undefined || rolledBack === 0 ? rolledBack : at(rolledBack));
+      await fn(instance, impl, at);
+    });
+  }
+
+  it("is refused, and one minted since is not", async () => {
+    await withFetchers(-30_000, async (instance, impl, at) => {
+      expect(await instance.authorizeFetch(GADGET, undefined, "GET", URL, at(-60_000)))
+          .toEqual(REFUSED);
+      // From before fetchers said when they were minted.
+      expect(await instance.authorizeFetch(GADGET, undefined, "GET", URL)).toEqual(REFUSED);
+      expect(await instance.authorizeFetch(GADGET, undefined, "GET", URL, at(-10_000)))
+          .toEqual(ALLOWED);
+      // One this instance minted came back with no rollback, and its owner's account is not
+      // asked about it.
+      impl.rolledBackAt.mockClear();
+      expect(await instance.authorizeFetch(GADGET, undefined, "GET", URL, at(0))).toEqual(ALLOWED);
+      expect(impl.rolledBackAt).not.toHaveBeenCalled();
+    });
+  });
+
+  it("is allowed in a workspace never rolled back, and refused while it cannot tell", async () => {
+    await withFetchers(0, async (instance, _impl, at) => {
+      expect(await instance.authorizeFetch(GADGET, undefined, "GET", URL, at(-60_000)))
+          .toEqual(ALLOWED);
+      expect(await instance.authorizeFetch(GADGET, undefined, "GET", URL)).toEqual(ALLOWED);
+    });
+    await withFetchers(undefined, async (instance, _impl, at) => {
+      expect(await instance.authorizeFetch(GADGET, undefined, "GET", URL, at(-60_000)))
+          .toEqual(REFUSED);
+    });
+  });
+
+  // As the code that kept it uses it. A gatekeeper's fetcher sends a request to a trusted host
+  // without asking the workspace (see trustedHostAuthorizer()): the admin's list allows it, and
+  // not the workspace's fetch policy, which is what a rollback puts back.
+  it("is refused through fetch() wherever the workspace is asked, which it is not about a " +
+      "trusted host", async () => {
+    await withFetchers(-30_000, async (_instance, impl, at) => {
+      using sent = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("ok"));
+      let asked = vi.spyOn(impl, "authorizeFetch");
+      let fetcher = impl.ctx.exports.FetchLoopback({ props: {
+        overseerId: impl.ctx.id.toString(), caller: GADGET, agentDriven: false,
+        trustedHosts: ["docs.example.com"], mintedAt: at(-60_000),
+      } });
+
+      let response = await fetcher.fetch("https://other.example/");
+      expect(response.status).toBe(403);
+      expect(response.headers.get("cloudflare-os-fetch-refused")).toBe("denied");
+      expect(await response.text()).toMatch(/restored to an earlier time/);
+      // Refused for its age, before the policy was read.
+      expect(asked).not.toHaveBeenCalled();
+      expect(sent).not.toHaveBeenCalled();
+
+      response = await fetcher.fetch("https://docs.example.com/page");
+      expect(await response.text()).toBe("ok");
+      expect(sent).toHaveBeenCalledTimes(1);
+      expect(asked).not.toHaveBeenCalled();
+    });
+  });
+
+  it("says when it was minted, and a deleted workspace's is refused as deleted", async () => {
+    await withFetchers(-30_000, async (instance, impl, at) => {
+      using minted = vi.spyOn(impl.ctx.exports, "FetchLoopback").mockReturnValue("fetcher");
+      let before = Date.now();
+      expect(impl.makeFetchLoopback(GADGET, { agentDriven: false })).toBe("fetcher");
+      let [[{ props }]] = minted.mock.calls as any;
+      expect(props).toMatchObject({ caller: GADGET, agentDriven: false });
+      expect(props.mintedAt).toBeGreaterThanOrEqual(before);
+
+      impl.ownerId = undefined;
+      expect(await instance.authorizeFetch(GADGET, undefined, "GET", URL, at(-60_000)))
+          .toEqual({ allowed: false, message: "Workspace has been deleted." });
+    });
+  });
+});
+
 describe("OverseerImpl.authorizeFetch", () => {
   it("allows any public host in an unrestricted workspace, and records the request", async () => {
     await inOverseer({}, false, async impl => {
@@ -67,6 +164,29 @@ describe("OverseerImpl.authorizeFetch", () => {
       expect(impl.consumeCapturedDecisionRequests(1)).toEqual([expect.objectContaining({
         type: "webFetchRequest", url: "https://example.com/", state: "pending",
       })]);
+    });
+  });
+
+  it("holds an approval through its turn, which a held callback does not end", async () => {
+    await inOverseer({ restrictedWebFetchApprovals: true }, true, async impl => {
+      let author = { type: "agent", id: "model", name: "Model" };
+      let append = (message: object) => impl.storage.chats.put({
+        chatId: 1, sequence: impl.nextChatSequence(1), timestamp: impl.getChatTimestamp(), author,
+        ...message,
+      });
+      let fetch = () => impl.authorizeFetch(AGENT, undefined, "GET", "https://example.com/");
+      let callback = { type: "agentCallback", methodName: "run", argsSummary: "" };
+      expect(await fetch()).toMatchObject({ allowed: false, approvalRequested: true });
+      let [request] = impl.consumeCapturedDecisionRequests(1);
+      append({ ...request, state: "approved" });
+      expect(await fetch()).toEqual({ allowed: true, restricted: true, approved: true });
+
+      // A call held since a rollback is shown and starts no turn: the one under way goes on.
+      append({ ...callback, held: true });
+      expect(await fetch()).toEqual({ allowed: true, restricted: true, approved: true });
+      // One that is delivered starts the next, which the approval does not cover.
+      append(callback);
+      expect(await fetch()).toMatchObject({ allowed: false, approvalRequested: true });
     });
   });
 

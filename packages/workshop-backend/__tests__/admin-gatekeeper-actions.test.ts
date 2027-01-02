@@ -77,6 +77,8 @@ async function rejection(promise: Promise<unknown>): Promise<Error> {
 /** What a host's Admin API was asked, and what it answers each call with. */
 type Host = {
   calls: {name: string, args: unknown[], state?: string}[];
+  // When the action each Admin API was opened for was asked for.
+  opened: unknown[];
   refuseOpen?: Error;
   failWith?: unknown;
 };
@@ -100,7 +102,7 @@ function withActions(body: (world: {
   return runInDurableObject(stub, async (_instance, state) => {
     let journal = new ActionJournal<TaggedAction<AdminActions>>(
         state.storage.kv, {namespace: "admin"});
-    let host: Host = {calls: []};
+    let host: Host = {calls: [], opened: []};
     let call = (name: string) => async (...args: unknown[]) => {
       let claimed = journal.listOutstanding().filter(({record}) => record.state === "claimed");
       host.calls.push({name, args, state: claimed.length === 1 ? "claimed" : undefined});
@@ -109,8 +111,9 @@ function withActions(body: (world: {
     let api = Object.fromEntries(ACTION_METHODS.map(name => [name, call(name)])) as unknown as
         ActionAdminApi;
     let bound = ADMIN_ACTIONS.bind(journal, {
-      openAdminApi: async () => {
+      openAdminApi: async askedAt => {
         if (host.refuseOpen) throw host.refuseOpen;
+        host.opened.push(askedAt);
         return api;
       },
     });
@@ -227,6 +230,20 @@ describe("the action set", () => {
     expect(state(write)).toBeUndefined();
   }));
 
+  // A write names what it acts on by an id, which a rollback of its workspace may give to
+  // something else while it waits: the workspace is told when it was asked for.
+  it("opens the Admin API for a write with when the write was asked for", () =>
+      withActions(async ({submit, apply, host}) => {
+    let write = await submit("workspaceWriteRequest", {...WRITE, askedAt: 1_800_000_000_000});
+    // One queued before writes said when.
+    let earlier = await submit("workspaceWriteRequest", WRITE);
+    let reply = await submit("feedbackReportReply", {reportId: REPORT, text: REPLY});
+
+    expect(await apply(write, earlier, reply)).toEqual({applied: [write, earlier, reply]});
+
+    expect(host.opened).toEqual([1_800_000_000_000, undefined, undefined]);
+  }));
+
   it("leaves an action pending, calling nothing, while the Admin API does not open, and says it " +
       "can be retried", () => withActions(async ({submit, apply, state, host}) => {
     let id = await submit("workspaceWriteRequest", WRITE);
@@ -253,9 +270,24 @@ describe("the action set", () => {
     expect(state(id)).toBe("pending");
   }));
 
+  // Refused before anything was written, and for a reason that passes: the owner's account
+  // could not say when the workspace was rolled back.
+  it("leaves an action pending when its workspace cannot tell yet whether it was rolled back",
+      () => withActions(async ({submit, apply, state, host}) => {
+    let id = await submit("workspaceWriteRequest", WRITE);
+    host.failWith = createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.rollbackUnknown);
+    expect(await apply(id)).toMatchObject(
+        {applied: [], failed: {action: id, retryable: true}});
+    expect(state(id)).toBe("pending");
+
+    host.failWith = undefined;
+    expect(await apply(id)).toEqual({applied: [id]});
+  }));
+
   it("counts as final the refusals the Admin API makes before it writes anything", () => {
     expect([...TERMINAL_REFUSALS].toSorted()).toEqual([
       ADMIN_ACCESS_ERROR_CODES.writesOff, ADMIN_ACCESS_ERROR_CODES.workspaceNotFound,
+      ADMIN_ACCESS_ERROR_CODES.superAdminRequired, ADMIN_ACCESS_ERROR_CODES.rolledBackSince,
       FEEDBACK_REPORT_ERROR_CODES.off, FEEDBACK_REPORT_ERROR_CODES.notFound,
       FEEDBACK_REPORT_ERROR_CODES.threadFull, FEEDBACK_REPORT_ERROR_CODES.assigned,
     ].toSorted());
@@ -337,13 +369,15 @@ async function withFacet(fn: (facet: any, workspaceId: string) => Promise<void>)
   });
 }
 
-/** Spies on the Admin API's methods the actions call, recording the `via` each was made with. */
+/** Spies on the Admin API's methods the actions call, recording the `via` each was made with,
+ * and when the action it was opened for was asked for. */
 function spyOnAdminApi() {
-  let calls: {name: string, via: unknown, args: unknown[]}[] = [];
+  let calls: {name: string, via: unknown, askedAt?: unknown, args: unknown[]}[] = [];
   for (let name of ACTION_METHODS) {
     vi.spyOn(AdminApiImpl.prototype, name).mockImplementation(async function (
         this: AdminApiImpl, ...args: unknown[]) {
-      calls.push({name, via: (this as unknown as {via: unknown}).via, args});
+      let {via, askedAt} = this as unknown as {via: unknown, askedAt?: unknown};
+      calls.push({name, via, ...askedAt !== undefined && {askedAt}, args});
       return undefined as never;
     });
   }
@@ -378,9 +412,16 @@ describe("through the facet", () => {
       session.writeWorkspace(workspaceId, "restartWorkspace", {}, REASON),
       session.writeWorkspace(workspaceId.toUpperCase(), "restartWorkspace", {}, REASON),
       session.writeWorkspace("Roadmap", "restartWorkspace", {}, REASON),
+      // A rollback is a super admin's own: whoever approved it here need not be one.
+      session.writeWorkspace(TARGET, "rollbackWorkspace", {to: "2026-01-31T12:00:00Z"}, REASON),
     ]) {
       expect(await rejection(refused)).toBeInstanceOf(TypeError);
     }
+    expect((await rejection(session.writeWorkspace(
+        TARGET, "rollbackWorkspace", {to: "2026-01-31T12:00:00Z"}, REASON))).message)
+        .toBe("A rollback cannot be asked for, or undone, through the admin connection.");
+    expect((await rejection(session.writeWorkspace(TARGET, "undoRollback", {}, REASON))).message)
+        .toBe("A rollback cannot be asked for, or undone, through the admin connection.");
     expect((await rejection(session.writeWorkspace(workspaceId, "restartWorkspace", {}, REASON)))
         .message).toBe("The admin connection cannot write to the workspace that holds it.");
     expect(queue.submitted).toEqual([]);
@@ -414,13 +455,17 @@ describe("through the facet", () => {
     let calls = spyOnAdminApi();
     let queue = new Queue();
     using session = await facet.startSession(new RpcStub(queue), VIEW);
+    let before = Date.now();
     await session.writeWorkspace(TARGET, "restartWorkspace", {}, REASON);
+    let asked = Date.now();
     let [write] = queue.submitted.map(({id}) => id);
 
     expect(await facet.applyActions(VIEW, [write])).toEqual({applied: [write]});
-    expect(calls).toEqual([
-      {name: "writeWorkspace", via: "gatekeeper", args: [TARGET, "restartWorkspace", {}, REASON]},
-    ]);
+    // Saying when the write was asked for, which is when it was queued.
+    expect(calls).toEqual([{name: "writeWorkspace", via: "gatekeeper",
+        askedAt: expect.any(Number), args: [TARGET, "restartWorkspace", {}, REASON]}]);
+    expect(calls[0]!.askedAt).toBeGreaterThanOrEqual(before);
+    expect(calls[0]!.askedAt).toBeLessThanOrEqual(asked);
     expect((await rejection(facet.revertAction(write))).message)
         .toBe("An action made through the admin connection can't be undone.");
   }));

@@ -3,10 +3,10 @@ import {
   ADMIN_WRITE_ACTIONS,
   type AdminWriteAction, type AdminWriteArgs,
 } from "@gadgets/workshop-shared/api";
-import { adminWriteArgs } from "../src/admin-writes.js";
+import { adminWriteArgs, adminWriteNeedsSuperAdmin } from "../src/admin-writes.js";
 
 // A value each argument accepts.
-const VALID: Required<AdminWriteArgs> = { chatId: 3 };
+const VALID: Required<AdminWriteArgs> = { chatId: 3, to: "2026-01-31T12:00:00.000Z" };
 const ALL_ARGS = Object.keys(VALID) as (keyof AdminWriteArgs)[];
 
 // What each action takes, written out here rather than read from the code under test.
@@ -14,6 +14,8 @@ const TAKES: Record<AdminWriteAction,
     { required: (keyof AdminWriteArgs)[]; optional: (keyof AdminWriteArgs)[] }> = {
   stopAgent: { required: ["chatId"], optional: [] },
   restartWorkspace: { required: [], optional: [] },
+  rollbackWorkspace: { required: ["to"], optional: [] },
+  undoRollback: { required: [], optional: [] },
 };
 
 function pick(names: (keyof AdminWriteArgs)[]): AdminWriteArgs {
@@ -89,6 +91,45 @@ describe("adminWriteArgs", () => {
     expect(adminWriteArgs("stopAgent", { chatId: 0 }).chatId).toBe(0);
     expect(adminWriteArgs("stopAgent", { chatId: Number.MAX_SAFE_INTEGER }).chatId)
         .toBe(Number.MAX_SAFE_INTEGER);
+  });
+
+  it("keeps an instant as Date.toISOString() writes it, however it was typed", () => {
+    for (let [typed, kept] of [
+      ["2026-01-31T12:00Z", "2026-01-31T12:00:00.000Z"],
+      ["2026-01-31T12:00:05Z", "2026-01-31T12:00:05.000Z"],
+      ["2026-01-31T12:00:05.25Z", "2026-01-31T12:00:05.250Z"],
+      ["2026-01-31T12:00:00+02:00", "2026-01-31T10:00:00.000Z"],
+      ["2026-01-31T12:00:00-08:00", "2026-01-31T20:00:00.000Z"],
+    ]) {
+      expect(adminWriteArgs("rollbackWorkspace", { to: typed })).toStrictEqual({ to: kept });
+    }
+  });
+
+  // An instant with no zone would be read in the server's own, and a date alone names no instant.
+  it("refuses an instant that is not an ISO 8601 date and time with its zone", () => {
+    for (let value of ["", "yesterday", "2026-01-31", "2026-01-31T12:00:00", "2026-01-31 12:00Z",
+        "2026-01-31T12Z", "2026-13-31T12:00:00Z", "2026-01-31T25:00:00Z", "1769860800000",
+        "2026-01-31T12:00:00Z ", "Sat, 31 Jan 2026 12:00:00 GMT",
+        // Dates and times the calendar and the clock do not hold, which Date.parse() would
+        // carry into the next month, day or minute.
+        "2026-02-30T12:00:00Z", "2026-04-31T12:00:00+02:00", "2026-01-31T24:00:00Z",
+        "2026-01-31T12:00:60Z"]) {
+      expect(typeError(() => adminWriteArgs("rollbackWorkspace", { to: value })))
+          .toBe("`to` must be an ISO 8601 date and time with its zone, such as " +
+              "2026-01-31T12:00:00Z.");
+    }
+  });
+
+  it("keeps the last day of a month and of a leap year's February", () => {
+    for (let typed of ["2026-01-31T23:59:59Z", "2028-02-29T00:00:00-11:00"]) {
+      expect(adminWriteArgs("rollbackWorkspace", { to: typed }).to)
+          .toBe(new Date(typed).toISOString());
+    }
+  });
+
+  it("needs a super admin for a rollback and for the undoing of one, and for nothing else", () => {
+    expect(ADMIN_WRITE_ACTIONS.filter(adminWriteNeedsSuperAdmin))
+        .toEqual(["rollbackWorkspace", "undoRollback"]);
   });
 
   it("refuses an argument it does not take when its value is 0", () => {

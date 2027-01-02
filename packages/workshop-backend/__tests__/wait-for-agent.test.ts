@@ -136,7 +136,8 @@ describe("waitForAgent", () => {
     let chatId = await client.newChat("Start", "some-model", "auto");
     let waiting = client.waitForAgent(chatId);
     expect(await isPending(waiting)).toBe(true);
-    await impl.deliverAgentCallback(chatId, "composeEmail", [], OWNER_USER_ID, "some-model");
+    await impl.deliverAgentCallback(chatId, "composeEmail", [], OWNER_USER_ID, "some-model",
+        impl.identityOf("chat", chatId));
 
     // The way the agent's teardown ends a turn with calls recorded: activeAgent clears, then
     // #finishAgentTurn kicks the drain, which awaits the user DO before it starts the next turn.

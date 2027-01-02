@@ -23,6 +23,7 @@ import type { OverseerDurableObject } from './overseer.js';
 import type { FeedbackReportsDurableObject } from './feedback-reports.js';
 import { type AdminSettingActor, type AdminWorkspaceViewTerms, adminAccessPolicy, adminAuditStatsDays, adminListLimit, adminSettingChange, adminViewLifetimeMs, adminWorkspaceWritesEnabled, feedbackReportsEnabled, lowerAdminWorkspaceAccess, maxAdminWorkspaceAccess, minAdminAuditRetentionDays, redactAdminAuditArgs, validateAdminAccessReason, type AdminGrantActor, auditOwnerId, cutAdminAuditText, minFeedbackReportRetentionDays, namedUser, type AdminCaller, adminAgentOf } from './admin-access.js';
 import { isDeploymentAdmin, isSuperAdmin } from './auth/config.js';
+import { adminWriteNeedsSuperAdmin } from './admin-writes.js';
 import { bundledBlueprintsManifestVersion, installBundledBlueprints } from './bundled-blueprints.js';
 import { BUNDLED_BLUEPRINTS } from './generated/bundled-blueprints.js';
 import { type DeployServiceInstall, NO_ANSWER, type VersionAnswer, deployServiceInstall, deploymentUpdateStatus, fetchLatestRelease, updateCheckDue } from './deployment-updates.js';
@@ -1584,6 +1585,8 @@ export class AdminApiImpl extends RpcTarget implements AdminApi {
   private feedbackReports: DurableObjectNamespace<FeedbackReportsDurableObject>;
   private via: AdminVia;
   #agent: { agent?: AdminAgentOrigin };
+  // When the action this capability applies was asked for (see AdminCaller).
+  private askedAt?: number;
   #sessionId = crypto.randomUUID();
 
   /**
@@ -1602,6 +1605,7 @@ export class AdminApiImpl extends RpcTarget implements AdminApi {
     super();
     this.via = caller.via;
     this.#agent = adminAgentOf(caller);
+    if (caller.via === "gatekeeper") this.askedAt = caller.askedAt;
     this.admin = ctx.exports.AdminSettings.getByName("");
     this.directories = ctx.exports.UserDirectoryDurableObject;
     this.audits = ctx.exports.AdminAuditDurableObject;
@@ -2011,7 +2015,8 @@ export class AdminApiImpl extends RpcTarget implements AdminApi {
   }
 
   /** The one caller of OverseerDurableObject.applyAdminWrite(), which validates the call, checks
-   * the admin and the switch again in its own environment, and records the write before it runs. */
+   * the admin, the switch and, for a rollback, the super admin again in its own environment, and
+   * records the write before it runs. */
   async writeWorkspace(workspaceId: string, action: AdminWriteAction, args: AdminWriteArgs,
                        reason: string): Promise<void> {
     if (!isDeploymentAdmin(this.env, this.adminUserId)) {
@@ -2019,6 +2024,12 @@ export class AdminApiImpl extends RpcTarget implements AdminApi {
     }
     if (!adminWorkspaceWritesEnabled(this.env)) {
       throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.writesOff);
+    }
+    // Never through the admin connection, whoever its owner is: the write would be made for
+    // whoever approved its action, who need not be a super admin.
+    if (adminWriteNeedsSuperAdmin(action) &&
+        (this.via === "gatekeeper" || !isSuperAdmin(this.env, this.adminUserId))) {
+      throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.superAdminRequired);
     }
     let id: DurableObjectId;
     try {
@@ -2029,7 +2040,7 @@ export class AdminApiImpl extends RpcTarget implements AdminApi {
     try {
       await this.overseers.get(id).applyAdminWrite({
         action, args, reason, admin: this.adminUserId, sessionId: this.#sessionId, via: this.via,
-        ...this.#agent,
+        ...this.#agent, ...this.askedAt !== undefined && { askedAt: this.askedAt },
       });
     } catch (error) {
       await this.#dropIfMissing(id, error);
@@ -2038,6 +2049,28 @@ export class AdminApiImpl extends RpcTarget implements AdminApi {
         event: "admin.write.failed", operation: action, error,
       });
       throw error;
+    }
+    if (adminWriteNeedsSuperAdmin(action)) await this.#wakeRestored(id);
+  }
+
+  // Starts a workspace whose rollback has just been taken. The restore is made by its next
+  // start, which also writes its gadgets' addresses again, and nothing else need bring that
+  // about: an address with no entry never reaches the workspace. A call that reaches the
+  // instance being restarted fails with it, so it is made again. Best-effort: the rollback is
+  // made either way, and whatever next reaches the workspace starts it.
+  async #wakeRestored(id: DurableObjectId): Promise<void> {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await this.overseers.get(id).wake();
+      } catch (error) {
+        if (attempt === 3) {
+          logger.warn("failed to start a workspace after its rollback", {
+            event: "admin.write.wake.failed", error,
+          });
+          return;
+        }
+        await scheduler.wait(250);
+      }
     }
   }
 

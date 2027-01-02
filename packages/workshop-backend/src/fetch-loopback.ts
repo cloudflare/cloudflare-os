@@ -33,6 +33,16 @@ export type FetchLoopbackProps = {
    * is sent without asking the workspace, and is not recorded. Absent: ask about every request.
    */
   trustedHosts?: string[];
+
+  /**
+   * When the fetcher was minted, in milliseconds. A fetcher can be kept, and outlives what its
+   * workspace stores: the workspace refuses each request it is asked about from one minted
+   * before it was last rolled back (see OverseerDurableObject.authorizeFetch()). A request to
+   * one of `trustedHosts` is not asked about, so it is sent all the same: a rollback puts back
+   * the workspace's fetch policy, which never governed those hosts. Absent on a fetcher minted
+   * before fetchers said when.
+   */
+  mintedAt?: number;
 };
 
 /** The fetch policy a workspace applies to its untrusted callers' requests. */
@@ -80,10 +90,10 @@ const RESERVED_HEADER_PREFIX = "cloudflare-os-fetch-";
  */
 export class FetchLoopback extends WorkerEntrypoint<Cloudflare.Env, FetchLoopbackProps> {
   fetch(request: Request): Promise<Response> {
-    let { overseerId, caller, executionId, agentDriven, trustedHosts } = this.ctx.props;
+    let { overseerId, caller, executionId, agentDriven, trustedHosts, mintedAt } = this.ctx.props;
     let ns = this.ctx.exports.OverseerDurableObject;
     let ask = (href: string) => ns.get(ns.idFromString(overseerId))
-        .authorizeFetch(caller, executionId, request.method, href);
+        .authorizeFetch(caller, executionId, request.method, href, mintedAt);
     return sendFetch(request, trustedHosts ? trustedHostAuthorizer(trustedHosts, ask) : ask,
                      { agentDriven });
   }
@@ -112,8 +122,9 @@ export function fetchPolicyRefusal(policy: FetchPolicy, href: string): string | 
  * Allows a request to one of `trustedHosts` with no round trip to the workspace, and asks the
  * workspace about any other through `ask`. Everyone who sees a trusted host's requests is cleared
  * for the workspace's data, restricted or not, so such a request keeps the caller's headers and
- * needs no record. A URL that breaks a rule a restricted workspace sets for trusted hosts, such as
- * one with a query string, goes to the workspace.
+ * needs no record. Nothing the workspace stores decides it, so a rollback of the workspace
+ * changes nothing for it (see FetchLoopbackProps.mintedAt). A URL that breaks a rule a restricted
+ * workspace sets for trusted hosts, such as one with a query string, goes to the workspace.
  */
 export function trustedHostAuthorizer(
     trustedHosts: string[], ask: (href: string) => Promise<FetchAuthorization>)

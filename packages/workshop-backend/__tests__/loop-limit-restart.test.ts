@@ -162,7 +162,7 @@ describe("restarting a workspace whose loop counter is exhausted", () => {
     const CHAT_ID = 1;
     impl.storage.pendingAgentCalls.put({
       chatId: CHAT_ID, callId: 0, methodName: "refused", args: [], argsSummary: "",
-      initiatorUserId: OWNER_ID, initiatorModelId: null,
+      initiatorUserId: OWNER_ID, initiatorModelId: null, at: Date.now(),
     });
     impl.storage.nextAgentCallId.put(1);
 

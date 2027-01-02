@@ -42,7 +42,7 @@ const step = (impl: Impl, id: number, path: string, set: string) =>
     createdWorktrees: [], addedBindings: [], worktreeCommits: [], blueprintMerges: []});
 // The WorktreeReplicator a gatekeeper keeps, restored after the execution it came from ended.
 const mounted = (impl: Impl, worktreeId: number): Promise<Replicator & Disposable> =>
-  impl.ctx.restore({type: "worktreeReplicator", worktreeId});
+  impl.getWorktreeReplicator(worktreeId) as Promise<Replicator & Disposable>;
 // Fetch `want` through the stub and list the pack's objects.
 async function transfer(worktree: Pick<Replicator, "gitPull">, want: string, haves?: string[]) {
   using pulled = await worktree.gitPull([want], {commitHistory: {kind: "full"}, haves});
@@ -102,6 +102,25 @@ async function mergeOnHead(impl: Impl, id: number, ids: number[]) {
 }
 
 describe("mounted worktree Git fetches", () => {
+  it("reaches only the worktree its handle was made for", () => within(async (impl, f) => {
+    let id = f.tree.id;
+    let identity = impl.identityOf("workpiece", id);
+    expect(identity).toEqual(expect.any(String));
+    // What a kept handle restores by: the worktree's id, and the identity that id was given.
+    let kept = {type: "worktreeReplicator" as const, worktreeId: id, identity};
+    expect(() => impl.restore(kept)).not.toThrow();
+
+    // A rollback discarded that worktree, and another has been given its id.
+    impl.storage.identities.put({key: `workpiece:${id}`, identity: crypto.randomUUID()});
+    expect(() => impl.restore(kept)).toThrow(`No such worktree: ${id}`);
+    // Nor does a handle that carries no identity, from before they carried one: the worktree
+    // it was made for had none.
+    expect(() => impl.restore({type: "worktreeReplicator", worktreeId: id}))
+        .toThrow(`No such worktree: ${id}`);
+    impl.storage.identities.delete(`workpiece:${id}`);
+    expect(() => impl.restore({type: "worktreeReplicator", worktreeId: id})).not.toThrow();
+  }));
+
   it("serves the worktree's Git head after its execution ended", () => within(async (impl, f) => {
     await step(impl, f.tree.id, "a.txt", "committed");
     const head = await commitOnHead(impl, f.tree.id, [["a.txt", "committed"]]);
@@ -336,8 +355,11 @@ function runCode(impl: Impl, id: number, code: Record<string, Code>) {
       try {
         // Over RPC, as the loopback resolves it, so what the binding hands out crosses an RPC
         // boundary as it would on its way to a gatekeeper.
-        const overseer = testEnv.TEST_OVERSEER.get(impl.ctx.id) as unknown as {startGatekeeperSession: Impl["startGatekeeperSession"]};
-        const repo = await overseer.startGatekeeperSession({type: "worktree", id, executionId: execution}, {from: "agent", chatId: 1});
+        // With the identities the loopback's props carry of what it names by id.
+        const overseer = testEnv.TEST_OVERSEER.get(impl.ctx.id) as unknown as
+            {startGatekeeperSession(...args: [...Parameters<Impl["startGatekeeperSession"]>, unknown]): ReturnType<Impl["startGatekeeperSession"]>};
+        const target = {type: "worktree" as const, id, executionId: execution}, caller = {from: "agent" as const, chatId: 1};
+        const repo = await overseer.startGatekeeperSession(target, caller, impl.bindingIdentities(target, caller));
         output = await code[worker.modules["agent.js"]](repo, await repo.getReplicator(), await queueFor(impl, execution), execution);
       } finally {
         await impl.deliverCodeModeTrace(execution, {logs: output ? [{message: [output]}] : []} as never);

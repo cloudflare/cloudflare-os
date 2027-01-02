@@ -8,7 +8,7 @@ import {
   type AdminAccessGrant, type AiChatAuthorInfo,
 } from "@gadgets/workshop-shared/api";
 import {
-  isAdminGrantLive, isAdminGrantPrunable, isLiveAccountGrant, newAdminGrant,
+  adminGrantRenewedAt, isAdminGrantLive, isAdminGrantPrunable, isLiveAccountGrant, newAdminGrant,
   newestAdminGrantFirst,
 } from "../src/admin-grants.js";
 
@@ -183,6 +183,24 @@ describe("isAdminGrantPrunable", () => {
     expect(isAdminGrantPrunable(grantOf({ expiresAt: undefined as never }), RETENTION, NOW))
         .toBe(true);
     expect(isAdminGrantPrunable(grantOf({ revokedAt: new Date(NaN) }), RETENTION, NOW)).toBe(true);
+  });
+});
+
+describe("adminGrantRenewedAt", () => {
+  it("is a lifetime before the grant's end, where giving and renewing both set it", () => {
+    let fresh = newAdminGrant({ source: "owner", scope: "workspace", grantedBy: OWNER });
+    expect(adminGrantRenewedAt(fresh)).toBe(fresh.grantedAt.getTime());
+    // Renewed in place: its end moves, and when it was given does not.
+    let renewed = { ...fresh, expiresAt: new Date(fresh.expiresAt.getTime() + HOUR_MS) };
+    expect(adminGrantRenewedAt(renewed)).toBe(fresh.grantedAt.getTime() + HOUR_MS);
+  });
+
+  it("is NaN, which is after no time, for an end that is not a valid time", () => {
+    for (let expiresAt of [new Date(NaN), undefined as never]) {
+      let at = adminGrantRenewedAt(grantOf({ expiresAt }));
+      expect(at).toBeNaN();
+      expect(at > 0).toBe(false);
+    }
   });
 });
 

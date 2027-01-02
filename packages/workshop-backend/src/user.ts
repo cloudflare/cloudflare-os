@@ -51,6 +51,9 @@ const logger = createWorkshopLogger("workshop.user");
 const OUTPUTS_BACKFILL_PAGE = 16;
 
 const NOTIFICATION_RETRY_LIFETIME_MS = 10 * 60_000;
+// How long an account keeps the floor a rollback set for a workspace it does not list (see
+// UserDurableObject.forgetWorkspaceUnread()): far longer than a first open can be on its way.
+const UNLISTED_FLOOR_MS = 10 * 60_000;
 const NOTIFICATION_ATTEMPT_TIMEOUT_MS = 15_000;
 
 // Carries only failed destinations back to the local outbox; successful devices leave the retry set.
@@ -443,6 +446,12 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
         this.#unreadWorkspaces.delete(listing.id);
         this.#dropWorkspaceSummary(listing.id);
         this.storage.listingRevs.delete(listing.id);
+        // A rollback's floor outlives the listing for a time, as one set for a workspace not
+        // listed does (see forgetWorkspaceUnread()): an open sent before the rollback may
+        // still be on its way, and would list the workspace again.
+        this.#dropLapsedChatFloors();
+        let floor = this.storage.chatFloors.get(listing.id);
+        if (floor) this.storage.chatFloors.put({...floor, until: Date.now() + UNLISTED_FLOOR_MS});
         this.#workspaceOutputsChanged(listing.id);
       },
     });
@@ -861,6 +870,33 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
     return this.#unreadWorkspaces.has(workspaceId);
   }
 
+  // Whether chat state a workspace stamped `generation` (see OverseerImpl.chatGeneration) was
+  // sent before the rollback this account last dropped the workspace's chats for
+  // (forgetWorkspaceUnread()). It is of what that rollback discarded: taken, it would put back a
+  // read position, or a deleted chat's marker, for a chat the rollback brought back. Calls on
+  // separate stubs arrive in no set order, so one sent first can arrive last. Chat state that
+  // carries no stamp is from a workspace built before it carried one, which rolled nothing back.
+  #discarded(workspaceId: string, generation: number | undefined): boolean {
+    let floor = this.storage.chatFloors.get(workspaceId);
+    return floor !== undefined && generation !== undefined && generation < floor.generation &&
+        this.#floorHolds(floor);
+  }
+
+  // Whether a floor still holds: for as long as its workspace is listed, and for a workspace
+  // not listed (an open may be on its way) until the time it was given.
+  #floorHolds(floor: {workspaceId: string; until?: number}): boolean {
+    return floor.until === undefined || Date.now() <= floor.until ||
+        this.storage.gadgets.get(floor.workspaceId) !== undefined;
+  }
+
+  // Drops the floors that no longer hold, so that an account keeps none for good of a workspace
+  // it does not list. Called whenever one is given a time to hold until.
+  #dropLapsedChatFloors(): void {
+    for (let floor of Array.from(this.storage.chatFloors.list())) {
+      if (!this.#floorHolds(floor)) this.storage.chatFloors.deleteRecord(floor);
+    }
+  }
+
   #wasNotified(cursor: ChatReadCursor, event: {sequence: number; id: string}): boolean {
     return event.sequence < cursor.notifiedThroughSequence ||
       (event.sequence === cursor.notifiedThroughSequence &&
@@ -947,10 +983,16 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
       notifiedThroughSequence: Math.max(cursor.notifiedThroughSequence, through), notifiedEventIds: undefined};
   }
 
-  /** Store this user's per-chat override using an authorized workspace snapshot, without a callback. */
+  /**
+   * Store this user's per-chat override using an authorized workspace snapshot, without a
+   * callback. `generation` is the workspace's stamp on what it sends: a write from before a
+   * rollback this account dropped the workspace's chats for changes nothing (see #discarded()).
+   */
   async setChatNotificationsEnabled(workspaceId: string, chatId: number, enabled: boolean,
-      baseline: Pick<ChatAdmissionBaseline, "hasParticipated" | "notifiedThroughSequence">): Promise<void> {
+      baseline: Pick<ChatAdmissionBaseline, "hasParticipated" | "notifiedThroughSequence">,
+      generation?: number): Promise<void> {
     if (!this.#hasWorkspace(workspaceId)) throw new Error("Workspace is not available.");
+    if (this.#discarded(workspaceId, generation)) return;
     let current = this.#cursor(workspaceId, chatId);
     if (current.deleted) throw new Error("Chat has been deleted.");
     if (current.notificationsEnabled === enabled) return;
@@ -971,8 +1013,8 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
    * a delivery failure can't make the read command fail.
    */
   async applyReadHorizon(workspaceId: string, chatId: number, position: ChatReadPosition,
-      rewind: boolean): Promise<boolean> {
-    if (!this.#hasWorkspace(workspaceId)) return false;
+      rewind: boolean, generation?: number): Promise<boolean> {
+    if (!this.#hasWorkspace(workspaceId) || this.#discarded(workspaceId, generation)) return false;
     let key = `${workspaceId}:${chatId}`;
     let current = this.#cursor(workspaceId, chatId);
     if (current.deleted) return false;
@@ -1178,9 +1220,12 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
    * when the chat was deleted. Saves the new unread count and
    * queues any notifications before returning, so the workspace can stop retrying. Notifications
    * are then delivered in the background, so a slow delivery never holds up the workspace.
+   * `generation` is the workspace's stamp on what it sends: one from before a rollback this
+   * account dropped the workspace's chats for is taken as delivered and changes nothing.
    */
-  async messageArrived(workspaceId: string, chatId: number, progress: ChatMessageProgress | null): Promise<void> {
-    if (!this.#hasWorkspace(workspaceId)) return;
+  async messageArrived(workspaceId: string, chatId: number, progress: ChatMessageProgress | null,
+      generation?: number): Promise<void> {
+    if (!this.#hasWorkspace(workspaceId) || this.#discarded(workspaceId, generation)) return;
     let key = `${workspaceId}:${chatId}`;
     if (!progress) {
       let hadNotifications = this.#notificationChats.has(key);
@@ -1293,6 +1338,124 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   async workspaceRemoved(workspaceId: string): Promise<void> {
     await this.deleteWorkspace(workspaceId);
     await this.#armExpirySweep();
+  }
+
+  /**
+   * Called by a workspace about to be rolled back (OverseerImpl.scheduleRollback()): drops
+   * everything held of its chats, since the chat ids and sequences it follows are about to go
+   * back. That is each chat's read positions, its place among the recent chats, the user's mute
+   * of it and the tombstone of a deleted one, with the notifications queued for them. The listing
+   * is kept, and each chat is tracked afresh from what the workspace next sends of it. A delivery
+   * in flight is of a message about to be discarded, so the listing's lifetime ends here as it
+   * does when the listing is removed: what was begun under it commits nothing to a chat tracked
+   * afresh (see #processChat()). Chat state the workspace sent before this may still be on its
+   * way, so the account takes none stamped before `generation` from now on (see #discarded()):
+   * for a workspace it does not list too, for a time, since a first open may be what is on its
+   * way.
+   * The rollback gives each account until `deadline`, in milliseconds, and may be refused once
+   * one has not answered by then, after which its workspace goes on: a call that arrives later
+   * is refused here, dropping nothing.
+   */
+  async forgetWorkspaceUnread(workspaceId: string, deadline: number, generation: number)
+      : Promise<void> {
+    if (!(Date.now() <= deadline)) throw new Error("This rollback is no longer waiting.");
+    // Kept for a workspace not listed too: a collaborator's first open, sent before this, may
+    // arrive after it, and would list a workspace the rollback may no longer share with them.
+    // For a time only, and with those that time has run out for dropped here.
+    this.#dropLapsedChatFloors();
+    let floor = this.storage.chatFloors.get(workspaceId)?.generation ?? generation;
+    this.storage.chatFloors.put({workspaceId, generation: Math.max(floor, generation),
+      ...!this.storage.gadgets.get(workspaceId) && {until: Date.now() + UNLISTED_FLOOR_MS}});
+    let admission = this.#unreadWorkspaces.get(workspaceId);
+    if (admission) {
+      admission.abort();
+      this.#unreadWorkspaces.set(workspaceId, new AbortController());
+    }
+    this.#forgetUnreadWorkspace(workspaceId);
+    await this.#armExpirySweep();
+  }
+
+  /**
+   * Called by a workspace this user owns as it is about to be rolled back
+   * (OverseerImpl.scheduleRollback()): records when, for workspaceRolledBackAt(). Throws for a
+   * workspace this account does not list as its own, so that no rollback goes unrecorded. The
+   * record is pending: it counts from now on, since the restore may follow at any moment, but
+   * takes the last rollback's place only once the platform has taken the restore
+   * (keepWorkspaceRollbackUndo()), and is withdrawn if the rollback is refused instead
+   * (withdrawWorkspaceRollback()). A call from an attempt that has since been given up on must
+   * not land: it is refused once `deadline` has passed, in milliseconds, as
+   * forgetWorkspaceUnread() is, and when a record of the same attempt or a later one is held,
+   * by `generation` (see OverseerImpl.chatGeneration). Reachable only over the Workshop's
+   * Durable Object binding.
+   */
+  async recordWorkspaceRollback(workspaceId: string, deadline: number, generation: number)
+      : Promise<void> {
+    let listing = this.storage.gadgets.get(workspaceId);
+    if (!listing || listing.owner) throw new Error("This account does not own that workspace.");
+    if (!(Date.now() <= deadline)) throw new Error("This rollback is no longer waiting.");
+    let last = this.storage.workspaceRollbacks.get(workspaceId);
+    if (!(generation > Math.max(last?.generation ?? -Infinity,
+        last?.pending?.generation ?? -Infinity))) {
+      throw new Error("A later rollback of this workspace has been recorded.");
+    }
+    this.storage.workspaceRollbacks.put(
+        {...last, workspaceId, pending: {at: new Date(), generation}});
+  }
+
+  /**
+   * Called by the workspace once the platform has taken the restore of the rollback attempt
+   * `generation`: its pending record takes the last rollback's place, with `bookmark`, which
+   * the platform gave for the state that restore replaces, so that the rollback can be undone
+   * exactly (workspaceRollbackUndo()). `hooks` are the hooks that are on in that state, each by
+   * its id and the identity it was bound with, which an undo leaves on. A call for any other
+   * attempt than the one pending keeps nothing. Reachable only over the Workshop's Durable
+   * Object binding.
+   */
+  async keepWorkspaceRollbackUndo(workspaceId: string, generation: number, bookmark: string,
+      hooks: {id: number; binding?: string}[]): Promise<void> {
+    let pending = this.storage.workspaceRollbacks.get(workspaceId)?.pending;
+    if (pending?.generation === generation) {
+      this.storage.workspaceRollbacks.put(
+          {workspaceId, ...pending, undo: bookmark, undoHooks: hooks});
+    }
+  }
+
+  /**
+   * Called by the workspace when the rollback attempt `generation` is refused after it was
+   * recorded: the pending record is dropped, so that the last rollback's stands as it did, with
+   * the bookmark that undoes it. Reachable only over the Workshop's Durable Object binding.
+   */
+  async withdrawWorkspaceRollback(workspaceId: string, generation: number): Promise<void> {
+    let record = this.storage.workspaceRollbacks.get(workspaceId);
+    if (record?.pending?.generation !== generation) return;
+    let {pending: _withdrawn, ...last} = record;
+    if (last.at) this.storage.workspaceRollbacks.put(last);
+    else this.storage.workspaceRollbacks.delete(workspaceId);
+  }
+
+  /**
+   * When the workspace was last rolled back, or null if it never was: what its Overseer cannot
+   * know of itself, since a rollback puts back everything it stores. A rollback still pending
+   * counts: its restore may already have happened. Asked only by OverseerImpl.rolledBackAt(),
+   * over the Workshop's Durable Object binding; it reads one value and writes nothing.
+   */
+  async workspaceRolledBackAt(workspaceId: string): Promise<Date | null> {
+    let record = this.storage.workspaceRollbacks.get(workspaceId);
+    return (record?.pending ?? record)?.at ?? null;
+  }
+
+  /**
+   * What undoes the workspace's last rollback: when it was recorded, the bookmark of the state
+   * it replaced, and the hooks on in that state (see keepWorkspaceRollbackUndo()). Null when it was never rolled back, when no bookmark was kept for the
+   * last time, and while a later rollback is pending, which may have happened. Asked only by
+   * OverseerImpl.scheduleRollback(), over the Workshop's Durable Object binding; it writes
+   * nothing.
+   */
+  async workspaceRollbackUndo(workspaceId: string)
+      : Promise<{at: Date; bookmark: string; hooks?: {id: number; binding?: string}[]} | null> {
+    let record = this.storage.workspaceRollbacks.get(workspaceId);
+    return !record?.at || record.pending || record.undo === undefined ? null
+        : {at: record.at, bookmark: record.undo, hooks: record.undoHooks};
   }
 
   #forgetUnreadWorkspace(workspaceId: string): void {
@@ -1457,12 +1620,17 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
    */
   async recordSharedWorkspaceOpen(
       workspaceId: string, title: string, ownerProfile: AiChatAuthorInfo, role: CollaboratorRole,
-      notificationBaselines: ChatAdmissionBaseline[] | null, listingRev?: number
+      notificationBaselines: ChatAdmissionBaseline[] | null, listingRev?: number,
+      generation?: number
   ): Promise<void> {
     let record = this.storage.gadgets.get(workspaceId);
     if (record && !record.owner) {
       throw new Error("User owns this workspace; it's not shared with them.");
     }
+    // An open from before a rollback is of what it discarded, its role and its starting points
+    // alike, and may arrive after the restored workspace has recorded one: nothing of it is
+    // taken (see #discarded()).
+    if (this.#discarded(workspaceId, generation)) return;
     let firstAdmission = !record || record.role !== "build" || record.chatSeedPending === true;
     let seedPending = role === "build" && firstAdmission && !notificationBaselines;
     let taken = this.storage.listingRevs.get(workspaceId)?.rev;
@@ -1528,11 +1696,14 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   /**
    * Updates the presentation-only role cached for a shared workspace listing. Authorization still
    * comes from the Overseer's live sharing graph; this only keeps the listing's available actions
-   * accurate after a collaborator is downgraded.
+   * accurate after a collaborator is downgraded. `generation` is the workspace's stamp on what
+   * it sends: a change from before a rollback this account dropped the workspace's chats for
+   * changes nothing (see #discarded()).
    */
-  async updateSharedWorkspaceRole(workspaceId: string, role: CollaboratorRole): Promise<void> {
+  async updateSharedWorkspaceRole(workspaceId: string, role: CollaboratorRole,
+      generation?: number): Promise<void> {
     let record = this.storage.gadgets.get(workspaceId);
-    if (!record?.owner) return;
+    if (!record?.owner || this.#discarded(workspaceId, generation)) return;
     record.role = role;
     // Only "build" listings are paused for chat access (see syncWorkspaceListing()).
     if (role === "use") delete record.chatAccessRequired;
@@ -1543,11 +1714,13 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   /**
    * Forgets a workspace shared with this user: drops it from their workspace listing and its outputs
    * from their Outputs index. Called both when the user dismisses it and when their access is
-   * revoked (Overseer.refreshAffectedCollaboratorListings()); it grants and revokes nothing.
+   * revoked (Overseer.refreshAffectedCollaboratorListings()); it grants and revokes nothing. A
+   * revocation carries the workspace's `generation`, and one from before a rollback this account
+   * dropped the workspace's chats for forgets nothing (see #discarded()).
    */
-  async forgetSharedWorkspace(workspaceId: string): Promise<void> {
+  async forgetSharedWorkspace(workspaceId: string, generation?: number): Promise<void> {
     let record = this.storage.gadgets.get(workspaceId);
-    if (record && record.owner) {
+    if (record && record.owner && !this.#discarded(workspaceId, generation)) {
       this.storage.gadgets.delete(workspaceId);
       this.storage.outputs.byWorkspace.delete(workspaceId);
       this.#forgetUnreadWorkspace(workspaceId);
@@ -2030,6 +2203,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   async deleteWorkspace(id: string): Promise<void> {
     this.storage.gadgets.delete(id);
     this.storage.outputs.byWorkspace.delete(id);
+    this.storage.workspaceRollbacks.delete(id);
     this.#forgetUnreadWorkspace(id);
   }
 

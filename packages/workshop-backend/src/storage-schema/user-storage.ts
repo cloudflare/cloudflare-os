@@ -349,6 +349,36 @@ export function makeUserStorage(storage: DurableObjectStorage) {
       listingRevs: collection<{workspaceId: string; rev: number}>()({
         primaryKey: "workspaceId",
       }),
+
+      // The generation chat state from each listed workspace must carry to be taken (see
+      // UserDurableObject.forgetWorkspaceUnread()): set when the workspace has this account drop
+      // what it holds of its chats for a rollback, so that chat state sent before that, of what
+      // the rollback discarded, is not taken when it arrives after. Dropped with the listing.
+      // A workspace not listed yet has one too, for a first open sent before the reset: kept
+      // until `until`, in milliseconds, unless it is listed by then.
+      chatFloors: collection<{workspaceId: string; generation: number; until?: number}>()({
+        primaryKey: "workspaceId",
+      }),
+
+      // When each workspace this user owns was last rolled back (see
+      // UserDurableObject.recordWorkspaceRollback()). Kept here because a rollback rewinds
+      // everything its workspace stores: the workspace asks before it lets admins read content
+      // under a grant it holds, and none from before this time counts. `undo` is the bookmark
+      // the platform gave for the state that rollback replaced, which restores it exactly (see
+      // keepWorkspaceRollbackUndo()), and `generation` says which attempt recorded it, so that
+      // an earlier attempt's record, arriving late, does not replace it. A rollback is recorded
+      // as `pending` before its restore is asked for, and takes the last one's place only once
+      // the platform has taken the restore: one refused meanwhile is withdrawn, and the last
+      // one's record stands. Deleted with the workspace's listing.
+      // `undoHooks` are the hooks that were on in the state `undo` names, each by its id and
+      // the identity it was bound with: the ones an undo finds still registered.
+      workspaceRollbacks: collection<{
+        workspaceId: string; at?: Date; generation?: number; undo?: string;
+        undoHooks?: {id: number; binding?: string}[];
+        pending?: {at: Date; generation: number};
+      }>()({
+        primaryKey: "workspaceId",
+      }),
     },
     singletons: {
       // AI Gateway billing state (selected account + cached balance) for the optional top-up flow;

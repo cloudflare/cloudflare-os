@@ -938,7 +938,8 @@ export const getSnapshotSharingErrorCode = snapshotSharingErrors.getCode;
  * Stable error codes attached to expected refusals of AdminApi.inspectWorkspace() and
  * AdminApi.inspectUser(), and of AdminWorkspaceView and AdminUserView calls, and of
  * AdminApi.writeWorkspace(). `contentOff` is also what the grant methods and a request for content
- * access are refused with while the level in force is below "content".
+ * access are refused with while the level in force is below "content". The last four come
+ * of rollbacks (see AdminApi.writeWorkspace() and AdminBinding.writeWorkspace()).
  */
 export const ADMIN_ACCESS_ERROR_CODES = {
   workspaceNotFound: "ADMIN_WORKSPACE_NOT_FOUND",
@@ -950,6 +951,10 @@ export const ADMIN_ACCESS_ERROR_CODES = {
   contentNotRequested: "ADMIN_CONTENT_NOT_REQUESTED",
   grantRequired: "ADMIN_GRANT_REQUIRED",
   writesOff: "ADMIN_WORKSPACE_WRITES_OFF",
+  superAdminRequired: "ADMIN_SUPER_ADMIN_REQUIRED",
+  rollbackOutOfRange: "ADMIN_ROLLBACK_OUT_OF_RANGE",
+  rolledBackSince: "ADMIN_WORKSPACE_ROLLED_BACK_SINCE",
+  rollbackUnknown: "ADMIN_WORKSPACE_ROLLBACK_UNKNOWN",
 } as const;
 
 /** An expected refusal code from ADMIN_ACCESS_ERROR_CODES. */
@@ -975,6 +980,19 @@ const adminAccessErrors = codedErrorFamily<AdminAccessErrorCode>({
   [ADMIN_ACCESS_ERROR_CODES.writesOff]:
       "Admin writes to workspaces are turned off on this deployment. Only its " +
       "ADMIN_WORKSPACE_WRITES environment variable can turn them on.",
+  [ADMIN_ACCESS_ERROR_CODES.superAdminRequired]:
+      "Only a super admin can roll a workspace back or undo that, and not through the admin " +
+      "connection.",
+  [ADMIN_ACCESS_ERROR_CODES.rollbackOutOfRange]:
+      "A workspace can be rolled back only to a time at least ten minutes after it was made and " +
+      "at least ten minutes ago. One that does not record when it was made yet cannot be " +
+      "rolled back until it is next used.",
+  [ADMIN_ACCESS_ERROR_CODES.rolledBackSince]:
+      "This write was asked for before the workspace was last rolled back. What the write " +
+      "names may be something else now: ask for it again.",
+  [ADMIN_ACCESS_ERROR_CODES.rollbackUnknown]:
+      "The workspace cannot tell yet whether it has been rolled back since this write was " +
+      "asked for. Nothing was done: try it again in a moment.",
 });
 
 /** Creates an expected admin-access refusal with a machine-readable code. */
@@ -2928,7 +2946,7 @@ export type AdminAccessGrant = {
 /** What a deployment admin may do to a workspace: see AdminApi.writeWorkspace(), which says what
  * each action does. */
 export const ADMIN_WRITE_ACTIONS = [
-  "stopAgent", "restartWorkspace",
+  "stopAgent", "restartWorkspace", "rollbackWorkspace", "undoRollback",
 ] as const;
 
 /** One of ADMIN_WRITE_ACTIONS. */
@@ -2938,11 +2956,16 @@ export type AdminWriteAction = typeof ADMIN_WRITE_ACTIONS[number];
  * The arguments of an admin write. Each action takes only its own, and a write naming any other,
  * or missing a required one, is rejected:
  *   - stopAgent: `chatId`;
- *   - restartWorkspace: none.
+ *   - restartWorkspace: none;
+ *   - rollbackWorkspace: `to`;
+ *   - undoRollback: none.
  */
 export type AdminWriteArgs = {
   /** The chat, by AiChatMetadata.id. */
   chatId?: number;
+  /** The instant to roll the workspace back to: an ISO 8601 date and time that names its zone,
+   * such as `2026-01-31T12:00:00Z`. Kept, and recorded, as Date.toISOString() writes it. */
+  to?: string;
 };
 
 /**
@@ -2953,7 +2976,8 @@ export type AdminWriteArgs = {
  * gave for one made through the admin connection (see `agent`). The record says the write was
  * made, not what came of it: a write that then fails keeps its record, and shows as its caller's
  * error. It is the write's only record: the workspace keeps none, and its
- * members see only what the write did (a stopped turn, ended sessions), as a member's would look.
+ * members see only what the write did: a stopped turn or ended sessions, as a member's would
+ * look, or the workspace as it was at an earlier time.
  */
 export type AdminWriteRecord = Pick<AdminAccessRecord,
     "at" | "admin" | "sessionId" | "via" | "workspaceId" | "workspaceOwner" | "workspaceTitle" |
@@ -3938,18 +3962,65 @@ export interface AdminApi {
    *
    * The workspace records the write (an AdminWriteRecord) in the deployment-wide log and only then
    * runs it, so a write whose record cannot be written does not happen. That record is the write's
-   * only trace: the workspace keeps none, and its members are not told an admin acted. Each action
-   * does what a member's operation does:
+   * only trace: the workspace keeps none, and its members are not told an admin acted. The first
+   * two actions do what a member's operation does; no member can do the others:
    *   - "stopAgent": stops the chat's turn as Overseer.stopAgent(chatId) does, and the chat and
    *     its agent are told so as for any stop, except that the chat's queued steers are kept: no
    *     client stops the turn to put them in its draft, so they go into the chat as their senders'
    *     messages (see `steered` of AiChatMessageBody).
    *   - "restartWorkspace": ends every session on the workspace, as a revoked collaborator does.
+   *   - "rollbackWorkspace": puts back everything the workspace stored at `to`, an instant in the
+   *     30 days the platform keeps, then restarts it as "restartWorkspace" does. The platform
+   *     finds the state for a time only to within minutes, so what comes back may be from up to
+   *     ten minutes either side of `to`. Chats and their
+   *     attachments, gadgets with their code and the data they keep, connections with their
+   *     pending actions, hooks, auto-approval rules, collaborators and share links all go back
+   *     together: what was deleted since returns, and what was made or changed since is lost. A
+   *     turn an agent was in the middle of at `to` is stopped rather than resumed, since going
+   *     on would repeat what it did after `to`: its chat says so, and it runs again when a
+   *     member retries it.
+   *
+   *     It is the one write that can give its caller something, so only a super admin may make
+   *     it (see approveContentAccess()), and never through the admin connection, where whoever
+   *     approves an action need not be one. What was deleted since `to` is back for everyone who
+   *     can read the workspace. Whoever had access at `to` has it again, a collaborator removed
+   *     or a link revoked since included, and an admin among them as anyone else. No grant the
+   *     workspace stores from before the rollback (AdminAccessGrant) lets admins read its
+   *     content afterwards, whatever state it comes back in: reading what a rollback brought
+   *     back takes a grant given or renewed after it, or the owner's account-wide one.
+   *
+   *     Nothing outside the workspace goes back with it. What an action already did at a service
+   *     stays done, and one that was pending at `to` and applied since is pending again. A hook
+   *     that is on and was not on at `to` is turned off first, so that its service stops firing
+   *     it. One that was on at `to` and turned off since is on again in the workspace, though
+   *     its service no longer fires it until it is turned off and on. A blueprint published since
+   *     stays published. What its owner's account lists of the workspace (its title, outputs
+   *     and hooks) keeps its newer value until that part next changes. The ids of chats,
+   *     gadgets, connections, actions and hooks made since are given out again, so a record
+   *     kept elsewhere that names one may come to name another. What its members' accounts
+   *     held of its chats (what each had read, and which they muted) is dropped first, so that
+   *     a chat deleted since is tracked again.
+   *   - "undoRollback": undoes the workspace's last rollback. It puts back exactly what that
+   *     rollback replaced, which the platform keeps a bookmark of, and is itself a rollback in
+   *     every way above: whatever was made since the rollback is lost, and it can be undone in
+   *     turn. Only the last rollback can be undone, for the 30 days the platform keeps, and
+   *     only while the bookmark was kept: a rollback from before they were, or one whose
+   *     bookmark its owner's account did not take, is undone by rolling back to a time before
+   *     it instead.
    *
    * Refused `notAdmin` for a caller who is no longer a deployment admin, `writesOff` unless
-   * ADMIN_WORKSPACE_WRITES is "on", and `workspaceNotFound` for an id that names no workspace.
-   * Rejects arguments the action does not take. A write that fails once recorded, such as a
-   * stopAgent of a chat that does not exist, keeps its record.
+   * ADMIN_WORKSPACE_WRITES is "on", `superAdminRequired` for a rollback or an undo of one by an
+   * admin who is no super admin or through the admin connection, and `workspaceNotFound` for an
+   * id that names no workspace. Rejects arguments the action does not take. A write that fails
+   * once recorded keeps its record: a stopAgent of a chat that does not exist, and a rollback
+   * refused before it restores anything, which is one to an instant less than ten minutes old
+   * or less than ten minutes after the workspace was made (`rollbackOutOfRange`), one to an
+   * instant the platform cannot restore, one made while another is under way or while a
+   * member's account cannot be reached, and an undo of a workspace with no rollback to undo.
+   * A rollback refused after it has begun leaves the workspace's grants and its last rollback
+   * as they were. The hooks it had turned off stay off, for a member to turn on, and a
+   * member's account that had already dropped what it held of the workspace's chats does not
+   * get it back.
    */
   writeWorkspace(workspaceId: string, action: AdminWriteAction, args: AdminWriteArgs,
                  reason: string): Promise<void>;
@@ -4134,10 +4205,16 @@ export interface AdminBinding extends Pick<AdminApi,
    * listAdminAudit({ kind: "write" }).
    *
    * Throws TypeError, asking nothing, for a workspace id not in the form listWorkspaces() gives,
-   * a reason or arguments AdminApi.writeWorkspace() refuses, and for this workspace itself: a
-   * write to it would end the turn that asked for it. Refused `writesOff`, asking nothing, unless
-   * ADMIN_WORKSPACE_WRITES is "on". Approved, the write can still be refused as
-   * AdminApi.writeWorkspace() refuses one, and is then not made.
+   * a reason or arguments AdminApi.writeWorkspace() refuses, for a rollback or the undoing of
+   * one, which only a super admin makes and whoever approves an action here need not be one,
+   * and for this workspace itself: a write to it would end the turn that asked for it. Refused
+   * `writesOff`, asking nothing, unless ADMIN_WORKSPACE_WRITES is "on". Approved, the write can
+   * still be refused as AdminApi.writeWorkspace() refuses one, and is then not made. A write
+   * waits for its approval naming what it acts on by an id (a chat's), which a rollback of that
+   * workspace, or the undoing of one, may give to something else meanwhile: one asked for
+   * before the workspace was last restored is refused `rolledBackSince`, with nothing recorded,
+   * and is not made. While the workspace cannot say when that was, the write is refused
+   * `rollbackUnknown` instead, with nothing recorded, and can be approved again.
    */
   writeWorkspace(workspaceId: string, action: AdminWriteAction, args: AdminWriteArgs,
                  reason: string): Promise<void>;
@@ -7264,7 +7341,9 @@ export interface Overseer extends RpcTarget {
 
   /**
    * Retry the agent on the given chat. This starts the agent without adding a new user message.
-   * The agent will re-process the existing chat history using the specified model.
+   * The agent will re-process the existing chat history using the specified model. The calls to
+   * the agent held nearest the end of that history (an "agentCallback" message's `held`) are
+   * handed to it.
    *
    * Throws if an agent is already running on the chat.
    */
@@ -8394,7 +8473,10 @@ export type AiChatMessageBody = {
    * marks a run the user stopped, which is not a failure; "storage_full" marks a turn refused
    * because the workspace reached WORKSPACE_TURN_QUOTA_BYTES, which a retry can't fix).
    * "resume_exhausted" marks a turn that exhausted its resume attempts before saving a step;
-   * `retryAgent()` tells the agent so.
+   * `retryAgent()` tells the agent so. "workspace_restored" marks a turn that was under way at
+   * the time an admin put the workspace back to, which is stopped rather than resumed, and the
+   * calls to the agent that were waiting then, which are held (see AdminApi.writeWorkspace() and
+   * the "agentCallback" message's `held`).
    */
   code?: string;
 } | {
@@ -8417,6 +8499,17 @@ export type AiChatMessageBody = {
    * callable agents became durable, whose arguments are no longer available.
    */
   bindingName?: string;
+
+  /**
+   * Set on a call made before an admin put the workspace back to an earlier time (see
+   * AdminApi.writeWorkspace()), which came back with what was restored though the agent may have
+   * handled it since: one that was still waiting, or one whose turn was under way. It is shown
+   * in the chat and kept from the agent, which is given neither the call nor its arguments, and
+   * it activates no agent. The "workspace_restored" error that follows it offers a Retry:
+   * `retryAgent()` then hands the agent the held calls nearest the end of the log, and clears
+   * this. Once a prompt, a final answer or a delivered call follows them, they stay held.
+   */
+  held?: true;
 } | {
   /**
    * A control record for an approved-decision handoff, explicit Retry, or Stop. It ends the

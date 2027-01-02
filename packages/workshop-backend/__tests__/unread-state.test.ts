@@ -1,5 +1,5 @@
 import { env, RpcStub as NativeRpcStub } from "cloudflare:workers";
-import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
+import { abortAllDurableObjects, evictDurableObject, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { RpcStub, RpcTarget } from "capnweb";
 import * as fc from "fast-check";
 import { describe, expect, it, vi } from "vitest";
@@ -2083,6 +2083,675 @@ describe("source authorization and removal", () => {
     expect(await fixture.user.getWorkspaceUnreadState(fixture.workspaceId)).toEqual([]);
     if (removal === "thread") expect(await cursor(fixture)).toMatchObject({deleted: true});
     else expect(await cursor(fixture)).toBeUndefined();
+  });
+
+  it("tracks a deleted chat afresh once a workspace about to be rolled back has its unread state forgotten", async () => {
+    const fixture = await setup();
+    await fixture.user.messageArrived(fixture.workspaceId, 1, progress(9));
+    await fixture.user.messageArrived(fixture.workspaceId, 1, null);
+    // Deleted: the account takes no more of it.
+    await fixture.user.messageArrived(fixture.workspaceId, 1, progress(10));
+    expect(await cursor(fixture)).toMatchObject({deleted: true});
+
+    // After the rollback has stopped waiting for it, its workspace may have gone on: nothing
+    // is dropped. Called on the instance: a refusal thrown across the stub is also reported as
+    // uncaught.
+    await runInDurableObject(fixture.user, instance =>
+      expect(instance.forgetWorkspaceUnread(fixture.workspaceId, Date.now() - 1, 8)).rejects.toThrow("no longer waiting"));
+    expect(await cursor(fixture)).toMatchObject({deleted: true});
+
+    await fixture.user.forgetWorkspaceUnread(fixture.workspaceId, Date.now() + 2_000, 8);
+
+    expect(await cursor(fixture)).toBeUndefined();
+    // The listing stays: only what was read of the workspace's chats is forgotten.
+    expect(await fixture.user.getWorkspace(fixture.workspaceId)).toMatchObject({title: "Workspace"});
+    // The chat is back as it was earlier, behind what the account last saw of it.
+    await fixture.user.messageArrived(fixture.workspaceId, 1, progress(4));
+    const tracked = await cursor(fixture);
+    expect(tracked).toMatchObject({unreadCount: 1, latestVisibleSequence: 4});
+    expect(tracked).not.toHaveProperty("deleted");
+  });
+
+  it("commits nothing from a delivery in flight once a workspace about to be rolled back has its unread state forgotten", async () => {
+    const fixture = await setup(); const {workspaceId} = fixture;
+    // While an alert for a message the rollback discards is being delivered: the reset, and the
+    // chat back as it was earlier, tracked afresh before that delivery returns.
+    using publish = vi.spyOn(UserDurableObject.prototype, "publishNotification").mockResolvedValue(undefined)
+      .mockImplementationOnce(async function (this: UserDurableObject) {
+        await this.forgetWorkspaceUnread(workspaceId, Date.now() + 2_000, 8);
+        await this.messageArrived(workspaceId, 1, progress(4));
+      });
+    await fixture.user.messageArrived(workspaceId, 1, {...progress(9), notifications: [event(9)]});
+    await vi.waitFor(() => expect(publish.mock.settledResults[0]?.type).toBe("fulfilled"));
+
+    // Its sequence is not checked into the fresh cursor, which would count every alert of the
+    // restored chat up to it as sent.
+    const tracked = await cursor(fixture);
+    expect(tracked).toMatchObject({latestVisibleSequence: 4, notifiedThroughSequence: 3});
+    expect(tracked).not.toHaveProperty("notifiedEventIds");
+    const next = event(5);
+    await fixture.user.messageArrived(workspaceId, 1, {...progress(5), notifications: [next]});
+    await drained(fixture);
+    expect(publish.mock.calls.at(-1)![0]).toMatchObject({id: next.id});
+  });
+
+  it("takes no chat state a workspace sent before it had its unread state forgotten", async () => {
+    const fixture = await setup(); const {user, workspaceId} = fixture;
+    // The workspace stamps what it sends with a generation, and moves one on for a rollback.
+    await user.messageArrived(workspaceId, 1, progress(9), 7);
+    await user.forgetWorkspaceUnread(workspaceId, Date.now() + 2_000, 8);
+
+    // Sent before the reset and arriving after it: a deletion, which would fence the chat the
+    // rollback brings back for good, and a message of the timeline it discards. Each is taken
+    // as delivered, and changes nothing.
+    await user.messageArrived(workspaceId, 1, null, 7);
+    await user.messageArrived(workspaceId, 1, progress(120), 7);
+    expect(await cursor(fixture)).toBeUndefined();
+    expect(await user.applyReadHorizon(workspaceId, 1, {
+      readThroughSequence: 9, readThroughVisibleSequence: 9, latestVisibleSequence: 9,
+      head: progress(9).head, headUpdatedAt: new Date(0), hasParticipated: true, notificationBaseline: 9,
+    }, false, 7)).toBe(false);
+    await user.setChatNotificationsEnabled(workspaceId, 1, false,
+      {hasParticipated: true, notifiedThroughSequence: 120}, 7);
+    expect(await cursor(fixture)).toBeUndefined();
+
+    // What it sends from then on is taken: after a rollback that was refused, by the same
+    // instance, and after one that ran, by the instance that follows it, which started later.
+    await user.messageArrived(workspaceId, 1, progress(4), 8);
+    expect(await cursor(fixture)).toMatchObject({latestVisibleSequence: 4});
+    await user.messageArrived(workspaceId, 1, progress(5), 1_800_000_000_000);
+    expect(await cursor(fixture)).toMatchObject({latestVisibleSequence: 5});
+    // A later reset never lowers what it takes, and chat state with no stamp, from a workspace
+    // built before it carried one, is taken.
+    await user.forgetWorkspaceUnread(workspaceId, Date.now() + 2_000, 6);
+    await user.messageArrived(workspaceId, 1, progress(6), 7);
+    expect(await cursor(fixture)).toBeUndefined();
+    await user.messageArrived(workspaceId, 1, progress(6));
+    expect(await cursor(fixture)).toMatchObject({latestVisibleSequence: 6});
+
+    // A collaborator's open says their role and seeds where their chats start. One from before
+    // the reset is dropped whole: it seeds nothing, and arriving after an open the restored
+    // workspace recorded, it changes neither the role nor what is tracked since.
+    await append(fixture, 0);
+    const {reader, owner} = await addReader(fixture, true, true);
+    const seeded = () => runInDurableObject(reader, (_instance, ctx) =>
+      makeUserStorage(ctx.storage).chatReadCursors.get(`${workspaceId}:1`));
+    const baselines = await notificationBaselines(fixture, reader);
+    await reader.forgetWorkspaceUnread(workspaceId, Date.now() + 2_000, 8);
+    await reader.recordSharedWorkspaceOpen(workspaceId, "Workspace", owner, "build", baselines, undefined, 7);
+    expect(await seeded()).toBeUndefined();
+    await reader.recordSharedWorkspaceOpen(workspaceId, "Workspace", owner, "build", baselines, undefined, 8);
+    expect(await seeded()).toMatchObject({unreadCount: 0});
+    await reader.recordSharedWorkspaceOpen(workspaceId, "Renamed", owner, "use", null, undefined, 7);
+    expect(await seeded()).toMatchObject({unreadCount: 0});
+    expect(await reader.getWorkspace(workspaceId)).toMatchObject({title: "Workspace", role: "build"});
+  });
+
+  it("drops a first open sent before the reset, for a workspace it does not list yet", async () => {
+    const fixture = await setup(); const {workspaceId} = fixture;
+    const owner = await fixture.user.whoami();
+    // Added to the workspace, and their first open is on its way when the rollback resets them.
+    const id = `reader-${crypto.randomUUID()}`;
+    const reader = env.TEST_USER.getByName(id);
+    await runInDurableObject(reader, (_instance, ctx) =>
+      makeUserStorage(ctx.storage).profile.put({type: "user", id, name: "Reader"}));
+    let now = Date.now();
+    using _clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+    const open = (generation: number) =>
+      reader.recordSharedWorkspaceOpen(workspaceId, "Workspace", owner, "build", null, undefined, generation);
+
+    await reader.forgetWorkspaceUnread(workspaceId, now + 2_000, 8);
+    await open(7);
+    // The rollback may no longer share the workspace with them: nothing is listed.
+    expect(await reader.getWorkspace(workspaceId)).toBeNull();
+
+    // The floor is kept for a time only, for a workspace never listed.
+    now += 11 * 60_000;
+    await reader.forgetWorkspaceUnread("another", now + 2_000, 3);
+    expect(await runInDurableObject(reader, (_instance, ctx) =>
+      [...makeUserStorage(ctx.storage).chatFloors.list()].map(floor => floor.workspaceId))).toEqual(["another"]);
+
+    // An open the restored workspace sends is taken, and the floor then holds as for any listed.
+    await reader.forgetWorkspaceUnread(workspaceId, now + 2_000, 8);
+    await open(8);
+    expect(await reader.getWorkspace(workspaceId)).toMatchObject({role: "build"});
+    now += 11 * 60_000;
+    await reader.recordSharedWorkspaceOpen(workspaceId, "Renamed", owner, "use", null, undefined, 7);
+    expect(await reader.getWorkspace(workspaceId)).toMatchObject({title: "Workspace", role: "build"});
+  });
+
+  // A collaborator the restored workspace no longer has is refused when they open it, which
+  // drops their listing (server.ts). An open they sent before the rollback may arrive after that.
+  it("keeps the floor of a listing that is dropped, for a time, so that an open sent before the " +
+      "reset does not list the workspace again", async () => {
+    const fixture = await setup(); const {workspaceId} = fixture;
+    const owner = await fixture.user.whoami();
+    const id = `reader-${crypto.randomUUID()}`;
+    const reader = env.TEST_USER.getByName(id);
+    await runInDurableObject(reader, (_instance, ctx) =>
+      makeUserStorage(ctx.storage).profile.put({type: "user", id, name: "Reader"}));
+    let now = Date.now();
+    using _clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+    const open = (generation: number) =>
+      reader.recordSharedWorkspaceOpen(workspaceId, "Workspace", owner, "build", null, undefined, generation);
+    const floors = () => runInDurableObject(reader, (_instance, ctx) =>
+      [...makeUserStorage(ctx.storage).chatFloors.list()]);
+
+    await open(7);
+    await reader.forgetWorkspaceUnread(workspaceId, now + 2_000, 8);
+    // Listed, so the floor holds for as long as the listing does.
+    expect(await floors()).toEqual([{workspaceId, generation: 8}]);
+
+    await reader.forgetSharedWorkspace(workspaceId);
+    expect(await floors()).toEqual([{workspaceId, generation: 8, until: now + 10 * 60_000}]);
+    await open(7);
+    expect(await reader.getWorkspace(workspaceId)).toBeNull();
+
+    // For a time only: the next listing dropped takes the lapsed floor with it.
+    await reader.recordSharedWorkspaceOpen("another", "Another", owner, "build", null);
+    now += 11 * 60_000;
+    await reader.forgetSharedWorkspace("another");
+    expect(await floors()).toEqual([]);
+  });
+
+  it("takes no change of role, and no removal, sent before the reset", async () => {
+    const fixture = await setup(); const {workspaceId} = fixture;
+    await append(fixture, 0);
+    const {reader} = await addReader(fixture);
+    const tracked = () => runInDurableObject(reader, (_instance, ctx) =>
+      makeUserStorage(ctx.storage).chatReadCursors.get(`${workspaceId}:1`));
+    await reader.forgetWorkspaceUnread(workspaceId, Date.now() + 2_000, 8);
+    // What the restored workspace holds of them: they can edit, and a chat is tracked again.
+    await reader.messageArrived(workspaceId, 1, progress(4), 8);
+    expect(await tracked()).toMatchObject({latestVisibleSequence: 4});
+
+    // A narrowing and a removal from what the rollback discarded, arriving after it.
+    await reader.updateSharedWorkspaceRole(workspaceId, "use", 7);
+    await reader.forgetSharedWorkspace(workspaceId, 7);
+    expect(await reader.getWorkspace(workspaceId)).toMatchObject({role: "build"});
+    expect(await tracked()).toMatchObject({latestVisibleSequence: 4});
+
+    // One the restored workspace makes is taken, and so is the user's own dismissal, which
+    // carries no stamp.
+    await reader.updateSharedWorkspaceRole(workspaceId, "use", 8);
+    expect(await reader.getWorkspace(workspaceId)).toMatchObject({role: "use"});
+    expect(await tracked()).toBeUndefined();
+    await reader.forgetSharedWorkspace(workspaceId);
+    expect(await reader.getWorkspace(workspaceId)).toBeNull();
+  });
+
+  it("is sent each chat's state and each read position stamped with the workspace's generation", async () => {
+    const fixture = await setup(); const {user, workspaceId} = fixture;
+    // A floor no instance has reached yet: what the workspace sends now is from before it.
+    const later = 1_900_000_000_000;
+    await user.forgetWorkspaceUnread(workspaceId, Date.now() + 2_000, later);
+    const mute = () => withImpl(fixture.workspace, impl =>
+      impl.setChatNotificationsEnabled(fixture.user.id.toString(), 1, false, fixture.profile.id));
+    await append(fixture, 0);
+    expect(await cursor(fixture)).toBeUndefined();
+    expect(await setRead(fixture, 0)).toBe(false);
+    await mute();
+    expect(await cursor(fixture)).toBeUndefined();
+
+    await withImpl(fixture.workspace, async impl => { impl.chatGeneration = later; });
+    await append(fixture, 1);
+    expect(await cursor(fixture)).toBeDefined();
+    expect(await setRead(fixture, 1)).toBe(true);
+    await mute();
+    expect(await cursor(fixture)).toMatchObject({notificationsEnabled: false});
+  });
+
+  // A write that waited in the admin connection is held to when the first instance after the
+  // restore started (OverseerImpl.restoredSince()). Each instance asks as it starts: one that
+  // asked only when such a write came would take a write asked of an earlier instance for one
+  // from before the restore.
+  it("has the first instance to start after a rollback keep when it started, and write its " +
+      "gadgets' addresses again", async () => {
+    const {user, workspace, workspaceId} = await setup();
+    await user.recordWorkspaceRollback(workspaceId, Date.now() + 2_000, 8);
+    const rolledBackAt = (await user.workspaceRolledBackAt(workspaceId))!.getTime();
+    const restart = () => abortAllDurableObjects();
+
+    // What is restored may hold a gadget whose address was taken out since, without listing it
+    // as one to write: that instance writes every gadget's again.
+    const urlId = crypto.randomUUID();
+    await withImpl(workspace, async impl => {
+      impl.storage.gadgets.put({type: "gadget", id: 20, title: "Notes", created: new Date(0),
+        bindingName: "NOTES", bindings: {}, urlId});
+      await vi.waitFor(async () => expect(await env.URL_IDS.get(urlId)).toBe(workspaceId));
+      expect(impl.storage.unpublishedUrlIds.get()).toEqual([]);
+    });
+    await env.URL_IDS.delete(urlId);
+
+    await restart();
+    const since = await withImpl(workspace, async impl => {
+      await vi.waitFor(() => expect(impl.storage.restoredSince.get())
+        .toEqual({rolledBackAt, since: impl.streamGeneration}));
+      await vi.waitFor(async () => expect(await env.URL_IDS.get(urlId)).toBe(workspaceId));
+      return impl.streamGeneration;
+    });
+
+    // A later instance keeps it, and writes no address again.
+    await env.URL_IDS.delete(urlId);
+    await restart();
+    await withImpl(workspace, async impl => {
+      expect(await impl.restoredSince()).toBe(since);
+      expect(impl.storage.restoredSince.get()).toEqual({rolledBackAt, since});
+      expect(impl.storage.unpublishedUrlIds.get()).toEqual([]);
+    });
+    expect(await env.URL_IDS.get(urlId)).toBeNull();
+  });
+
+  it("asks again by its alarm when the owner's account could not be asked as it started, and " +
+      "lists the addresses with what it then keeps", async () => {
+    const {user, workspace, workspaceId} = await setup();
+    await user.recordWorkspaceRollback(workspaceId, Date.now() + 2_000, 8);
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const urlId = crypto.randomUUID();
+    await withImpl(workspace, async impl => {
+      impl.storage.gadgets.put({type: "gadget", id: 20, title: "Notes", created: new Date(0),
+        bindingName: "NOTES", bindings: {}, urlId});
+      await vi.waitFor(async () => expect(await env.URL_IDS.get(urlId)).toBe(workspaceId));
+      // The next instance cannot reach its owner's account, and starts with an update waiting.
+      vi.spyOn(impl, "deliverDirtyChats").mockResolvedValue(undefined);
+      write(impl, 3);
+      impl.storage.ownerId.put("unreachable");
+      await impl.ctx.storage.sync();
+    });
+    await env.URL_IDS.delete(urlId);
+    await expect(runInDurableObject(workspace, (_instance, ctx) => ctx.abort("Restart")))
+      .rejects.toThrow("Restart");
+
+    await withImpl(workspace, async impl => {
+      await vi.waitFor(async () => expect(await impl.ctx.storage.getAlarm()).not.toBeNull());
+      expect(impl.storage.restoredSince.get()).toBeNull();
+      expect(await env.URL_IDS.get(urlId)).toBeNull();
+      // Nor is an update that waited as it started sent, which a restore may have brought back.
+      await expect(impl.deliverDirtyChats()).rejects.toThrow(/cannot tell whether/);
+      expect(impl.storage.dirtyChats.get(1)).toBeDefined();
+
+      // Reachable again by the time the alarm asks, half a minute on.
+      impl.storage.ownerId.put(user.id.toString());
+      impl.ownerId = user.id.toString();
+      const later = Date.now() + 31_000;
+      using _clock = vi.spyOn(Date, "now").mockImplementation(() => later);
+      await impl.runAlarmTasks();
+      expect(impl.storage.restoredSince.get()).toMatchObject({since: impl.streamGeneration});
+      await vi.waitFor(async () => expect(await env.URL_IDS.get(urlId)).toBe(workspaceId));
+      // The update that waited was of a message from before the rollback: it names none now.
+      expect(impl.storage.dirtyChats.get(1)?.firstMessageSequence).toBeUndefined();
+    });
+  });
+
+  // A restore brings back the updates that waited to be sent at the instant restored, of messages
+  // from before it. Each account dropped what it held when the workspace was rolled back, and
+  // would take one as new: count its message unread, and alert for it again.
+  it("sends no update a restore brought back, and sends what is put in the chat since", async () => {
+    const fixture = await setup(); const {user, workspace, workspaceId} = fixture;
+    await withImpl(workspace, async impl => {
+      // Written, and its update still waiting, at the instant restored.
+      vi.spyOn(impl, "deliverDirtyChats").mockResolvedValue(undefined);
+      write(impl, 3);
+      expect(impl.storage.dirtyChats.get(1)).toMatchObject({firstMessageSequence: 3});
+      await impl.ctx.storage.sync();
+    });
+    // As the rollback has the accounts do, before the restore.
+    await user.forgetWorkspaceUnread(workspaceId, Date.now() + 2_000, 8);
+    await user.recordWorkspaceRollback(workspaceId, Date.now() + 2_000, 8);
+    await expect(runInDurableObject(workspace, (_instance, ctx) => ctx.abort("Restart")))
+      .rejects.toThrow("Restart");
+
+    await withImpl(workspace, async impl => {
+      await vi.waitFor(() => expect(impl.storage.restoredSince.get()).not.toBeNull());
+      // It names no message any more: what else it says is sent, and changes nothing for an
+      // account that does not follow the chat.
+      expect(impl.storage.dirtyChats.get(1)).toEqual({chatId: 1});
+      await impl.deliverDirtyChats();
+      expect(impl.storage.dirtyChats.get(1)).toBeUndefined();
+    });
+    expect(await cursor(fixture)).toBeUndefined();
+
+    await withImpl(workspace, async impl => {
+      impl.storage.chats.put({chatId: 1, sequence: 4, timestamp: impl.getChatTimestamp(),
+        author: {type: "agent", id: "test", name: "Test"}, type: "message", message: "Since"});
+      impl.storage.nextChatSequences.put({...impl.storage.nextChatSequences.get(1)!, nextSequence: 5});
+      await impl.deliverDirtyChats();
+    });
+    expect(await cursor(fixture)).toMatchObject({unreadCount: 1});
+  });
+
+  // A workspace that was rolled back and whose next instance starts with what `seed` left
+  // waiting to be sent. That instance cannot reach its owner's account at first, so what it
+  // does `meanwhile` comes before it learns of the rollback; then it learns, and `then` looks.
+  const restoredWith = async (seed: (impl: Impl) => void,
+      meanwhile: (impl: Impl) => void, then: (impl: Impl) => void) => {
+    const {user, workspace, workspaceId} = await setup();
+    await user.recordWorkspaceRollback(workspaceId, Date.now() + 2_000, 8);
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    await withImpl(workspace, async impl => {
+      vi.spyOn(impl, "deliverDirtyChats").mockResolvedValue(undefined);
+      seed(impl);
+      impl.storage.ownerId.put("unreachable");
+      await impl.ctx.storage.sync();
+    });
+    await expect(runInDurableObject(workspace, (_instance, ctx) => ctx.abort("Restart")))
+      .rejects.toThrow("Restart");
+    await withImpl(workspace, async impl => {
+      vi.spyOn(impl, "deliverDirtyChats").mockResolvedValue(undefined);
+      meanwhile(impl);
+      impl.storage.ownerId.put(user.id.toString());
+      impl.ownerId = user.id.toString();
+      expect(await impl.restoreSettled()).toBe(true);
+      then(impl);
+    });
+  };
+  const stored = (impl: Impl, sequence: number) =>
+    [...impl.storage.chats.list()].find(message => message.chatId === 1 && message.sequence === sequence)!;
+
+  it("cuts an update that waited at a restore down to what was put in its chat since", async () => {
+    await restoredWith(impl => {
+      // Messages 2 and 3 are from before the rollback, and their update waited.
+      write(impl, 2); write(impl, 3);
+      impl.storage.dirtyChats.put({chatId: 1, firstMessageSequence: 3, firstVisibleSequence: 2,
+        headState: true, failedRecipients: [
+          {userId: "owed-both", firstMessageSequence: 2, firstVisibleSequence: 1},
+          {userId: "owed-a-title"}]});
+    }, impl => {
+      // The instance after it decides a card from before, which moves the card's time and
+      // appends nothing, then writes a tool call, which counts as no message, and a reply.
+      impl.storage.chats.put({...stored(impl, 3), timestamp: impl.getChatTimestamp()});
+      for (const more of [{message: "", toolCalls: [{toolCallId: "t", toolName: "readFile", input: {}}]},
+          {message: "Since"}]) {
+        impl.storage.chats.put({chatId: 1, sequence: impl.nextChatSequence(1),
+          timestamp: impl.getChatTimestamp(), author: {type: "agent", id: "test", name: "Test"},
+          type: "message", ...more} as never);
+      }
+    }, impl => {
+      // From the first record appended since, and counted from the first that is a message:
+      // the tool call carries the count of the restored messages before it.
+      const reply = stored(impl, 5);
+      const cut = {firstMessageSequence: 4, firstVisibleSequence: reply.visibleThroughSequence};
+      expect(reply.visibleThroughSequence).toBe(3);
+      expect(impl.storage.dirtyChats.get(1)).toEqual({chatId: 1, headState: true, ...cut,
+        failedRecipients: [{userId: "owed-both", ...cut}, {userId: "owed-a-title"}]});
+    });
+  });
+
+  // The first instance after a restore may not get to learn of it. What it appended is still
+  // not what the restore brought back, to the instance that does.
+  it.each([
+    ["", false],
+    // From before the rollback: it counts for nothing, and the first instance after the
+    // restore finds the chat's next sequence as that entry had it.
+    [", though the row came back saying that sequence already", true],
+  ])("keeps what was appended across a restart before the rollback is learned of%s", async (_name, said) => {
+    const {user, workspace, workspaceId} = await setup();
+    await user.recordWorkspaceRollback(workspaceId, Date.now() + 2_000, 8);
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    // Every object, since the instance that cannot reach its owner's account keeps retrying.
+    const restart = () => abortAllDurableObjects();
+    const held = (impl: Impl) => vi.spyOn(impl, "deliverDirtyChats").mockResolvedValue(undefined);
+    await withImpl(workspace, async impl => {
+      held(impl);
+      write(impl, 3);
+      if (said) {
+        impl.storage.dirtyChats.put({...impl.storage.dirtyChats.get(1)!,
+          appendedFrom: [{at: Date.now() - 60 * 60_000, sequence: 4}]});
+      }
+      impl.storage.ownerId.put("unreachable");
+      await impl.ctx.storage.sync();
+    });
+
+    await restart();
+    await withImpl(workspace, async impl => {
+      held(impl);
+      // The update that waited says from where the chat's records are new.
+      expect(impl.storage.dirtyChats.get(1)).toMatchObject({firstMessageSequence: 3,
+        appendedFrom: [{at: impl.streamGeneration, sequence: 4}]});
+      impl.storage.chats.put({chatId: 1, sequence: impl.nextChatSequence(1),
+        timestamp: impl.getChatTimestamp(), author: {type: "agent", id: "test", name: "Test"},
+        type: "message", message: "Since"});
+      // An update made meanwhile is all of it new.
+      impl.storage.chatMeta.put({id: 2, title: "New", mode: "auto", started: new Date(), lastActive: new Date()});
+      expect(impl.storage.dirtyChats.get(2)).toMatchObject({
+        appendedFrom: [{at: impl.streamGeneration, sequence: 0}]});
+      await impl.ctx.storage.sync();
+    });
+
+    await restart();
+    await withImpl(workspace, async impl => {
+      held(impl);
+      // As the first instance said, beside what this one found: the chat's counter has moved
+      // on since.
+      expect(impl.storage.dirtyChats.get(1)?.appendedFrom?.map(({sequence}) => sequence)).toEqual([4, 5]);
+      impl.storage.ownerId.put(user.id.toString());
+      impl.ownerId = user.id.toString();
+      expect(await impl.restoreSettled()).toBe(true);
+
+      expect(impl.storage.dirtyChats.get(1)).toMatchObject({firstMessageSequence: 4});
+      // Known now: no row says it any more.
+      for (const row of impl.storage.dirtyChats.list()) expect(row).not.toHaveProperty("appendedFrom");
+    });
+  });
+
+  // A restore can bring a row back with what an earlier instance said of it, from a start at
+  // which its own owner's account had yet to answer: that is of the timeline the rollback
+  // discarded, and says nothing of what was appended since.
+  it("takes no word of what was appended from an instance from before the rollback", async () => {
+    const before = Date.now() - 60 * 60_000;
+    await restoredWith(impl => {
+      write(impl, 3);
+      // Made by that instance, so all of it new, as it stood then.
+      impl.storage.dirtyChats.put({chatId: 1, firstMessageSequence: 3, firstVisibleSequence: 1,
+        appendedFrom: [{at: before, sequence: 0}]});
+    }, impl => {
+      expect(impl.storage.dirtyChats.get(1)?.appendedFrom).toEqual([{at: before, sequence: 0},
+        {at: impl.streamGeneration, sequence: 4}]);
+    }, impl => {
+      expect(impl.storage.dirtyChats.get(1)).toEqual({chatId: 1});
+    });
+  });
+
+  // An address with no entry never reaches the workspace, so nothing else would start it again
+  // if it stopped before the entries were written.
+  it("queues a restored gadget's address as any other, with the alarm that covers a stop", async () => {
+    const {workspace} = await setup();
+    await withImpl(workspace, async impl => {
+      const urlId = crypto.randomUUID();
+      impl.storage.gadgets.put({type: "gadget", id: 20, title: "Notes", created: new Date(0),
+        bindingName: "NOTES", bindings: {}, urlId});
+      await vi.waitFor(() => expect(impl.storage.unpublishedUrlIds.get()).toEqual([]));
+      const queued = vi.spyOn(impl, "queueUrlId");
+      vi.spyOn(impl, "rolledBackAt").mockResolvedValue(Date.now() - 60_000);
+
+      await impl.restoredSince();
+
+      expect(queued.mock.calls).toEqual([[urlId]]);
+      expect(await impl.ctx.storage.getAlarm()).not.toBeNull();
+    });
+  });
+
+  // After a rollback the workspace is started by its id, since an address with no entry never
+  // reaches it. That start asks the owner's account before it queues the addresses, and the
+  // workspace may stop before the answer: the alarm is set by then, and asks again.
+  it("is left an alarm by the call that starts it after a rollback, which asks again if it stops", async () => {
+    const {user, workspace, workspaceId} = await setup();
+    await user.recordWorkspaceRollback(workspaceId, Date.now() + 2_000, 8);
+    const urlId = crypto.randomUUID();
+    await withImpl(workspace, async impl => {
+      impl.storage.gadgets.put({type: "gadget", id: 20, title: "Notes", created: new Date(0),
+        bindingName: "NOTES", bindings: {}, urlId});
+      await vi.waitFor(async () => expect(await env.URL_IDS.get(urlId)).toBe(workspaceId));
+      await impl.ctx.storage.sync();
+    });
+    await env.URL_IDS.delete(urlId);
+    await abortAllDurableObjects();
+
+    // The owner's account takes its time to answer.
+    const gate = Promise.withResolvers<void>();
+    const slow = runInDurableObject(user, (_instance, ctx) => ctx.blockConcurrencyWhile(() => gate.promise))
+      .catch(() => {});
+    // (A stub does not outlive the object it reached: each restart takes a new one.)
+    await env.TEST_OVERSEER.get(workspace.id).wake();
+    const [alarm, kept] = await withImpl(workspace, async impl =>
+      [await impl.ctx.storage.getAlarm(), impl.storage.restoredSince.get()] as const);
+    expect(kept).toBeNull();
+    expect(alarm).not.toBeNull();
+
+    // It stops before the answer, and the alarm starts it again.
+    await abortAllDurableObjects();
+    gate.resolve();
+    await slow;
+    await runDurableObjectAlarm(env.TEST_OVERSEER.get(workspace.id));
+    await withImpl(workspace, async impl => {
+      await vi.waitFor(() => expect(impl.storage.restoredSince.get()).not.toBeNull());
+      await vi.waitFor(async () => expect(await env.URL_IDS.get(urlId)).toBe(workspaceId));
+    });
+  });
+
+  // What says a collaborator's accounts were verified may have come back with a restore, which
+  // the first instance after it takes back once it knows.
+  it("hands a collaborator no chat state while it cannot tell whether a restore brought it back", async () => {
+    const fixture = await setup(); const {workspace} = fixture;
+    const {profile, reader} = await addReader(fixture);
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    await withImpl(workspace, async impl => {
+      impl.storage.ownerId.put("unreachable");
+      await impl.ctx.storage.sync();
+    });
+    await abortAllDurableObjects();
+    await withImpl(workspace, async impl => {
+      const readers = impl.chatStateReaders(await impl.getSharingManager().catch(() => undefined as never));
+      await expect(impl.mayReadChatState(reader.id.toString(), profile.id, readers))
+        .rejects.toThrow(/cannot tell whether/);
+    });
+  });
+
+  // A card decided since is still a record from before: only its time moved.
+  it("takes a card decided since the restore for one from before it", async () => {
+    await restoredWith(impl => {
+      write(impl, 3);
+      impl.storage.dirtyChats.put({chatId: 1, firstMessageSequence: 3, firstVisibleSequence: 1});
+    }, impl => {
+      impl.storage.chats.put({...stored(impl, 3), timestamp: impl.getChatTimestamp()});
+    }, impl => {
+      expect(impl.storage.dirtyChats.get(1)?.firstMessageSequence).toBeUndefined();
+      expect(impl.storage.dirtyChats.get(1)?.firstVisibleSequence).toBeUndefined();
+    });
+  });
+
+  // Said since, perhaps: that a chat is gone is true whenever it was deleted, and an account
+  // that never hears it keeps the chat among its recent ones.
+  it("keeps what an update says besides its messages, a chat's deletion included", async () => {
+    await restoredWith(impl => {
+      write(impl, 3);
+      // A chat that is gone, and one whose only pending recipient was owed messages from
+      // before the rollback.
+      impl.storage.dirtyChats.put({chatId: 7, firstMessageSequence: 0});
+      impl.storage.dirtyChats.put({chatId: 1, retryOnly: true,
+        failedRecipients: [{userId: "owed-old", firstMessageSequence: 3, firstVisibleSequence: 1}]});
+    }, () => {}, impl => {
+      expect(impl.storage.dirtyChats.get(7)).toEqual({chatId: 7, firstMessageSequence: 0});
+      expect(impl.storage.dirtyChats.get(1)).toBeUndefined();
+    });
+  });
+
+  it("records a rollback of a workspace the user owns, and of no other", async () => {
+    const fixture = await setup(); const {reader} = await addReader(fixture);
+    expect(await fixture.user.workspaceRolledBackAt(fixture.workspaceId)).toBeNull();
+    const before = Date.now();
+
+    const soon = () => Date.now() + 2_000;
+    await fixture.user.recordWorkspaceRollback(fixture.workspaceId, soon(), 8);
+
+    const at = await fixture.user.workspaceRolledBackAt(fixture.workspaceId);
+    expect(at!.getTime()).toBeGreaterThanOrEqual(before);
+    // A call from an attempt since given up on must not take a later one's place: one that
+    // arrives after its rollback stopped waiting, or stamped no later than the record held, is
+    // refused. Called on the instance, as below.
+    await runInDurableObject(fixture.user, async instance => {
+      await expect(instance.recordWorkspaceRollback(fixture.workspaceId, Date.now() - 1, 9))
+        .rejects.toThrow("no longer waiting");
+      for (let generation of [7, 8]) {
+        await expect(instance.recordWorkspaceRollback(fixture.workspaceId, soon(), generation))
+          .rejects.toThrow("A later rollback of this workspace has been recorded.");
+      }
+    });
+    expect(await fixture.user.workspaceRolledBackAt(fixture.workspaceId)).toStrictEqual(at);
+    // A collaborator's account records none, nor one that does not list the workspace. Called
+    // on the instance: a refusal thrown across the stub is also reported as uncaught.
+    await runInDurableObject(reader, instance =>
+      expect(instance.recordWorkspaceRollback(fixture.workspaceId, soon(), 9)).rejects.toThrow("does not own that workspace"));
+    await runInDurableObject(fixture.user, instance =>
+      expect(instance.recordWorkspaceRollback("elsewhere", soon(), 9)).rejects.toThrow("does not own that workspace"));
+    expect(await reader.workspaceRolledBackAt(fixture.workspaceId)).toBeNull();
+    // It goes with the workspace's listing.
+    await fixture.user.workspaceRemoved(fixture.workspaceId);
+    expect(await fixture.user.workspaceRolledBackAt(fixture.workspaceId)).toBeNull();
+  });
+
+  it("holds a rollback's record as pending until its restore is taken, and drops it when the rollback is refused", async () => {
+    const fixture = await setup(); const {user, workspaceId} = fixture;
+    const soon = () => Date.now() + 2_000;
+    const rolledBackAt = () => user.workspaceRolledBackAt(workspaceId);
+    const undo = () => user.workspaceRollbackUndo(workspaceId);
+    expect(await undo()).toBeNull();
+
+    // Recorded, and counted from then on: the restore may follow at any moment. It is not
+    // one that can be undone until the platform has taken the restore.
+    await user.recordWorkspaceRollback(workspaceId, soon(), 8);
+    const first = await rolledBackAt();
+    expect(first).toBeInstanceOf(Date);
+    expect(await undo()).toBeNull();
+    // A bookmark for another attempt keeps nothing.
+    // The hooks on in what the bookmark names are kept with it.
+    const hooks = [{id: 3, binding: "first"}, {id: 4}];
+    await user.keepWorkspaceRollbackUndo(workspaceId, 7, "bookmark-other", []);
+    expect(await undo()).toBeNull();
+    await user.keepWorkspaceRollbackUndo(workspaceId, 8, "bookmark-first", hooks);
+    expect(await undo()).toStrictEqual({at: first, bookmark: "bookmark-first", hooks});
+    expect(await rolledBackAt()).toStrictEqual(first);
+
+    // The next attempt's record counts while it is pending, and the last rollback is not
+    // offered to be undone: the next may have happened.
+    await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(first!.getTime()));
+    await user.recordWorkspaceRollback(workspaceId, soon(), 9);
+    const second = await rolledBackAt();
+    expect(second!.getTime()).toBeGreaterThan(first!.getTime());
+    expect(await undo()).toBeNull();
+    // Refused: withdrawn, the last rollback's record stands as it did, with its bookmark.
+    await user.withdrawWorkspaceRollback(workspaceId, 8);
+    expect(await rolledBackAt()).toStrictEqual(second);
+    await user.withdrawWorkspaceRollback(workspaceId, 9);
+    expect(await rolledBackAt()).toStrictEqual(first);
+expect(await undo()).toStrictEqual({at: first, bookmark: "bookmark-first", hooks});
+    // Withdrawn twice, or after its restore was taken, it changes nothing.
+    await user.withdrawWorkspaceRollback(workspaceId, 9);
+    await user.withdrawWorkspaceRollback(workspaceId, 8);
+expect(await undo()).toStrictEqual({at: first, bookmark: "bookmark-first", hooks});
+
+    // One that runs takes the last one's place.
+    await user.recordWorkspaceRollback(workspaceId, soon(), 10);
+    const third = await rolledBackAt();
+    await user.keepWorkspaceRollbackUndo(workspaceId, 10, "bookmark-third", []);
+    expect(await undo()).toStrictEqual({at: third, bookmark: "bookmark-third", hooks: []});
+    // It goes with the workspace's listing.
+    await user.workspaceRemoved(workspaceId);
+    expect([await undo(), await rolledBackAt()]).toStrictEqual([null, null]);
+  });
+
+  it("drops the record of a first rollback that is refused", async () => {
+    const fixture = await setup(); const {user, workspaceId} = fixture;
+    await user.recordWorkspaceRollback(workspaceId, Date.now() + 2_000, 8);
+    await user.withdrawWorkspaceRollback(workspaceId, 8);
+    expect(await user.workspaceRolledBackAt(workspaceId)).toBeNull();
+    // The attempt after it is taken.
+    await user.recordWorkspaceRollback(workspaceId, Date.now() + 2_000, 9);
+    expect(await user.workspaceRolledBackAt(workspaceId)).toBeInstanceOf(Date);
   });
 
   it.each(["thread", "workspace", "all"] as const)("does not carry a %s read into a new workspace admission", async action => {

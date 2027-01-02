@@ -75,3 +75,11 @@ export function isAdminGrantPrunable(grant: AdminAccessGrant, retentionDays: num
   // NaN compares false, so an end that is not a valid time is past any retention.
   return !(now - endedAt <= retentionDays * DAY_MS);
 }
+
+/** When `grant` was given or last renewed: ADMIN_GRANT_LIFETIME_SECONDS before its end, which
+ * both set that far ahead. NaN for an end that is not a valid time, which compares false: such a
+ * grant is from before any time it is held against. */
+export function adminGrantRenewedAt(grant: Pick<AdminAccessGrant, "expiresAt">): number {
+  return grant.expiresAt instanceof Date
+      ? grant.expiresAt.getTime() - ADMIN_GRANT_LIFETIME_SECONDS * 1000 : NaN;
+}
