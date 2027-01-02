@@ -1,25 +1,177 @@
 name: Bonk
 
+# SECURITY — trust boundary for `issue_comment` on a public repository.
+#
+# `issue_comment` always runs from the default branch with repository secrets, OIDC access, and
+# declared token permissions, even when triggered on a pull request from an external fork. Checking
+# out or installing a fork PR inside that context gives untrusted code the workflow's privileges.
+#
+# Therefore, `classify` runs first with no checkout and no secrets: it verifies a whole-token Bonk
+# mention, verifies maintainer write access, and classifies the target as `issue`, `same-repo`, or
+# `fork`:
+# - `same-repo` PRs (non-bot, currently-authorized maintainer author, `head.repo.id == base.repo.id`)
+#   and plain issues run in `bonk` (full `ask-bonk`, `forks: "false"`, `contents: read`,
+#   `persist-credentials: false`).
+# - External fork PRs — and any same-repo PR authored by a bot (such as Dependabot) or a former
+#   maintainer without current write access — run in `bonk-fork` (checks out ONLY the trusted
+#   workflow revision, exports the PR's verified base tree via `git archive` with symlinks
+#   removed, never checks out PR code, never runs `vp install` or `playwright`, drops
+#   `id-token: write` and `contents: write`, fetches the SHA-pinned `/compare/{base}...{head}`
+#   diff via REST API as untrusted text, runs a read-only `opencode run` inside a `bubblewrap`
+#   (`bwrap`) mount/PID sandbox with only `/workspace` read-only and no `GITHUB_TOKEN`, and posts
+#   the review in a separate deterministic step).
+
 on:
   issue_comment:
     types: [created]
   pull_request_review_comment:
     types: [created]
 
+permissions: {}
+
+env:
+  NODE_VERSION: "24.19.0"
+  OPENCODE_VERSION: "1.19.6"
+
 jobs:
   # This `if:` is a prefilter, not the authorization: it only keeps the job from starting a runner
-  # on every comment in the repository. Authorization is the permission lookup in the first step.
+  # on every comment in the repository. Whole-token mention matching, maintainer authorization, and
+  # fork classification all happen fail-closed inside `classify` before any checkout or secret runs.
+  #
+  # Concurrency lives on the downstream review jobs rather than at workflow level so an ordinary or
+  # unauthenticated comment mentioning `/bonk` cannot displace a queued maintainer review.
   #
   # Do not put `author_association` back here. GitHub computes that field with no viewer, so it
   # cannot see private organization membership, and a maintainer whose Cloudflare membership is
   # private and who reaches this repository through a team rather than a direct collaborator grant
-  # arrives as `CONTRIBUTOR` — which silently ignored them. The mention terms below mirror the
-  # `mentions:` input, so the job starts on the same comments the action would act on.
-  bonk:
+  # arrives as `CONTRIBUTOR` — which silently ignored them.
+  classify:
+    name: Classify Bonk trigger
     if: >-
       github.event.sender.type != 'Bot' &&
       (contains(github.event.comment.body, '/bonk') ||
        contains(github.event.comment.body, '@ask-bonk'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      target: ${{ steps.classify.outputs.target }}
+      pr_number: ${{ steps.classify.outputs.pr_number }}
+      head_sha: ${{ steps.classify.outputs.head_sha }}
+      base_sha: ${{ steps.classify.outputs.base_sha }}
+      attempt: ${{ github.run_attempt }}
+    steps:
+      - name: Verify mention, maintainer access, and PR origin
+        id: classify
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          COMMENTER: ${{ github.event.comment.user.login }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+          IS_ISSUE_PR: ${{ github.event.issue.pull_request != null }}
+          PR_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number || '' }}
+          PR_HEAD_REPO_ID: ${{ github.event.pull_request.head.repo.id || '' }}
+          PR_BASE_REPO_ID: ${{ github.event.pull_request.base.repo.id || '' }}
+          PR_HEAD_REPO_FULL_NAME: ${{ github.event.pull_request.head.repo.full_name || '' }}
+        run: |
+          set -euo pipefail
+
+          # Whole-token mention check matching pinned ask-bonk v0.5.1's Bash `[[:space:]]`
+          # (ASCII whitespace only, rejecting NBSP): paths such as `.github/workflows/bonk.yml` or
+          # inline code `` `/bonk` `` must not trigger a checkout or install. Reads `.comment.body`
+          # from GITHUB_EVENT_PATH so raw comment text never enters the step's `env:` log block.
+          if ! jq -ne --slurpfile ev "$GITHUB_EVENT_PATH" \
+            '($ev[0].comment.body // "") | test("(^|[ \\t\\r\\n\\f\u000b])(/bonk|@ask-bonk)([.,;:!?)\\]}\"\u0027]*($|[ \\t\\r\\n\\f\u000b]))"; "i")' \
+            >/dev/null; then
+            echo "No whole-token Bonk mention found in comment; skipping."
+            echo "target=skip" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          has_write_access() {
+            local login="$1"
+            local perm
+            perm=$(gh api "repos/$GH_REPO/collaborators/$login/permission" --jq '.permission' 2>/dev/null || true)
+            [[ "$perm" =~ ^(admin|maintain|write)$ ]]
+          }
+
+          require_maintainer() {
+            local login="$1"
+            if ! has_write_access "$login"; then
+              echo "$login does not have write access on $GH_REPO; Bonk requires write access."
+              exit 1
+            fi
+          }
+
+          require_maintainer "$COMMENTER"
+          if [[ -n "$TRIGGERING_ACTOR" && "$TRIGGERING_ACTOR" != "$COMMENTER" ]]; then
+            require_maintainer "$TRIGGERING_ACTOR"
+          fi
+
+          # Plain issue comments (not on a PR) review against the default branch.
+          if [[ "$EVENT_NAME" == "issue_comment" && "$IS_ISSUE_PR" != "true" ]]; then
+            echo "target=issue" >> "$GITHUB_OUTPUT"
+            echo "pr_number=" >> "$GITHUB_OUTPUT"
+            echo "head_sha=" >> "$GITHUB_OUTPUT"
+            echo "base_sha=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # Inline review comments on fork PRs run on `refs/pull/<n>/merge` with secrets withheld
+          # by GitHub, so neither Bonk job can reach AI Gateway.
+          if [[ "$EVENT_NAME" == "pull_request_review_comment" ]]; then
+            if [[ -z "$PR_HEAD_REPO_ID" || "$PR_HEAD_REPO_ID" != "$PR_BASE_REPO_ID" || "$PR_HEAD_REPO_FULL_NAME" != "$GH_REPO" ]]; then
+              echo "::notice::Inline review comments on fork PRs do not receive repository secrets. Post /bonk in the main PR conversation to run a read-only fork review."
+              echo "target=skip" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+
+          # Resolve the live PR metadata from the API and classify trusted same-repo vs read-only
+          # review fail-closed.
+          pr_json=$(gh api "repos/$GH_REPO/pulls/$PR_NUMBER")
+          head_repo_id=$(jq -r '.head.repo.id // empty' <<< "$pr_json")
+          base_repo_id=$(jq -r '.base.repo.id // empty' <<< "$pr_json")
+          head_repo_full_name=$(jq -r '.head.repo.full_name // empty' <<< "$pr_json")
+          head_sha=$(jq -r '.head.sha // empty' <<< "$pr_json")
+          base_sha=$(jq -r '.base.sha // empty' <<< "$pr_json")
+          pr_user_type=$(jq -r '.user.type // empty' <<< "$pr_json")
+          pr_author=$(jq -r '.user.login // empty' <<< "$pr_json")
+
+          if [[ ! "$head_sha" =~ ^[0-9a-f]{40}$ || ! "$base_sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "Could not resolve valid head/base SHAs for PR #$PR_NUMBER."
+            exit 1
+          fi
+
+          echo "pr_number=$PR_NUMBER" >> "$GITHUB_OUTPUT"
+          echo "head_sha=$head_sha" >> "$GITHUB_OUTPUT"
+          echo "base_sha=$base_sha" >> "$GITHUB_OUTPUT"
+
+          # Same-repo execution (`vp install` + full `ask-bonk`) requires a same-repo branch
+          # authored by a non-bot collaborator who currently has write access — matching
+          # preview.yml and workshop-evals-pr.yml. Bot PRs (e.g. Dependabot) and demoted authors
+          # fall back to the read-only `bonk-fork` path on `issue_comment`.
+          if [[ -n "$head_repo_id" && "$head_repo_id" == "$base_repo_id" && "$head_repo_full_name" == "$GH_REPO" && "$pr_user_type" != "Bot" && -n "$pr_author" ]] && has_write_access "$pr_author"; then
+            echo "target=same-repo" >> "$GITHUB_OUTPUT"
+          elif [[ "$EVENT_NAME" == "pull_request_review_comment" ]]; then
+            echo "::notice::PR #$PR_NUMBER requires read-only review; post /bonk in the main PR conversation."
+            echo "target=skip" >> "$GITHUB_OUTPUT"
+          else
+            echo "target=fork" >> "$GITHUB_OUTPUT"
+          fi
+
+  bonk:
+    name: Bonk
+    needs: classify
+    # Re-running only this job would reuse `classify` from an earlier attempt, so require that
+    # `classify` ran in the same attempt.
+    if: >-
+      (needs.classify.outputs.target == 'same-repo' ||
+       needs.classify.outputs.target == 'issue') &&
+      needs.classify.outputs.attempt == github.run_attempt
     runs-on: ubuntu-latest
     timeout-minutes: 60
     concurrency:
@@ -27,32 +179,68 @@ jobs:
       cancel-in-progress: false
     permissions:
       id-token: write
-      contents: write
+      contents: read
       issues: write
       pull-requests: write
     steps:
-      # First, before checkout and before any step can reference a secret. `issue_comment` and
-      # `pull_request_review_comment` both run privileged with the AI gateway secrets available,
-      # and anyone can comment on a public repository, so this is the whole gate.
-      - name: Verify the commenter is a maintainer
+      # Re-verify live authorization and head SHA after leaving the concurrency queue, before
+      # checking out or installing any PR code, so a collaborator demoted while queued or a branch
+      # push while queued cannot run mismatched dependencies/code.
+      - name: Re-verify live authorization before checkout
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          TARGET: ${{ needs.classify.outputs.target }}
+          PR_NUMBER: ${{ needs.classify.outputs.pr_number }}
+          EXPECTED_HEAD_SHA: ${{ needs.classify.outputs.head_sha }}
           COMMENTER: ${{ github.event.comment.user.login }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          permission=$(gh api "repos/$GH_REPO/collaborators/$COMMENTER/permission" \
-            --jq '.permission')
-          if [[ ! "$permission" =~ ^(admin|maintain|write)$ ]]; then
-            echo "$COMMENTER has '$permission' on $GH_REPO; Bonk requires write access."
-            exit 1
+          set -euo pipefail
+
+          has_write_access() {
+            local login="$1"
+            local perm
+            perm=$(gh api "repos/$GH_REPO/collaborators/$login/permission" --jq '.permission' 2>/dev/null || true)
+            [[ "$perm" =~ ^(admin|maintain|write)$ ]]
+          }
+
+          has_write_access "$COMMENTER" || { echo "$COMMENTER no longer has write access."; exit 1; }
+          if [[ -n "$TRIGGERING_ACTOR" && "$TRIGGERING_ACTOR" != "$COMMENTER" ]]; then
+            has_write_access "$TRIGGERING_ACTOR" || { echo "$TRIGGERING_ACTOR no longer has write access."; exit 1; }
           fi
 
-      # opencode switches to a pull request's head after the setup below, so install the head's
-      # dependencies. Issues keep the default branch.
+          if [[ "$TARGET" == "same-repo" ]]; then
+            pr_json=$(gh api "repos/$GH_REPO/pulls/$PR_NUMBER")
+            head_repo_id=$(jq -r '.head.repo.id // empty' <<< "$pr_json")
+            base_repo_id=$(jq -r '.base.repo.id // empty' <<< "$pr_json")
+            head_repo_full_name=$(jq -r '.head.repo.full_name // empty' <<< "$pr_json")
+            pr_head_sha=$(jq -r '.head.sha // empty' <<< "$pr_json")
+            pr_user_type=$(jq -r '.user.type // empty' <<< "$pr_json")
+            pr_author=$(jq -r '.user.login // empty' <<< "$pr_json")
+            if [[ -z "$head_repo_id" || "$head_repo_id" != "$base_repo_id" || "$head_repo_full_name" != "$GH_REPO" || "$pr_user_type" == "Bot" || -z "$pr_author" ]] || ! has_write_access "$pr_author"; then
+              echo "PR #$PR_NUMBER no longer qualifies for same-repo execution."
+              exit 1
+            fi
+            if [[ -z "$EXPECTED_HEAD_SHA" || "$pr_head_sha" != "$EXPECTED_HEAD_SHA" ]]; then
+              echo "PR #$PR_NUMBER head moved while queued ($EXPECTED_HEAD_SHA -> $pr_head_sha); re-trigger /bonk on the latest commit."
+              if [[ "$PR_NUMBER" =~ ^[0-9]+$ ]]; then
+                gh api "repos/$GH_REPO/issues/$PR_NUMBER/comments" \
+                  -f body="Bonk's queued review was skipped because the PR head updated before checkout. Check the [workflow run]($RUN_URL) and comment \`/bonk\` to retry on the latest commit." >/dev/null || true
+              fi
+              exit 1
+            fi
+          fi
+
+      # Same-repo PRs check out the verified head SHA from `classify` (note that `ask-bonk`'s
+      # `opencode github run` also fetches the live same-repo branch, which requires write access
+      # to advance); plain issues check out the default branch (`ref` empty).
       - name: Checkout repository
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.head.sha || (github.event.issue.pull_request && format('refs/pull/{0}/head', github.event.issue.number)) || '' }}
+          ref: ${{ needs.classify.outputs.head_sha }}
+          persist-credentials: false
 
       - name: Enable Corepack
         run: corepack enable
@@ -60,7 +248,7 @@ jobs:
       - name: Set up Vite+, Node.js and dependencies
         uses: voidzero-dev/setup-vp@cab1ab9eaff52d4857875f4f2c016e36af8f2c76 # v1.22.0
         with:
-          node-version: "24.19.0"
+          node-version: ${{ env.NODE_VERSION }}
           cache: false
           run-install: true
 
@@ -85,11 +273,154 @@ jobs:
           model: "cloudflare-ai-gateway/${{ vars.BONK_MODEL }}"
           variant: "xhigh"
           mentions: "/bonk,@ask-bonk"
-          forks: "true"
+          forks: "false"
           permissions: write
           token_permissions: NO_PUSH
           agent: bonk
           # The model declaration in OPENCODE_CONFIG_CONTENT is needed only while this version's
           # catalog lacks BONK_MODEL under the gateway. Re-check it when bumping: delete it if
           # `opencode models cloudflare-ai-gateway --verbose` shows the model's variants without it.
-          opencode_version: 1.19.6
+          opencode_version: ${{ env.OPENCODE_VERSION }}
+
+  # Read-only static review path for external fork pull requests (and bot / non-maintainer same-repo
+  # PRs). Never checks out PR code, never installs project dependencies, never requests OIDC tokens,
+  # and never exposes GITHUB_TOKEN to the model process.
+  bonk-fork:
+    name: Bonk (fork PR read-only review)
+    needs: classify
+    # Re-running only this job would reuse `classify` from an earlier attempt, so require that
+    # `classify` ran in the same attempt.
+    if: >-
+      needs.classify.outputs.target == 'fork' &&
+      needs.classify.outputs.attempt == github.run_attempt
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    concurrency:
+      group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.event.issue.number || github.ref }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    steps:
+      # Re-verify live write access after leaving the concurrency queue, before setting up or
+      # running an authenticated model review, so a revoked requester cannot spend AI credits or
+      # post a bot comment.
+      - name: Re-verify live authorization before fork review
+        id: auth
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          COMMENTER: ${{ github.event.comment.user.login }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+        run: |
+          set -euo pipefail
+
+          has_write_access() {
+            local login="$1"
+            local perm
+            perm=$(gh api "repos/$GH_REPO/collaborators/$login/permission" --jq '.permission' 2>/dev/null || true)
+            [[ "$perm" =~ ^(admin|maintain|write)$ ]]
+          }
+
+          has_write_access "$COMMENTER" || { echo "$COMMENTER no longer has write access."; exit 1; }
+          if [[ -n "$TRIGGERING_ACTOR" && "$TRIGGERING_ACTOR" != "$COMMENTER" ]]; then
+            has_write_access "$TRIGGERING_ACTOR" || { echo "$TRIGGERING_ACTOR no longer has write access."; exit 1; }
+          fi
+
+      - name: Checkout trusted workflow revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+
+      - name: Enable Corepack
+        run: corepack enable
+
+      - name: Set up Node.js
+        uses: voidzero-dev/setup-vp@cab1ab9eaff52d4857875f4f2c016e36af8f2c76 # v1.22.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: false
+          run-install: false
+
+      - name: Install bubblewrap sandbox
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends bubblewrap
+          bwrap_smoke() {
+            bwrap --unshare-user --unshare-pid --die-with-parent \
+              --ro-bind /usr /usr --ro-bind-try /bin /bin --ro-bind-try /lib /lib \
+              --ro-bind-try /lib64 /lib64 --proc /proc --dev /dev -- /bin/true
+          }
+          if ! bwrap_smoke 2>/dev/null; then
+            # Ubuntu 24.04 restricts unprivileged user namespaces via AppArmor; allow /usr/bin/bwrap specifically.
+            sudo tee /etc/apparmor.d/bwrap >/dev/null <<'PROFILE'
+          abi <abi/4.0>,
+          include <tunables/global>
+          profile bwrap /usr/bin/bwrap flags=(unconfined) {
+            userns,
+            include if exists <local/bwrap>
+          }
+          PROFILE
+            sudo apparmor_parser -r /etc/apparmor.d/bwrap
+            bwrap_smoke
+          fi
+
+      - name: Install OpenCode
+        env:
+          OPENCODE_VERSION: ${{ env.OPENCODE_VERSION }}
+          OPENCODE_DIR: ${{ runner.temp }}/opencode-cli
+        run: |
+          set -euo pipefail
+          rm -rf "$OPENCODE_DIR"
+          mkdir -p "$OPENCODE_DIR"
+          printf '{"private":true}\n' > "$OPENCODE_DIR/package.json"
+          printf 'allowBuilds:\n  opencode-ai: true\n' > "$OPENCODE_DIR/pnpm-workspace.yaml"
+          pnpm --dir "$OPENCODE_DIR" add --config.manage-package-manager-versions=false "opencode-ai@${OPENCODE_VERSION}"
+          "$OPENCODE_DIR/node_modules/.bin/opencode" --version
+
+      - name: Prepare fork PR review context
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ needs.classify.outputs.pr_number }}
+          EXPECTED_HEAD_SHA: ${{ needs.classify.outputs.head_sha }}
+          EXPECTED_BASE_SHA: ${{ needs.classify.outputs.base_sha }}
+          COMMENTER: ${{ github.event.comment.user.login }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          WORK_DIR: ${{ runner.temp }}/bonk-fork
+        run: node scripts/bonk-fork-review.ts prepare
+
+      - name: Run read-only fork review
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CF_AI_GATEWAY_ACCOUNT_ID }}
+          CLOUDFLARE_GATEWAY_ID: ${{ secrets.CF_AI_GATEWAY_NAME }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CF_AI_GATEWAY_TOKEN }}
+          BONK_MODEL: ${{ vars.BONK_MODEL }}
+          OPENCODE_DIR: ${{ runner.temp }}/opencode-cli
+          WORK_DIR: ${{ runner.temp }}/bonk-fork
+        run: node scripts/bonk-fork-review.ts run
+
+      - name: Post review comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ needs.classify.outputs.pr_number }}
+          EXPECTED_HEAD_SHA: ${{ needs.classify.outputs.head_sha }}
+          WORK_DIR: ${{ runner.temp }}/bonk-fork
+        run: node scripts/bonk-fork-review.ts post
+
+      - name: Notify on fork review failure
+        if: ${{ failure() && steps.auth.outcome == 'success' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ needs.classify.outputs.pr_number }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          [[ "$PR_NUMBER" =~ ^[0-9]+$ ]] || exit 0
+          gh api "repos/$GH_REPO/issues/$PR_NUMBER/comments" \
+            -f body="Bonk's read-only fork review did not complete (for example, the PR or base branch updated during setup, or the review runner failed). Check the [workflow run]($RUN_URL) and comment \`/bonk\` to retry." >/dev/null
