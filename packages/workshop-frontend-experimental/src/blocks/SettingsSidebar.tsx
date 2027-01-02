@@ -17,12 +17,18 @@ export type SettingsNavItem = {
   summary?: string
   /** Its address, so that it can be opened in another tab, where it is listed as a link. */
   href?: string
+  /** How many things in it wait for whoever is looking, said at its end. Nothing is said of none. */
+  waiting?: number
+  /** Marked as having something new to see, where there is no number to say. */
+  marked?: boolean
 }
 
 /** Parts that belong together, under what they have in common, where that is said: the user's own have no heading. */
 export type SettingsNavGroup = { label?: string; items: SettingsNavItem[] }
 
 export type SettingsSidebarProps = {
+  /** What the parts are parts of, said at the top and of the way out: the settings, unless said. */
+  title?: string
   groups: SettingsNavGroup[]
   /** The id of the part that is showing. */
   current?: string
@@ -36,6 +42,17 @@ export type SettingsSidebarProps = {
 }
 
 const underlay = 'pointer-events-none absolute inset-x-0 top-0 -z-10 h-0 rounded-2xl bg-kumo-fill'
+
+/** What a part's name says after it for whoever cannot see its mark. */
+const waitingLabel = ({ label, waiting, marked }: SettingsNavItem) =>
+  waiting ? `${label}, ${waiting} waiting` : marked ? `${label}, something new` : label
+
+/** How many things wait in a part, at the end of its line, or a dot where there is only something new. */
+const WaitingMark = ({ waiting, marked }: Pick<SettingsNavItem, 'waiting' | 'marked'>) => {
+  if (waiting) return <span aria-hidden="true" className="flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-kumo-brand px-1.5 text-xs font-semibold text-white tabular-nums">{waiting}</span>
+  if (marked) return <span aria-hidden="true" className="mr-1.5 size-2 shrink-0 rounded-full bg-kumo-brand" />
+  return null
+}
 
 /**
  * One group of the parts, under what they have in common: each a line with its icon and its name,
@@ -51,11 +68,14 @@ const PartGroup = ({ group, current, onSelect }: { group: SettingsNavGroup; curr
       <div ref={listRef} className="relative isolate flex flex-col">
         <div ref={underlayRef} aria-hidden="true" className={underlay} />
         <div ref={hoverUnderlayRef} aria-hidden="true" className={underlay} />
-        {group.items.map(({ id, label, icon: Glyph, iconUrl, href }) => (
+        {group.items.map((item) => {
+          const { id, label, icon: Glyph, iconUrl, href } = item
+          return (
           <LinkButton
             key={id}
             href={href}
             data-nav-row=""
+            aria-label={waitingLabel(item)}
             aria-current={id === current ? 'page' : undefined}
             onClick={() => onSelect(id)}
             className={cn(
@@ -67,8 +87,10 @@ const PartGroup = ({ group, current, onSelect }: { group: SettingsNavGroup; curr
           >
             <SettingsItemIcon icon={Glyph} iconUrl={iconUrl} className="size-[1.125em] shrink-0 text-kumo-subtle" />
             <span className="min-w-0 flex-1 truncate">{label}</span>
+            <WaitingMark waiting={item.waiting} marked={item.marked} />
           </LinkButton>
-        ))}
+          )
+        })}
       </div>
     </div>
   )
@@ -79,10 +101,11 @@ const PartGroup = ({ group, current, onSelect }: { group: SettingsNavGroup; curr
  * the logo is, and the settings' parts under it, each group under its name. Nothing of the app's
  * own sidebar stays, the user's menu included: the way out is the one at the top.
  */
-export const SettingsSidebar = ({ groups, current, onSelect, onClose, collapsed = false, onSignOut }: SettingsSidebarProps) => {
+export const SettingsSidebar = ({ title = 'Settings', groups, current, onSelect, onClose, collapsed = false, onSignOut }: SettingsSidebarProps) => {
   const scrollRef = useRef<HTMLElement>(null)
   useScrollFadeFallback(scrollRef)
-  const back = <Button icon={ArrowLeft02Icon} aria-label="Close settings" title="Close settings" onClick={onClose} />
+  const leave = `Close ${title.toLowerCase()}`
+  const back = <Button icon={ArrowLeft02Icon} aria-label={leave} title={leave} onClick={onClose} />
 
   if (collapsed) {
     return (
@@ -93,22 +116,28 @@ export const SettingsSidebar = ({ groups, current, onSelect, onClose, collapsed 
           <RailDivider />
         </header>
         {/* Scrolled with no scrollbar, with room at its sides for the buttons' rings. */}
-        <nav ref={scrollRef} aria-label="Settings" className="chat-fade sidebar-fade -mx-1 flex min-h-0 flex-1 flex-col items-center overflow-y-auto px-1 py-1 -my-1 [scrollbar-width:none]">
+        <nav ref={scrollRef} aria-label={title} className="chat-fade sidebar-fade -mx-1 flex min-h-0 flex-1 flex-col items-center overflow-y-auto px-1 py-1 -my-1 [scrollbar-width:none]">
           {groups.map((group, index) => (
             <Fragment key={group.label ?? index}>
               {index > 0 && <RailDivider />}
               <div role={group.label ? 'group' : undefined} aria-label={group.label} className="flex shrink-0 flex-col gap-1.5">
-                {group.items.map(({ id, label, icon, iconUrl }) => (
-                  <Tooltip key={id} content={label} side="right">
-                    <Button
-                      icon={iconUrl ? <SettingsItemIcon icon={icon} iconUrl={iconUrl} /> : icon}
-                      aria-label={label}
-                      aria-current={id === current ? 'page' : undefined}
-                      onClick={() => onSelect(id)}
-                      className="aria-[current=page]:bg-kumo-tint"
-                    />
-                  </Tooltip>
-                ))}
+                {group.items.map((item) => {
+                  const { id, icon, iconUrl } = item
+                  return (
+                    <Tooltip key={id} content={waitingLabel(item)} side="right">
+                      <span className="relative flex">
+                        <Button
+                          icon={iconUrl ? <SettingsItemIcon icon={icon} iconUrl={iconUrl} /> : icon}
+                          aria-label={waitingLabel(item)}
+                          aria-current={id === current ? 'page' : undefined}
+                          onClick={() => onSelect(id)}
+                          className="aria-[current=page]:bg-kumo-tint"
+                        />
+                        {(item.waiting || item.marked) && <span aria-hidden="true" className="pointer-events-none absolute -top-0.5 -right-0.5 size-2.5 rounded-full bg-kumo-brand ring-2 ring-kumo-canvas" />}
+                      </span>
+                    </Tooltip>
+                  )
+                })}
               </div>
             </Fragment>
           ))}
@@ -126,9 +155,9 @@ export const SettingsSidebar = ({ groups, current, onSelect, onClose, collapsed 
     <div className="flex min-h-0 flex-1 flex-col gap-3 px-1.5 py-2.5">
       <header className="flex items-center gap-2.5">
         {back}
-        <h2 className="min-w-0 truncate text-(length:--control-text) font-medium text-kumo-default">Settings</h2>
+        <h2 className="min-w-0 truncate text-(length:--control-text) font-medium text-kumo-default">{title}</h2>
       </header>
-      <nav ref={scrollRef} aria-label="Settings" className="chat-fade sidebar-fade -mx-1 -mb-1 flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto p-1 [scrollbar-width:none]">
+      <nav ref={scrollRef} aria-label={title} className="chat-fade sidebar-fade -mx-1 -mb-1 flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto p-1 [scrollbar-width:none]">
         {groups.map((group, index) => <PartGroup key={group.label ?? index} group={group} current={current} onSelect={onSelect} />)}
       </nav>
       {onSignOut && (

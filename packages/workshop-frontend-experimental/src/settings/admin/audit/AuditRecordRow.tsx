@@ -3,7 +3,7 @@ import { ArrowRight01Icon } from '@/components/icons'
 import type { AdminAccessRecord, AdminAuditRecord, AdminGrantRecord, AdminSettingChange, AdminUserAccessRecord, AdminWriteRecord } from '@gadgets/workshop-shared/api'
 import { Tag } from '@gadgets/ui'
 import { targetUserOf, type AuditFilter } from './auditFilter'
-import { ACCESS_LEVEL_NAMES, agentOf, changeName, excerptLabel, EXPOSURE_NAMES, KIND_NAMES, openedForName, REFUSAL_NAMES, VIA_NAMES } from './auditText'
+import { ACCESS_LEVEL_NAMES, agentOf, changeName, excerptLabel, EXPOSURE_NAMES, KIND_NAMES, openedForName, recordSaid, REFUSAL_NAMES, VIA_NAMES, viaSaid } from './auditText'
 import { AuditValue } from './AuditValue'
 
 const TIME = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'medium' })
@@ -108,15 +108,17 @@ export type AuditRecordRowProps = {
 }
 
 /**
- * One record of the audit log, on a line of its own: what was called and the kind of record, a
- * refused call marked as one, then who called it and when, and whom it reached. It opens to the
- * rest beneath it: the admin, the user reached and the workspace, each of which narrows the log to
- * it, how the call came, and a setting change's values before and after, or a call's reason, level
- * and arguments, or a write's workspace, reason and arguments, or a grant step's workspace, request,
- * reason and what the step adds. A call into a workspace is tagged with what it exposed, a
- * write asked for through the admin connection as the connection's, its details naming the
- * workspace that holds it, and a request still pending as one, its details ending with
- * `decision`. Ported from main's Audit tab, which drew it as a table's row.
+ * One record of the audit log, on a line of its own: what happened, in a sentence (`recordSaid`),
+ * and the kind of record, a refused call marked as one, then when, and how the call came where
+ * that tells something the sentence does not (`viaSaid`). It opens to the rest beneath it: the
+ * admin, the user reached and the workspace, each of which narrows the log to it, the API method
+ * called and how the call came, and a setting change's values before and after, or a call's
+ * reason, level and arguments, or a write's workspace, reason and arguments, or a grant step's
+ * workspace, request, reason and what the step adds. A call into a workspace is tagged with what
+ * it exposed, a write asked for through the admin connection as the connection's, its details
+ * naming the workspace that holds it, and a request still pending as one, its details ending with
+ * `decision`. Ported from main's Audit tab, which drew it as a table's row under the method's
+ * name.
  */
 export const AuditRecordRow = ({ record, decision, onFilterBy }: AuditRecordRowProps) => {
   const [open, setOpen] = useState(false)
@@ -131,7 +133,7 @@ export const AuditRecordRow = ({ record, decision, onFilterBy }: AuditRecordRowP
   const time = TIME.format(record.at)
   const target = targetUserOf(record)
   const agent = agentOf(record)
-  const reached = record.kind === 'setting' ? 'Deployment-wide' : target ? `Reached ${target}` : 'Reached someone unknown'
+  const via = viaSaid(record)
 
   return (
     <li className="@container border-t border-kumo-line first:border-t-0">
@@ -149,7 +151,7 @@ export const AuditRecordRow = ({ record, decision, onFilterBy }: AuditRecordRowP
         </span>
         <span className="flex min-w-0 flex-1 flex-col gap-1 leading-snug">
           <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
-            <span className="min-w-0 font-mono text-sm wrap-anywhere text-kumo-default">{record.method}</span>
+            <span className="min-w-0 wrap-anywhere text-kumo-default">{recordSaid(record)}</span>
             <Tag>{KIND_NAMES[record.kind]}</Tag>
             {record.kind === 'workspace' && <ExposureTag exposed={record.exposed} />}
             {pending && <Tag className="border-kumo-info text-kumo-info">Pending</Tag>}
@@ -157,7 +159,8 @@ export const AuditRecordRow = ({ record, decision, onFilterBy }: AuditRecordRowP
             {(record.kind === 'workspace' || record.kind === 'user') && record.refused && <Tag className="border-kumo-warning text-kumo-warning">Refused</Tag>}
           </span>
           <span className="text-sm wrap-anywhere text-kumo-subtle">
-            {record.admin} · <time dateTime={record.at.toISOString()}>{time}</time> · {reached}
+            <time dateTime={record.at.toISOString()}>{time}</time>
+            {via && ` · Via ${via}`}
           </span>
         </span>
       </button>
@@ -183,6 +186,7 @@ export const AuditRecordRow = ({ record, decision, onFilterBy }: AuditRecordRowP
               </Detail>
             )}
             {record.kind === 'grant' ? <GrantDetails record={record} /> : record.kind !== 'setting' && <CallDetails record={record} />}
+            <Detail term="API method"><span className="font-mono">{record.method}</span></Detail>
             <Detail term="Via">{VIA_NAMES[record.via]}</Detail>
             {/* Not a way to narrow the log: its workspace is the one a call went into. */}
             {agent && <Detail term="Source workspace"><Id>{agent.workspaceId}</Id></Detail>}

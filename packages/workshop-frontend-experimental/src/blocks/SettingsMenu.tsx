@@ -4,8 +4,10 @@ import { SettingsItemIcon } from './SettingsItemIcon'
 import type { SettingsNavGroup } from './SettingsSidebar'
 
 export type SettingsMenuProps = {
-  /** Whose settings they are, said first. */
-  user: { name: string; detail?: string; avatarUrl?: string }
+  /** What the parts are parts of: the settings, unless said. */
+  title?: string
+  /** Whose settings they are, said first. Not said of what is nobody's own, as the deployment's. */
+  user?: { name: string; detail?: string; avatarUrl?: string }
   groups: SettingsNavGroup[]
   onSelect: (id: string) => void
   /** Signs out of this browser, asked first, after the parts. */
@@ -17,18 +19,20 @@ export type SettingsMenuProps = {
  * whose they are, then each group on a surface of its own, a part to a row with what is in it
  * under its name and a chevron at its end, as it is gone into.
  */
-export const SettingsMenu = ({ user, groups, onSelect, onSignOut }: SettingsMenuProps) => (
-  <nav aria-label="Settings" className="mx-auto flex w-full max-w-3xl flex-col gap-4 pt-2 pb-8">
-    <div className="flex flex-col items-center gap-2 py-4 text-center">
-      <Avatar name={user.name} src={user.avatarUrl} className="size-16 text-xl" />
-      <div className="flex max-w-full flex-col leading-snug">
-        <span className="truncate text-xl font-medium text-kumo-default">{user.name}</span>
-        {user.detail && <span className="truncate text-base text-kumo-subtle">{user.detail}</span>}
+export const SettingsMenu = ({ title = 'Settings', user, groups, onSelect, onSignOut }: SettingsMenuProps) => (
+  <nav aria-label={title} className="mx-auto flex w-full max-w-3xl flex-col gap-4 pt-2 pb-8">
+    {user && (
+      <div className="flex flex-col items-center gap-2 py-4 text-center">
+        <Avatar name={user.name} src={user.avatarUrl} className="size-16 text-xl" />
+        <div className="flex max-w-full flex-col leading-snug">
+          <span className="truncate text-xl font-medium text-kumo-default">{user.name}</span>
+          {user.detail && <span className="truncate text-base text-kumo-subtle">{user.detail}</span>}
+        </div>
       </div>
-    </div>
+    )}
     {groups.map((group, index) => (
       <section key={group.label ?? index} aria-label={group.label} className="flex flex-col rounded-3xl bg-kumo-tint p-1.5">
-        {group.items.map(({ id, label, icon, iconUrl, summary, href }) => (
+        {group.items.map(({ id, label, icon, iconUrl, summary, href, waiting, marked }) => (
           <LinkButton
             key={id}
             href={href}
@@ -40,6 +44,9 @@ export const SettingsMenu = ({ user, groups, onSelect, onSignOut }: SettingsMenu
               <span className="truncate font-medium text-kumo-default">{label}</span>
               {summary && <span className="truncate text-kumo-subtle">{summary}</span>}
             </span>
+            {waiting
+              ? <span className="flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-kumo-brand px-1.5 text-xs font-semibold text-white tabular-nums"><span className="sr-only">Waiting: </span>{waiting}</span>
+              : marked && <span role="img" aria-label="Something new" className="size-2 shrink-0 rounded-full bg-kumo-brand" />}
             <ArrowRight01Icon aria-hidden="true" weight="bold" className="size-3 shrink-0 text-kumo-subtle" />
           </LinkButton>
         ))}

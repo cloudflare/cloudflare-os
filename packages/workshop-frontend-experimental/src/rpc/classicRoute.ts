@@ -14,16 +14,19 @@ const PAGES: Record<string, string> = {
   '/signup': '/signup',
 }
 
-// The admin's parts of the settings are the old UI's admin page, a tab each; the rest its profile.
+// The admin area's parts are the old UI's admin page, the tab each is nearest to. What the old UI
+// has no tab for (the Overview, the people and workspaces) is its first, and how far admins may
+// look is on its Audit tab.
 const ADMIN_TABS: Record<string, string> = {
-  'admin-general': 'general',
-  'admin-services': 'gatekeepers',
-  'admin-formats': 'formats',
-  'admin-models': 'models',
-  'admin-access': 'access',
-  'admin-audit': 'audit',
-  'admin-reports': 'reports',
-  'admin-updates': 'updates',
+  branding: 'general',
+  'sign-up': 'access',
+  services: 'gatekeepers',
+  agents: 'formats',
+  models: 'models',
+  audit: 'audit',
+  access: 'audit',
+  reports: 'reports',
+  updates: 'updates',
 }
 
 // A workspace's page in the old UI, `id` as it is written in a path, with its chat and the output
@@ -56,14 +59,14 @@ export const classicRoute = (pathname: string, search: string): string => {
     return `/feedback?report=${encodeURIComponent(String(query.report))}`
   }
   if (PAGES[path]) return PAGES[path]
-  if (path === '/settings') {
-    // Its AI models page, which is a part of the settings here.
-    if (query.section === 'models') return '/providers'
-    const tab = typeof query.section === 'string' ? ADMIN_TABS[query.section] : undefined
-    if (!tab) return '/profile'
+  // Its AI models page, which is a part of the settings here; the rest of them are its profile.
+  if (path === '/settings') return query.section === 'models' ? '/providers' : '/profile'
+  if (path === '/admin') {
+    const tab = typeof query.section === 'string' && Object.hasOwn(ADMIN_TABS, query.section) ? ADMIN_TABS[query.section] : undefined
+    if (!tab) return '/admin'
     // The audit log's filters are in its address there too, under the same names, written as its
     // router writes them, and so is the report its Reports tab has open.
-    return `/admin${defaultStringifySearch({ tab, ...(tab === 'audit' && auditFilterOf(query)), ...(tab === 'reports' && openReportOf(query)) })}`
+    return `/admin${defaultStringifySearch({ tab, ...(query.section === 'audit' && auditFilterOf(query)), ...(tab === 'reports' && openReportOf(query)) })}`
   }
   // A new chat in a workspace starts on that workspace's page there.
   if (path === '/') return query.workspace ? workspacePage(encodeURIComponent(String(query.workspace)), undefined, query.open, query.at) : '/'

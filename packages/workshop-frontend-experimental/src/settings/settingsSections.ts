@@ -1,7 +1,4 @@
-import {
-  AppWindowIcon, Brain03Icon, Bug01Icon, ChartUpIcon, ChipIcon, ConnectIcon, FileTextIcon, FilterHorizontalIcon, Notification01Icon,
-  RefreshCwIcon, SearchList01Icon, Settings02Icon, UserAdd01Icon, UserIcon, type Icon,
-} from '@/components/icons'
+import { AppWindowIcon, ChartUpIcon, ChipIcon, FilterHorizontalIcon, Notification01Icon, UserIcon, type Icon } from '@/components/icons'
 
 /** The parts of the settings, by what each is called in the page's address (`?section=`). */
 export const SETTINGS_SECTION_IDS = [
@@ -10,23 +7,12 @@ export const SETTINGS_SECTION_IDS = [
   'notifications',
   'models',
   'usage',
-  'admin-general',
-  'admin-services',
-  'admin-formats',
-  'admin-models',
-  'admin-access',
-  'admin-audit',
-  'admin-reports',
-  'admin-updates',
 ] as const
 
 export type SettingsSection = (typeof SETTINGS_SECTION_IDS)[number]
 
 export const isSettingsSection = (value: unknown): value is SettingsSection =>
   SETTINGS_SECTION_IDS.includes(value as SettingsSection)
-
-/** Whether a part is one of the deployment's, which only its admins are shown (`ADMIN_GROUP`). */
-export const isAdminSection = (id: SettingsSection) => id.startsWith('admin-')
 
 /** The part shown where none is named and there is room for one beside the list of them. */
 export const FIRST_SECTION: SettingsSection = 'profile'
@@ -57,24 +43,6 @@ export const SETTINGS_GROUP: SectionGroup = {
 }
 
 /**
- * The deployment's own settings, for everyone on it, which only its admins are shown, after the
- * user's own. Main's Admin page, a tab to a part.
- */
-export const ADMIN_GROUP: SectionGroup = {
-  label: 'Admin',
-  sections: [
-    { id: 'admin-general', label: 'General', summary: 'Name, logo, notices and agent instructions', icon: Settings02Icon },
-    { id: 'admin-services', label: 'Services', summary: 'Which services and resources are offered', icon: ConnectIcon },
-    { id: 'admin-formats', label: 'Formats', summary: 'The kinds of thing offered to be made', icon: FileTextIcon },
-    { id: 'admin-models', label: 'Gateway models', summary: 'Models and providers through AI Gateway', icon: Brain03Icon },
-    { id: 'admin-access', label: 'Access', summary: 'Sign-ups, finding people and view-only sharing', icon: UserAdd01Icon },
-    { id: 'admin-audit', label: 'Audit', summary: 'What admins have done, and may do', icon: SearchList01Icon },
-    { id: 'admin-reports', label: 'Reports', summary: 'Feedback users reported, and their threads', icon: Bug01Icon },
-    { id: 'admin-updates', label: 'Updates', summary: 'New releases of this deployment', icon: RefreshCwIcon },
-  ],
-}
-
-/**
  * A page of its own that a tool the user has turned on brings (`listGatekeeperApps()`), listed
  * among the settings after the user's own parts, with its address where there is one.
  */
@@ -88,20 +56,14 @@ export const appOfNavId = (id: string) => (id.startsWith('app:') ? id.slice('app
 
 /**
  * The parts as the ways to them list them (`SettingsSidebar`, `SettingsMenu`), each with its
- * address where `href` gives one, and the tools' apps after the user's own parts, in their list. Reports is left out
- * unless `reports` (see useFeedbackReportsShown).
+ * address where `href` gives one, and the tools' apps after the user's own parts, in their list.
+ * The deployment's own settings are not among them: they are its admin area (`adminSections`).
  */
-export const settingsNavGroups = (href?: (section: SettingsSection) => string, admin = false, reports = true, apps: SettingsApp[] = []) => {
-  const parts = (group: SectionGroup) => ({
-    label: group.label,
-    items: group.sections
-      .filter((section) => reports || section.id !== 'admin-reports')
-      .map((section) => ({ ...section, href: href?.(section.id) })),
-  })
-  const own = parts(SETTINGS_GROUP)
+export const settingsNavGroups = (href?: (section: SettingsSection) => string, apps: SettingsApp[] = []) => {
+  const items = SETTINGS_GROUP.sections.map((section) => ({ ...section, href: href?.(section.id) }))
   const appItems = apps.map(({ id, title, iconUrl, href: appHref }) => ({ id: appNavId(id), label: title, icon: AppWindowIcon, iconUrl, href: appHref }))
-  return [{ ...own, items: [...own.items, ...appItems] }, ...(admin ? [parts(ADMIN_GROUP)] : [])]
+  return [{ label: SETTINGS_GROUP.label, items: [...items, ...appItems] }]
 }
 
 export const sectionInfo = (id: SettingsSection): SectionInfo =>
-  [SETTINGS_GROUP, ADMIN_GROUP].flatMap(({ sections }) => sections).find((section) => section.id === id)!
+  SETTINGS_GROUP.sections.find((section) => section.id === id)!

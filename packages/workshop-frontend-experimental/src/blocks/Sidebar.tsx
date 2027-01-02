@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react'
 import {
   ArrowLeftRightIcon, Bug01Icon, LibrariesIcon, Folder02Icon, Logout05Icon, PuzzleIcon,
-  Search01Icon, Settings01Icon,
+  Search01Icon, SecurityCheckIcon, Settings01Icon,
 } from '@/components/icons'
 import { cn } from '@cloudflare/kumo/utils'
 import { Avatar, Button, DropdownMenu, Markdown, Tooltip, useNarrowScreen } from '@gadgets/ui'
@@ -73,6 +73,12 @@ export type SidebarProps = {
    * the settings show.
    */
   settingsPage?: { current: boolean; onOpen: () => void }
+  /**
+   * The deployment's admin area, which the user's own menu has after the settings for one of its
+   * admins, and whether it is the one showing. Its own sidebar takes this one's place while it
+   * shows, as the settings' does.
+   */
+  adminPage?: { current: boolean; onOpen: () => void }
   /**
    * Feedback, which the user's own menu has after the settings: `onOpen` opens Report feedback
    * where the menu is, `current` is set while the page of the user's feedback reports shows, and
@@ -195,6 +201,7 @@ export const Sidebar = ({
   workspacesPage,
   connectionsPage,
   settingsPage,
+  adminPage,
   feedbackPage,
   onSignOut,
   onUseClassicDesign,
@@ -258,11 +265,12 @@ export const Sidebar = ({
       keepTrigger
       side="top"
       align="start"
-      triggerClassName={settingsPage?.current || feedbackPage?.current ? 'bg-kumo-tint' : undefined}
+      triggerClassName={settingsPage?.current || adminPage?.current || feedbackPage?.current ? 'bg-kumo-tint' : undefined}
       // About the sidebar's own width (248px, from 208), rather than as wide as two short words.
       popupClassName="w-56 max-w-(--available-width)"
     >
       <DropdownMenu.Item icon={Settings01Icon} onSelect={settingsPage?.onOpen}>Settings</DropdownMenu.Item>
+      {adminPage && <DropdownMenu.Item icon={SecurityCheckIcon} onSelect={adminPage.onOpen}>Admin</DropdownMenu.Item>}
       {feedbackPage && (
         <DropdownMenu.Item icon={Bug01Icon} onSelect={feedbackPage.onOpen} description={unseen > 0 ? `${unseen} with a new reply` : undefined}>
           Feedback

@@ -79,13 +79,13 @@ describe('targetUserOf', () => {
 describe('auditFilterOf', () => {
   it('reads each filter an address names', () => {
     expect(auditFilterOf({
-      section: 'admin-audit', admin: 'ada', method: 'describe', kind: 'workspace', workspace: 'ws-1', owner: 'grace', exposed: 'content', pending: true,
+      section: 'audit', admin: 'ada', method: 'describe', kind: 'workspace', workspace: 'ws-1', owner: 'grace', exposed: 'content', pending: true,
     })).toEqual({ admin: 'ada', method: 'describe', kind: 'workspace', workspace: 'ws-1', owner: 'grace', exposed: 'content', pending: true })
   })
 
   it('is no filter for an address that names none', () => {
     expect(auditFilterOf({})).toEqual({})
-    expect(auditFilterOf({ section: 'admin-audit' })).toEqual({})
+    expect(auditFilterOf({ section: 'audit' })).toEqual({})
   })
 
   it('leaves out what is malformed, and keeps the rest', () => {

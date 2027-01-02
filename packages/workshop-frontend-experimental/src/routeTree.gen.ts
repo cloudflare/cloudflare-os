@@ -13,6 +13,7 @@ import { Route as AppRouteImport } from './routes/_app'
 import { Route as GalleryRouteImport } from './routes/gallery'
 import { Route as SignupRouteImport } from './routes/signup'
 import { Route as AppIndexRouteImport } from './routes/_app/index'
+import { Route as AppAdminRouteImport } from './routes/_app/admin'
 import { Route as AppAutomationsRouteImport } from './routes/_app/automations'
 import { Route as AppConnectionsRouteImport } from './routes/_app/connections'
 import { Route as AppFeedbackRouteImport } from './routes/_app/feedback'
@@ -20,6 +21,7 @@ import { Route as AppSettingsRouteImport } from './routes/_app/settings'
 import { Route as AppWorkspacesRouteImport } from './routes/_app/workspaces'
 import { Route as BlueprintTemplateIdRouteImport } from './routes/blueprint.$templateId'
 import { Route as ConnectHandoffRouteImport } from './routes/connect.handoff'
+import { Route as GalleryAdminRouteImport } from './routes/gallery_.admin'
 import { Route as GalleryNoAccessRouteImport } from './routes/gallery_.no-access'
 import { Route as MockIndexRouteImport } from './routes/mock.index'
 import { Route as MockScenarioRouteImport } from './routes/mock.$scenario'
@@ -58,6 +60,11 @@ const AppIndexRoute = AppIndexRouteImport.update({
   path: '/',
   getParentRoute: () => AppRoute,
 } as any)
+const AppAdminRoute = AppAdminRouteImport.update({
+  id: '/admin',
+  path: '/admin',
+  getParentRoute: () => AppRoute,
+} as any)
 const AppAutomationsRoute = AppAutomationsRouteImport.update({
   id: '/automations',
   path: '/automations',
@@ -91,6 +98,11 @@ const BlueprintTemplateIdRoute = BlueprintTemplateIdRouteImport.update({
 const ConnectHandoffRoute = ConnectHandoffRouteImport.update({
   id: '/connect/handoff',
   path: '/connect/handoff',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const GalleryAdminRoute = GalleryAdminRouteImport.update({
+  id: '/gallery_/admin',
+  path: '/gallery/admin',
   getParentRoute: () => rootRouteImport,
 } as any)
 const GalleryNoAccessRoute = GalleryNoAccessRouteImport.update({
@@ -195,6 +207,7 @@ export interface FileRoutesByFullPath {
   '/': typeof AppIndexRoute
   '/gallery': typeof GalleryRoute
   '/signup': typeof SignupRoute
+  '/admin': typeof AppAdminRoute
   '/automations': typeof AppAutomationsRoute
   '/connections': typeof AppConnectionsRoute
   '/feedback': typeof AppFeedbackRoute
@@ -202,6 +215,7 @@ export interface FileRoutesByFullPath {
   '/workspaces': typeof AppWorkspacesRoute
   '/blueprint/$templateId': typeof BlueprintTemplateIdRoute
   '/connect/handoff': typeof ConnectHandoffRoute
+  '/gallery/admin': typeof GalleryAdminRoute
   '/gallery/no-access': typeof GalleryNoAccessRoute
   '/mock/$scenario': typeof MockScenarioRoute
   '/mock/': typeof MockIndexRoute
@@ -224,6 +238,7 @@ export interface FileRoutesByFullPath {
 export interface FileRoutesByTo {
   '/gallery': typeof GalleryRoute
   '/signup': typeof SignupRoute
+  '/admin': typeof AppAdminRoute
   '/automations': typeof AppAutomationsRoute
   '/connections': typeof AppConnectionsRoute
   '/feedback': typeof AppFeedbackRoute
@@ -231,6 +246,7 @@ export interface FileRoutesByTo {
   '/workspaces': typeof AppWorkspacesRoute
   '/blueprint/$templateId': typeof BlueprintTemplateIdRoute
   '/connect/handoff': typeof ConnectHandoffRoute
+  '/gallery/admin': typeof GalleryAdminRoute
   '/gallery/no-access': typeof GalleryNoAccessRoute
   '/mock/$scenario': typeof MockScenarioRoute
   '/': typeof AppIndexRoute
@@ -255,6 +271,7 @@ export interface FileRoutesById {
   '/_app': typeof AppRouteWithChildren
   '/gallery': typeof GalleryRoute
   '/signup': typeof SignupRoute
+  '/_app/admin': typeof AppAdminRoute
   '/_app/automations': typeof AppAutomationsRoute
   '/_app/connections': typeof AppConnectionsRoute
   '/_app/feedback': typeof AppFeedbackRoute
@@ -262,6 +279,7 @@ export interface FileRoutesById {
   '/_app/workspaces': typeof AppWorkspacesRoute
   '/blueprint/$templateId': typeof BlueprintTemplateIdRoute
   '/connect/handoff': typeof ConnectHandoffRoute
+  '/gallery_/admin': typeof GalleryAdminRoute
   '/gallery_/no-access': typeof GalleryNoAccessRoute
   '/mock/$scenario': typeof MockScenarioRoute
   '/_app/': typeof AppIndexRoute
@@ -288,6 +306,7 @@ export interface FileRouteTypes {
     | '/'
     | '/gallery'
     | '/signup'
+    | '/admin'
     | '/automations'
     | '/connections'
     | '/feedback'
@@ -295,6 +314,7 @@ export interface FileRouteTypes {
     | '/workspaces'
     | '/blueprint/$templateId'
     | '/connect/handoff'
+    | '/gallery/admin'
     | '/gallery/no-access'
     | '/mock/$scenario'
     | '/mock/'
@@ -317,6 +337,7 @@ export interface FileRouteTypes {
   to:
     | '/gallery'
     | '/signup'
+    | '/admin'
     | '/automations'
     | '/connections'
     | '/feedback'
@@ -324,6 +345,7 @@ export interface FileRouteTypes {
     | '/workspaces'
     | '/blueprint/$templateId'
     | '/connect/handoff'
+    | '/gallery/admin'
     | '/gallery/no-access'
     | '/mock/$scenario'
     | '/'
@@ -347,6 +369,7 @@ export interface FileRouteTypes {
     | '/_app'
     | '/gallery'
     | '/signup'
+    | '/_app/admin'
     | '/_app/automations'
     | '/_app/connections'
     | '/_app/feedback'
@@ -354,6 +377,7 @@ export interface FileRouteTypes {
     | '/_app/workspaces'
     | '/blueprint/$templateId'
     | '/connect/handoff'
+    | '/gallery_/admin'
     | '/gallery_/no-access'
     | '/mock/$scenario'
     | '/_app/'
@@ -381,6 +405,7 @@ export interface RootRouteChildren {
   SignupRoute: typeof SignupRoute
   BlueprintTemplateIdRoute: typeof BlueprintTemplateIdRoute
   ConnectHandoffRoute: typeof ConnectHandoffRoute
+  GalleryAdminRoute: typeof GalleryAdminRoute
   GalleryNoAccessRoute: typeof GalleryNoAccessRoute
   MockScenarioRoute: typeof MockScenarioRoute
   MockIndexRoute: typeof MockIndexRoute
@@ -414,6 +439,13 @@ declare module '@tanstack/react-router' {
       path: '/'
       fullPath: '/'
       preLoaderRoute: typeof AppIndexRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/admin': {
+      id: '/_app/admin'
+      path: '/admin'
+      fullPath: '/admin'
+      preLoaderRoute: typeof AppAdminRouteImport
       parentRoute: typeof AppRoute
     }
     '/_app/automations': {
@@ -463,6 +495,13 @@ declare module '@tanstack/react-router' {
       path: '/connect/handoff'
       fullPath: '/connect/handoff'
       preLoaderRoute: typeof ConnectHandoffRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/gallery_/admin': {
+      id: '/gallery_/admin'
+      path: '/gallery/admin'
+      fullPath: '/gallery/admin'
+      preLoaderRoute: typeof GalleryAdminRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/gallery_/no-access': {
@@ -632,6 +671,7 @@ const AppWorkspaceWorkspaceIdRouteWithChildren =
   )
 
 interface AppRouteChildren {
+  AppAdminRoute: typeof AppAdminRoute
   AppAutomationsRoute: typeof AppAutomationsRoute
   AppConnectionsRoute: typeof AppConnectionsRoute
   AppFeedbackRoute: typeof AppFeedbackRoute
@@ -650,6 +690,7 @@ interface AppRouteChildren {
 }
 
 const AppRouteChildren: AppRouteChildren = {
+  AppAdminRoute: AppAdminRoute,
   AppAutomationsRoute: AppAutomationsRoute,
   AppConnectionsRoute: AppConnectionsRoute,
   AppFeedbackRoute: AppFeedbackRoute,
@@ -675,6 +716,7 @@ const rootRouteChildren: RootRouteChildren = {
   SignupRoute: SignupRoute,
   BlueprintTemplateIdRoute: BlueprintTemplateIdRoute,
   ConnectHandoffRoute: ConnectHandoffRoute,
+  GalleryAdminRoute: GalleryAdminRoute,
   GalleryNoAccessRoute: GalleryNoAccessRoute,
   MockScenarioRoute: MockScenarioRoute,
   MockIndexRoute: MockIndexRoute,

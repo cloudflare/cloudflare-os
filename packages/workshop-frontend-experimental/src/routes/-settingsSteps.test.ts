@@ -40,14 +40,14 @@ describe('steps into the settings', () => {
 describe('choosing a part of the settings in place', () => {
   it('goes back to the entry the settings started on before it replaces that one', () => {
     const history = createMemoryHistory({ initialEntries: ['/workspaces'] })
-    history.push('/settings', { settingsOpenedHere: true })
+    history.push('/admin', { settingsOpenedHere: true })
     const report = reportFromList(history.location.state)
-    history.push('/settings?section=admin-reports&report=r1', report)
-    history.push('/settings?section=admin-audit&workspace=w1', furtherIntoSettings(report))
+    history.push('/admin?section=reports&report=r1', report)
+    history.push('/admin?section=audit&workspace=w1', furtherIntoSettings(report))
 
-    atSettingsStart(history, history.location.state, () => history.replace('/settings?section=admin-reports', { settingsOpenedHere: true }))
+    atSettingsStart(history, history.location.state, () => history.replace('/admin?section=reports', { settingsOpenedHere: true }))
 
-    expect(history.location.pathname + history.location.search).toBe('/settings?section=admin-reports')
+    expect(history.location.pathname + history.location.search).toBe('/admin?section=reports')
     // Back leaves the settings, rather than reopening the report.
     history.back()
     expect(history.location.pathname).toBe('/workspaces')

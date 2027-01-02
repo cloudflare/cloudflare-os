@@ -9,7 +9,7 @@ import { AddGatewayModelDialog, type ModelSuggestions } from './models/AddGatewa
 import { GatewayModelRow } from './models/GatewayModelRow'
 import { GatewayModelSettingsDialog } from './models/GatewayModelSettingsDialog'
 import { GatewayProviderRow } from './models/GatewayProviderRow'
-import { ModelConfirmDialog } from './models/ModelConfirmDialog'
+import { ConfirmChangeDialog } from './ConfirmChangeDialog'
 import { allowedModelSuggestions, MODES, movedOne, PROVIDER_LABELS, REASONING_LEVEL_LABELS } from './models/modelForm'
 import { fetchModelsDev, suggestModels } from './models/modelsDev'
 import { useGatewayTests } from './models/useGatewayTests'
@@ -240,7 +240,7 @@ const GatewayModels = ({ admin, gateway, reload }: GatewayModelsProps) => {
         }}
         onClose={() => setSettingsOf(undefined)}
       />
-      <ModelConfirmDialog
+      <ConfirmChangeDialog
         title={disabling && `Disable “${disabling.name}”?`}
         description="Everything that uses it stops working until it is enabled or hidden again: chats, gadgets that call it, and scheduled tasks. A scheduled task that keeps failing is stopped for good, and enabling the model again won’t restart it. To take it out of the pickers without breaking anything, hide it instead."
         confirmLabel="Disable"
@@ -249,7 +249,7 @@ const GatewayModels = ({ admin, gateway, reload }: GatewayModelsProps) => {
         onConfirm={() => disabling && void setMode(disabling, 'disabled').then(() => setDisabling(undefined))}
         onCancel={() => setDisabling(undefined)}
       />
-      <ModelConfirmDialog
+      <ConfirmChangeDialog
         title={removing && `Remove “${removing.name}”?`}
         description={removing && <>Removing frees the ID <span className="font-mono wrap-anywhere">{removing.id}</span>: gadget model bindings made for it {freed}, and a model added under the same ID takes its place in the chats that name it. To shut it off, disable it instead.</>}
         confirmLabel="Remove"

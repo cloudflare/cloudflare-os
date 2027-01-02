@@ -48,7 +48,7 @@ describe('old addresses', () => {
   it('opens the old audit log narrowed as its address said', async () => {
     const router = await opened('/admin?tab=audit&kind=grant&admin=ada&pending=true&exposed=nothing')
     const { pathname, search } = router.state.location
-    expect({ pathname, search }).toEqual({ pathname: '/settings', search: { section: 'admin-audit', admin: 'ada', kind: 'grant', pending: true } })
+    expect({ pathname, search }).toEqual({ pathname: '/admin', search: { section: 'audit', admin: 'ada', kind: 'grant', pending: true } })
   })
 
   it('opens the old AI models page as the models part of the settings', async () => {

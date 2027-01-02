@@ -36,4 +36,11 @@ describe('the address’s search, as it is written', () => {
       expect(search.q).toBe(query)
     }
   })
+
+  it('has an account’s id back as the string it is, though it reads as a truth value, null or a number', () => {
+    for (const user of ['true', 'null', '42', 'ada@example.com']) {
+      const written = stringifyRoutedSearch({ section: 'directory', user })
+      expect(read(written)).toEqual({ section: 'directory', user })
+    }
+  })
 })

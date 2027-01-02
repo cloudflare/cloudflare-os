@@ -33,6 +33,7 @@ import { ShimmerText } from '@/components/ShimmerText'
 import { ConnectButton } from '@/components/ConnectButton'
 import { WorkspaceIcon } from '@/components/WorkspaceIcon'
 import { AdminAuditPreview } from '@/gallery/AdminAuditPreview'
+import { AdminDirectoryPreview } from '@/gallery/AdminDirectoryPreview'
 import { AdminFormatsPreview } from '@/gallery/AdminFormatsPreview'
 import { AdminModelsPreview } from '@/gallery/AdminModelsPreview'
 import { AdminReportsPreview } from '@/gallery/AdminReportsPreview'
@@ -818,6 +819,8 @@ const WholePagesPage = () => (
   <p className="text-base text-kumo-subtle">
     Whole pages, over a fake backend:{' '}
     <Link to="/gallery/no-access" className="underline underline-offset-2">opening a link to a gadget without access</Link>
+    {', and '}
+    <Link to="/gallery/admin" className="underline underline-offset-2">the admin area</Link>
   </p>
 )
 
@@ -874,6 +877,7 @@ const PAGES: GalleryPage[] = [
   { id: 'admin-audit', group: 'Settings', name: 'Admin audit', Page: AdminAuditPreview },
   { id: 'admin-reports', group: 'Settings', name: 'Admin reports', Page: AdminReportsPreview },
   { id: 'admin-updates', group: 'Settings', name: 'Admin updates', Page: AdminUpdatesPreview },
+  { id: 'admin-directory', group: 'Settings', name: 'Admin people and workspaces', Page: AdminDirectoryPreview },
 
   { id: 'shell', group: 'App', name: 'Shell', Page: ShellPreview },
   { id: 'sidebar', group: 'App', name: 'Sidebar', Page: SidebarPage },

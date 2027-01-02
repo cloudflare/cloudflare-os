@@ -75,31 +75,47 @@ describe('legacyTarget', () => {
     expect(legacyTarget('/providers/', {})).toEqual({ href: '/settings?section=models' })
   })
 
-  it('opens the admin page’s tab as its part of the settings', () => {
-    expect(legacyTarget('/admin', { tab: 'audit' })).toEqual({ href: '/settings?section=admin-audit' })
-    expect(legacyTarget('/admin', { tab: 'gatekeepers' })).toEqual({ href: '/settings?section=admin-services' })
+  it('opens the admin page’s tab as the admin area’s part', () => {
+    expect(legacyTarget('/admin', { tab: 'audit' })).toEqual({ href: '/admin?section=audit' })
+    expect(legacyTarget('/admin', { tab: 'gatekeepers' })).toEqual({ href: '/admin?section=services' })
+    expect(legacyTarget('/admin', { tab: 'access' })).toEqual({ href: '/admin?section=sign-up' })
     // A feedback report's own link, which its notification has, and its workspace's records.
-    expect(legacyTarget('/admin', { tab: 'reports', report: 'r-1' })).toEqual({ href: '/settings?section=admin-reports&report=r-1' })
-    expect(legacyTarget('/admin', { tab: 'audit', workspace: 'ws-1' })).toEqual({ href: '/settings?section=admin-audit&workspace=ws-1' })
-    expect(legacyTarget('/admin', { tab: 'reports', workspace: 'ws-1' })).toEqual({ href: '/settings?section=admin-reports' })
-    expect(legacyTarget('/admin/', {})).toEqual({ href: '/settings?section=admin-general' })
-    expect(legacyTarget('/admin', { tab: 'toString' })).toEqual({ href: '/settings?section=admin-general' })
+    expect(legacyTarget('/admin', { tab: 'reports', report: 'r-1' })).toEqual({ href: '/admin?section=reports&report=r-1' })
+    expect(legacyTarget('/admin', { tab: 'audit', workspace: 'ws-1' })).toEqual({ href: '/admin?section=audit&workspace=ws-1' })
+    expect(legacyTarget('/admin', { tab: 'reports', workspace: 'ws-1' })).toEqual({ href: '/admin?section=reports' })
+    // A tab the old page did not have is the admin area as it opens.
+    expect(legacyTarget('/admin', { tab: 'toString' })).toEqual({ href: '/admin' })
+  })
+
+  it('leaves the admin area’s own addresses, which name no tab, as they are', () => {
+    expect(legacyTarget('/admin', {})).toBeUndefined()
+    expect(legacyTarget('/admin/', {})).toBeUndefined()
+    expect(legacyTarget('/admin', { section: 'audit', kind: 'grant' })).toBeUndefined()
+  })
+
+  it('opens what was once the admin’s part of the settings in the admin area', () => {
+    expect(legacyTarget('/settings', { section: 'admin-general' })).toEqual({ href: '/admin?section=branding' })
+    expect(legacyTarget('/settings', { section: 'admin-formats' })).toEqual({ href: '/admin?section=agents' })
+    expect(legacyTarget('/settings', { section: 'admin-audit', kind: 'grant', pending: true })).toEqual({ href: '/admin?section=audit&kind=grant&pending=true' })
+    expect(legacyTarget('/settings', { section: 'admin-reports', report: 'r-1' })).toEqual({ href: '/admin?section=reports&report=r-1' })
+    // The user's own parts are where they were.
+    expect(legacyTarget('/settings', { section: 'models' })).toBeUndefined()
+    expect(legacyTarget('/settings', { section: 'toString' })).toBeUndefined()
   })
 
   it('keeps what the old audit log was narrowed to, and only on the audit log', () => {
-    expect(legacyTarget('/admin', { tab: 'audit', kind: 'grant', pending: true })).toEqual({ href: '/settings?section=admin-audit&kind=grant&pending=true' })
+    expect(legacyTarget('/admin', { tab: 'audit', kind: 'grant', pending: true })).toEqual({ href: '/admin?section=audit&kind=grant&pending=true' })
     expect(legacyTarget('/admin', { tab: 'audit', admin: 'ada@example.com', owner: 'grace', exposed: 'content' }))
-      .toEqual({ href: '/settings?section=admin-audit&admin=ada%40example.com&owner=grace&exposed=content' })
+      .toEqual({ href: '/admin?section=audit&admin=ada%40example.com&owner=grace&exposed=content' })
     // What is malformed is left out, as the log would leave it out.
-    expect(legacyTarget('/admin', { tab: 'audit', kind: 'everything', method: 'describe', pending: 'yes' })).toEqual({ href: '/settings?section=admin-audit&method=describe' })
-    expect(legacyTarget('/admin', { tab: 'access', kind: 'grant' })).toEqual({ href: '/settings?section=admin-access' })
-    expect(legacyTarget('/admin', { kind: 'grant' })).toEqual({ href: '/settings?section=admin-general' })
+    expect(legacyTarget('/admin', { tab: 'audit', kind: 'everything', method: 'describe', pending: 'yes' })).toEqual({ href: '/admin?section=audit&method=describe' })
+    expect(legacyTarget('/admin', { tab: 'access', kind: 'grant' })).toEqual({ href: '/admin?section=sign-up' })
   })
 
-  it('writes a narrowed audit log’s address as the settings read it back', () => {
+  it('writes a narrowed audit log’s address as the admin area reads it back', () => {
     const href = legacyTarget('/admin', { tab: 'audit', admin: 'Ada Lovelace', workspace: 'ws 1&2', method: 'describe', pending: true })!.href
     expect(defaultParseSearch(new URL(href, 'https://workshop.example').search))
-      .toEqual({ section: 'admin-audit', admin: 'Ada Lovelace', workspace: 'ws 1&2', method: 'describe', pending: true })
+      .toEqual({ section: 'audit', admin: 'Ada Lovelace', workspace: 'ws 1&2', method: 'describe', pending: true })
   })
 
   it('opens the agent’s run shown in place of the chat', () => {
@@ -115,7 +131,7 @@ describe('legacyTarget', () => {
   })
 
   it('undoes the way the old UI is given an address of this one', () => {
-    for (const [pathname, search] of [['/workspace/ws1/chat/7', '?open=12'], ['/workspace/ws1/chat/7', '?open=12&at=sheet%2Fq3%2Fcell%2FB7'], ['/workspace/ws1', '?open=3'], ['/settings', '?section=admin-audit'], ['/settings', '?section=admin-services'], ['/settings', '?section=admin-audit&admin=ada&kind=grant&pending=true'], ['/settings', '?section=models']] as const) {
+    for (const [pathname, search] of [['/workspace/ws1/chat/7', '?open=12'], ['/workspace/ws1/chat/7', '?open=12&at=sheet%2Fq3%2Fcell%2FB7'], ['/workspace/ws1', '?open=3'], ['/admin', '?section=audit'], ['/admin', '?section=services'], ['/admin', '?section=audit&admin=ada&kind=grant&pending=true'], ['/settings', '?section=models']] as const) {
       const url = new URL(classicRoute(pathname, search), 'https://workshop.example')
       expect(legacyTarget(url.pathname, defaultParseSearch(url.search))?.href).toBe(`${pathname}${search}`)
     }

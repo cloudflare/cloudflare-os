@@ -19,9 +19,9 @@ import { Section } from './Section'
 // A made-up icon, a book's outline, as a tool's app may have one.
 const APP_ICON = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256"><path fill="none" stroke="black" stroke-width="16" d="M40 48h72a32 32 0 0 1 32 32v128a24 24 0 0 0-24-24H40ZM216 48h-72a32 32 0 0 0-32 32v128a24 24 0 0 1 24-24h80Z"/></svg>')}`
 
-// An admin's, with two tools' apps after their own parts (one with its own icon, one whose icon
-// cannot be drawn, which has a window's), and the deployment's after those.
-const GROUPS = settingsNavGroups(undefined, true, true, [
+// With two tools' apps after the user's own parts: one with its own icon, and one whose icon
+// cannot be drawn, which has a window's.
+const GROUPS = settingsNavGroups(undefined, [
   { id: 'example-library', title: 'Example Library', iconUrl: APP_ICON },
   { id: 'example-tool', title: 'Example Tool', iconUrl: 'https://example.invalid/icon.svg' },
 ])

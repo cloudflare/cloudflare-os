@@ -65,24 +65,30 @@ describe('classicRoute', () => {
     expect(classicRoute('/feedback', '?report=r-1')).toBe('/feedback?report=r-1')
     expect(classicRoute('/feedback', '')).toBe('/feedback')
     expect(classicRoute('/settings', '?section=preferences')).toBe('/profile')
-    expect(classicRoute('/settings', '?section=admin-services')).toBe('/admin?tab=gatekeepers')
+    expect(classicRoute('/admin', '?section=services')).toBe('/admin?tab=gatekeepers')
+    expect(classicRoute('/admin', '?section=sign-up')).toBe('/admin?tab=access')
+    // What the old UI has no tab for is its admin page as it opens.
+    expect(classicRoute('/admin', '')).toBe('/admin')
+    expect(classicRoute('/admin', '?section=directory&workspace=ws-1')).toBe('/admin')
+    expect(classicRoute('/admin', '?section=toString')).toBe('/admin')
     expect(classicRoute('/settings', '?section=models')).toBe('/providers')
   })
 
   it('keeps what the audit log is narrowed to, which the old UI has in its address too', () => {
-    expect(classicRoute('/settings', '?section=admin-audit')).toBe('/admin?tab=audit')
-    expect(classicRoute('/settings', '?section=admin-audit&kind=grant&pending=true')).toBe('/admin?tab=audit&kind=grant&pending=true')
-    expect(classicRoute('/settings', '?section=admin-audit&admin=ada&bogus=1&exposed=nothing')).toBe('/admin?tab=audit&admin=ada')
+    expect(classicRoute('/admin', '?section=audit')).toBe('/admin?tab=audit')
+    expect(classicRoute('/admin', '?section=audit&kind=grant&pending=true')).toBe('/admin?tab=audit&kind=grant&pending=true')
+    expect(classicRoute('/admin', '?section=audit&admin=ada&bogus=1&exposed=nothing')).toBe('/admin?tab=audit&admin=ada')
     // A name that reads as a number is quoted, as the old UI's router takes only a string for one.
-    expect(classicRoute('/settings', '?section=admin-audit&admin=42')).toBe('/admin?tab=audit&admin=%2242%22')
-    // Another part's address keeps none.
-    expect(classicRoute('/settings', '?section=admin-access&kind=grant')).toBe('/admin?tab=access')
+    expect(classicRoute('/admin', '?section=audit&admin=42')).toBe('/admin?tab=audit&admin=%2242%22')
+    // Another part's address keeps none, though it is the old UI's Audit tab that has what it sets.
+    expect(classicRoute('/admin', '?section=sign-up&kind=grant')).toBe('/admin?tab=access')
+    expect(classicRoute('/admin', '?section=access&kind=grant')).toBe('/admin?tab=audit')
   })
 
   it('keeps the report its Reports part has open', () => {
-    expect(classicRoute('/settings', '?section=admin-reports&report=r-1')).toBe('/admin?tab=reports&report=r-1')
-    expect(classicRoute('/settings', '?section=admin-reports')).toBe('/admin?tab=reports')
-    expect(classicRoute('/settings', '?section=admin-audit&workspace=ws-1')).toBe('/admin?tab=audit&workspace=ws-1')
+    expect(classicRoute('/admin', '?section=reports&report=r-1')).toBe('/admin?tab=reports&report=r-1')
+    expect(classicRoute('/admin', '?section=reports')).toBe('/admin?tab=reports')
+    expect(classicRoute('/admin', '?section=audit&workspace=ws-1')).toBe('/admin?tab=audit&workspace=ws-1')
   })
 
   it('goes home for a page the old UI has nothing like', () => {

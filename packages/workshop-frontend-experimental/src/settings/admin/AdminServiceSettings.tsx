@@ -1,5 +1,6 @@
 import { useState } from 'react'
-import type { AdminResourceVendor, AdminSettingsView, AmbientGatekeeperMode } from '@gadgets/workshop-shared/api'
+import { ADMIN_CONNECTION_ID, type AdminResourceVendor, type AdminSettingsView, type AmbientGatekeeperMode } from '@gadgets/workshop-shared/api'
+import { RestrictedWebFetch } from '@/blocks/RestrictedWebFetch'
 import { Select, SettingRow, SettingsCard, SettingsGroup, Switch } from '@gadgets/ui'
 import { ServiceLogo } from '@/components/ServiceLogo'
 import { useAttempt } from '../useAttempt'
@@ -27,10 +28,12 @@ const plural = (count: number, one: string) => `${count} ${one}${count === 1 ? '
  * to a service, its logo and name over its kinds, each switched on and off. A service whose
  * account is made for people without their connecting it (the Context Library) has no kinds, and
  * is off, there for whoever adds it, or on for everyone. Turning something off takes nothing away
- * that a gadget already has.
+ * that a gadget already has. After the services: the connection that gives an admin's agents what
+ * the admin area reads, which is no service, and what an agent may fetch from the web once it has
+ * read restricted data.
  */
 export const AdminServiceSettings = () => {
-  const { state, change, reload } = useAdminSettings()
+  const { state, change, reload, show } = useAdminSettings()
   const { problem, attempt } = useAttempt()
   // What is being switched, by service and kind, until the server has answered.
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set())
@@ -72,7 +75,10 @@ export const AdminServiceSettings = () => {
 
   return (
     <AdminSettingsStatus state={state}>
-      {({ resourceVendors }) => (
+      {({ resourceVendors: every, restrictedWebFetchHosts, restrictedWebFetchApprovals }) => {
+        const resourceVendors = every.filter(({ vendorId }) => vendorId !== ADMIN_CONNECTION_ID)
+        const adminConnection = every.find(({ vendorId }) => vendorId === ADMIN_CONNECTION_ID)
+        return (
         <>
           {problem && <p role="alert" className="px-5 text-base text-kumo-danger">{problem}</p>}
           <SettingsGroup
@@ -131,8 +137,38 @@ export const AdminServiceSettings = () => {
               )
             })}
           </SettingsGroup>
+          {adminConnection && !adminConnection.autoProvisions && (
+            <SettingsGroup title="For admins">
+              <SettingRow
+                title="Deployment admin connection"
+                description="Lets an admin give the agents in a workspace of their own what the admin area reads. Anything such an agent changes waits for a person to approve it."
+              >
+                <Switch
+                  aria-label="Deployment admin connection"
+                  checked={adminConnection.enabled}
+                  busy={busy.has(adminConnection.vendorId)}
+                  onCheckedChange={(enabled) => void setEnabled(adminConnection, enabled)}
+                />
+              </SettingRow>
+            </SettingsGroup>
+          )}
+          <RestrictedWebFetch
+            hosts={restrictedWebFetchHosts}
+            onHostsChange={(hosts) => attempt('change the trusted hosts', async () => {
+              let kept = hosts
+              await change((shown) => ({ ...shown, restrictedWebFetchHosts: hosts }), async (admin) => {
+                kept = await admin.setRestrictedWebFetchHosts(hosts)
+              })
+              // As the server keeps them, which may be written otherwise.
+              show((shown) => ({ ...shown, restrictedWebFetchHosts: kept }))
+            })}
+            approvals={restrictedWebFetchApprovals}
+            onApprovalsChange={(enabled) => void attempt(enabled ? 'let people approve other addresses' : 'stop people approving other addresses', () =>
+              change((shown) => ({ ...shown, restrictedWebFetchApprovals: enabled }), (admin) => admin.setRestrictedWebFetchApprovals(enabled)))}
+          />
         </>
-      )}
+        )
+      }}
     </AdminSettingsStatus>
   )
 }

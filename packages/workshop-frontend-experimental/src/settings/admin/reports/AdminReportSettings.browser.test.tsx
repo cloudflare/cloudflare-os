@@ -8,6 +8,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { AdminFeedbackReport, AdminFeedbackReportQuery, AdminSettingsView, FeedbackReportEntry, FeedbackReportPriority } from '@gadgets/workshop-shared/api'
 import { AdminCapabilityProvider, type AdminCapability } from '../AdminContext'
 import { AdminReportSettings } from '../AdminReportSettings'
+import { createReportDrafts } from './reportDrafts'
 
 // Feedback reports shown, as the deployment and the user's flag say (see useFeedbackReportsShown()).
 vi.mock('@/feedbackReports/FeedbackReportsContext', async (original) => ({
@@ -67,7 +68,7 @@ const Harness = ({ admin, onAudit }: { admin: AdminCapability; onAudit: (id: str
   const [report, setReport] = useState<string>()
   return (
     <AdminCapabilityProvider admin={admin}>
-      <AdminReportSettings reportId={report} onOpenReport={setReport} onShowWorkspaceAudit={onAudit} workspaceAuditHref={(id) => `/settings?section=admin-audit&workspace=${id}`} />
+      <AdminReportSettings reportId={report} onOpenReport={setReport} onShowWorkspaceAudit={onAudit} workspaceAuditHref={(id) => `/admin?section=audit&workspace=${id}`} />
     </AdminCapabilityProvider>
   )
 }
@@ -96,8 +97,8 @@ it('opens a report from its row, and back on its list gives that row focus', asy
   // The row that opened it is gone: the way back has focus.
   expect(document.activeElement).toBe(buttonNamed('All reports'))
   // A link, so that the log opens in another tab and the report, with any draft, stays.
-  const audit = [...container.querySelectorAll('a')].find((link) => link.textContent === 'See in the Audit log')!
-  expect(audit.getAttribute('href')).toBe('/settings?section=admin-audit&workspace=ws-1')
+  const audit = [...container.querySelectorAll('a')].find((link) => link.textContent === 'Audit records')!
+  expect(audit.getAttribute('href')).toBe('/admin?section=audit&workspace=ws-1')
   await act(async () => audit.click())
   expect(onAudit).toHaveBeenCalledWith('ws-1')
 
@@ -116,6 +117,86 @@ it('writes a note for the admins alone unless Public is chosen', async () => {
   await act(async () => buttonNamed('Add admins-only note')!.click())
   await vi.waitFor(() => expect(addFeedbackReportEntry).toHaveBeenCalledWith('r-1', 'Looking into it.', 'admins'))
   await vi.waitFor(() => expect(container.textContent).toContain('Looking into it.'))
+})
+
+it('keeps an unsent reply, and who it is for, when the part is left by one of the report’s ways out and come back to', async () => {
+  const { admin } = fakeAdmin()
+  const drafts = createReportDrafts()
+  // The Reports part with the report open, as the admin area shows it and takes it away again.
+  const part = <AdminCapabilityProvider admin={admin}><AdminReportSettings reportId="r-1" onOpenReport={() => {}} onInspect={() => {}} drafts={drafts} /></AdminCapabilityProvider>
+  await act(async () => root.render(part))
+  await vi.waitFor(() => expect(container.textContent).toContain('Only admins read this note.'))
+  await type('Which sheet did you connect?')
+
+  // Inspect workspace goes to another part, which takes this one with its composer away.
+  await act(async () => root.render(<p>People and workspaces</p>))
+  expect(container.querySelector('form textarea')).toBeNull()
+
+  await act(async () => root.render(part))
+  await vi.waitFor(() => expect(container.querySelector<HTMLTextAreaElement>('form textarea')?.value).toBe('Which sheet did you connect?'))
+  drafts.clear()
+})
+
+it('leaves a reply written since alone when an earlier one finishes sending after the part was left', async () => {
+  const { admin } = fakeAdmin()
+  const drafts = createReportDrafts()
+  // An entry that is sent only once the test says so.
+  let finish!: () => void
+  const slow = { ...admin, addFeedbackReportEntry: () => new Promise<void>((resolve) => { finish = resolve }) } as unknown as AdminCapability
+  const part = <AdminCapabilityProvider admin={slow}><AdminReportSettings reportId="r-1" onOpenReport={() => {}} onInspect={() => {}} drafts={drafts} /></AdminCapabilityProvider>
+  await act(async () => root.render(part))
+  await vi.waitFor(() => expect(container.textContent).toContain('Only admins read this note.'))
+  await type('First reply')
+  await act(async () => buttonNamed('Add admins-only note')!.click())
+
+  // Left while it is on its way, and come back to: it is shown still being sent, not to send again.
+  await act(async () => root.render(<p>People and workspaces</p>))
+  await act(async () => root.render(part))
+  await vi.waitFor(() => expect(container.querySelector<HTMLTextAreaElement>('form textarea')?.value).toBe('First reply'))
+  expect(enabled(buttonNamed('Sending…'))).toBe(false)
+  await type('A different reply')
+
+  await act(async () => finish())
+  expect(container.querySelector<HTMLTextAreaElement>('form textarea')?.value).toBe('A different reply')
+  expect(drafts.of('r-1')?.text).toBe('A different reply')
+  await vi.waitFor(() => expect(enabled(buttonNamed('Add admins-only note'))).toBe(true))
+  drafts.clear()
+})
+
+it('shows a reply that fails to send to the composer that is open by then, with what was written', async () => {
+  const { admin } = fakeAdmin()
+  const drafts = createReportDrafts()
+  let fail!: (error: Error) => void
+  const slow = { ...admin, addFeedbackReportEntry: () => new Promise<void>((_resolve, reject) => { fail = reject }) } as unknown as AdminCapability
+  const part = <AdminCapabilityProvider admin={slow}><AdminReportSettings reportId="r-1" onOpenReport={() => {}} onInspect={() => {}} drafts={drafts} /></AdminCapabilityProvider>
+  await act(async () => root.render(part))
+  await vi.waitFor(() => expect(container.textContent).toContain('Only admins read this note.'))
+  await type('First reply')
+  await act(async () => buttonNamed('Add admins-only note')!.click())
+  await act(async () => root.render(<p>People and workspaces</p>))
+  await act(async () => root.render(part))
+  await vi.waitFor(() => expect(container.querySelector<HTMLTextAreaElement>('form textarea')?.value).toBe('First reply'))
+
+  await act(async () => fail(new Error('The thread is full.')))
+  await vi.waitFor(() => expect(container.textContent).toContain('Couldn’t add to the thread: The thread is full.'))
+  expect(container.querySelector<HTMLTextAreaElement>('form textarea')?.value).toBe('First reply')
+  expect(enabled(buttonNamed('Add admins-only note'))).toBe(true)
+  drafts.clear()
+})
+
+it('opens narrowed as it was left, and tells what it is narrowed to as that changes, for the page to keep', async () => {
+  const { admin, listFeedbackReports } = fakeAdmin()
+  const narrowed = vi.fn<(filter: object) => void>()
+  await act(async () => root.render(
+    <AdminCapabilityProvider admin={admin}>
+      <AdminReportSettings reportId={undefined} onOpenReport={() => {}} initialFilter={{ unassigned: true }} onFilterChange={narrowed} />
+    </AdminCapabilityProvider>,
+  ))
+  // As it was left: the listing is asked for narrowed so.
+  await vi.waitFor(() => expect(listFeedbackReports).toHaveBeenLastCalledWith(expect.objectContaining({ unassigned: true })))
+  await vi.waitFor(() => expect(buttonNamed('Clear filters')).toBeDefined())
+  await act(async () => buttonNamed('Clear filters')!.click())
+  expect(narrowed).toHaveBeenLastCalledWith({})
 })
 
 it('keeps focus in the assignee control as Assign to me and Release take each other’s place', async () => {
@@ -280,6 +361,32 @@ it.each([
   await vi.waitFor(() => expect(buttonNamed('The chart is blank')).toBeDefined())
   expect(container.querySelector('[data-report-id="r-1"]')!.textContent!.includes('High priority')).toBe(named)
   expect(container.querySelector('[data-report-id="r-1"]')!.textContent!.includes('priority')).toBe(named)
+})
+
+it('offers to find a reporter whose id the report could not keep whole, in place of opening an account by it', async () => {
+  const wayOut = (name: string) => [...container.querySelectorAll('a, button')].find((element) => element.textContent === name)
+  const show = (admin: AdminCapability, find: () => void) => act(async () => root.render(
+    <AdminCapabilityProvider admin={admin}>
+      <AdminReportSettings reportId="r-1" onOpenReport={() => {}} onInspect={() => {}} onFindAccount={find} findAccountHref="/admin?section=directory" />
+    </AdminCapabilityProvider>,
+  ))
+  const { admin } = fakeAdmin()
+  const find = vi.fn<() => void>()
+  await show(admin, find)
+  await vi.waitFor(() => expect(wayOut('Open account')).toBeDefined())
+  expect(wayOut('Find account')).toBeUndefined()
+
+  // As a report keeps an id longer than it has room for: its start, a mark and a digest of the whole.
+  const cut = `${'r'.repeat(234)}…#0123456789abcdef0123`
+  expect(cut).toHaveLength(256)
+  await act(async () => root.unmount())
+  root = createRoot(container)
+  await show({ ...admin, getFeedbackReport: async () => ({ ...REPORT, reporter: { id: cut, name: 'Rita' }, entries: [] }) } as unknown as AdminCapability, find)
+  await vi.waitFor(() => expect(wayOut('Find account')).toBeDefined())
+  expect(wayOut('Open account')).toBeUndefined()
+  expect(container.textContent).toContain('this one opens no account')
+  await act(async () => (wayOut('Find account') as HTMLElement).click())
+  expect(find).toHaveBeenCalledTimes(1)
 })
 
 it('narrows the list to the reports no admin gave a priority, and loads it again once the open one is given one', async () => {
