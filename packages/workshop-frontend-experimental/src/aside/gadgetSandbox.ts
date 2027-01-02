@@ -34,13 +34,27 @@ globalThis.gadget = gadget;
 globalThis.RpcTarget = RpcTarget;
 globalThis.RpcStub = RpcStub;
 `}
+// A call the gadget's restart cut short fails with an error marked gadgetRestart (the backend's
+// gadgetRestartError). It says nothing about the gadget's code, so it is not reported.
+// Looking at a value can throw, as it does for a revoked proxy.
+let restarted = value => {
+  try { return value instanceof Error && value.gadgetRestart === true; }
+  catch { return false; }
+};
+
 for (let level of ['debug', 'info', 'log', 'warn', 'error']) {
   let original = console[level];
   console[level] = (...args) => {
     original.apply(console, args);
     try {
-      let message = args.map(arg => {
+      // What the call says besides a restart. With no other error among it, the call is the
+      // restart's own report.
+      let rest = args.filter(arg => !restarted(arg));
+      if (rest.length < args.length && !rest.some(arg => arg instanceof Error)) return;
+      let message = rest.map(arg => {
         if (typeof arg === 'string') return arg;
+        // As JSON, an Error is only its own properties, without its message.
+        if (arg instanceof Error) return String(arg);
         try { return JSON.stringify(arg); }
         catch { return String(arg); }
       });
@@ -87,6 +101,7 @@ window.addEventListener('click', (event) => {
 let reportError = (message, at) => notify(root.reportConsole('error', message, at));
 window.addEventListener('error', (event) => {
   if (event instanceof ErrorEvent) {
+    if (restarted(event.error)) return;
     reportError(['Uncaught', event.error?.stack || event.message],
         { url: event.filename, line: event.lineno, column: event.colno });
   } else if (event.target instanceof HTMLScriptElement) {
@@ -95,6 +110,7 @@ window.addEventListener('error', (event) => {
 }, true);
 window.addEventListener('unhandledrejection', (event) => {
   let reason = event.reason;
+  if (restarted(reason)) return;
   reportError(['Unhandled promise rejection:', reason?.stack || String(reason)]);
 });
 ${callsMain ? `

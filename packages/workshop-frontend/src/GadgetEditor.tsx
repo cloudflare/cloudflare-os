@@ -2732,6 +2732,8 @@ export default function GadgetEditor() {
                   gadget={selectedGadgetStub}
                   height="100%"
                   reloadTrigger={uiReloadTrigger}
+                  // A chat's preview is its own code, whatever the head does meanwhile.
+                  head={previewChatId === undefined ? selectedGadgetSummary?.commitId : undefined}
                   isVisible={activeTab === 'app'}
                   chatId={previewChatId}
                   focus={gadgetFocus}

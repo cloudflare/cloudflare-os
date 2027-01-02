@@ -50,14 +50,29 @@ globalThis.RpcTarget = RpcTarget;
 globalThis.RpcStub = RpcStub;
 `}
 
+// A call the gadget's restart cut short fails with an error marked gadgetRestart (see
+// gadgetRestartError() in workshop-backend's overseer.ts). It says nothing about the gadget's
+// code, so it isn't reported.
+// Looking at a value can throw, as it does for a revoked proxy.
+let restarted = value => {
+  try { return value instanceof Error && value.gadgetRestart === true; }
+  catch { return false; }
+};
+
 // Monkey-patch console to forward logs to the page.
 for (let level of ['debug', 'info', 'log', 'warn', 'error']) {
   let original = console[level];
   console[level] = (...args) => {
     original.apply(console, args);
     try {
-      let message = args.map(arg => {
+      // What the call says besides a restart. With no other error among it, the call is the
+      // restart's own report.
+      let rest = args.filter(arg => !restarted(arg));
+      if (rest.length < args.length && !rest.some(arg => arg instanceof Error)) return;
+      let message = rest.map(arg => {
         if (typeof arg === 'string') return arg;
+        // As JSON, an Error is only its own properties, without its message.
+        if (arg instanceof Error) return String(arg);
         try { return JSON.stringify(arg); }
         catch { return String(arg); }
       });
@@ -106,6 +121,7 @@ window.addEventListener('click', (event) => {
 let reportError = (message, at) => notify(root.reportConsole('error', message, at));
 window.addEventListener('error', (event) => {
   if (event instanceof ErrorEvent) {
+    if (restarted(event.error)) return;
     reportError(['Uncaught', event.error?.stack || event.message],
         { url: event.filename, line: event.lineno, column: event.colno });
   } else if (event.target instanceof HTMLScriptElement) {
@@ -114,6 +130,7 @@ window.addEventListener('error', (event) => {
 }, true);
 window.addEventListener('unhandledrejection', (event) => {
   let reason = event.reason;
+  if (restarted(reason)) return;
   reportError(['Unhandled promise rejection:', reason?.stack || String(reason)]);
 });
 ${callsMain ? `
@@ -327,6 +344,10 @@ interface GadgetUIProps {
   gadget: GadgetUiSource
   height: string
   reloadTrigger?: number
+  // The commit the gadget's code is at, for a view of the gadget as it is outside any chat. The
+  // frame is loaded again when it moves, as when another chat's changes are accepted: the gadget
+  // restarts then, which leaves the frame's connection to it dead.
+  head?: string
   // Each change posts `{type: 'refresh'}` into the frame, for code that redraws without reloading.
   refreshSignal?: number
   isVisible?: boolean
@@ -357,7 +378,7 @@ export default function GadgetUI(props: GadgetUIProps) {
   return <GadgetUISession key={props.chatId} {...props} />
 }
 
-function GadgetUISession({ gadget, height, reloadTrigger, refreshSignal, isVisible = true, chatId, renderMode, focus, onConsoleLog, onIframeEscape, onNoUiChange, onOpenAgentChat }: GadgetUIProps) {
+function GadgetUISession({ gadget, height, reloadTrigger, head, refreshSignal, isVisible = true, chatId, renderMode, focus, onConsoleLog, onIframeEscape, onNoUiChange, onOpenAgentChat }: GadgetUIProps) {
   const [sandboxedHtml, setSandboxedHtml] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
   // A connection failure is tied to the client it was tried on, so a replacement gets its own try.
@@ -367,7 +388,9 @@ function GadgetUISession({ gadget, height, reloadTrigger, refreshSignal, isVisib
   const [isInvalidated, setIsInvalidated] = useState(false)
   const [iframeGeneration, setIframeGeneration] = useState(0)
   const iframeRef = useRef<HTMLIFrameElement>(null)
-  const prevReloadTriggerRef = useRef(reloadTrigger)
+  // What the frame's code is as of: the last reload asked for, and the gadget's head.
+  const codeKey = `${reloadTrigger ?? 0}@${head ?? ''}`
+  const prevCodeKeyRef = useRef(codeKey)
   // Identifies the newest bundle load, so an older one can't write state after being superseded.
   const loadGenerationRef = useRef(0)
   // Bumped by the retry button to ask for a fresh load.
@@ -603,10 +626,10 @@ function GadgetUISession({ gadget, height, reloadTrigger, refreshSignal, isVisib
     void reconnect()
   }, [gadget, chatId])
 
-  // Effect to handle reloadTrigger changes (code changes)
+  // Effect to handle reloadTrigger and head changes (code changes)
   useEffect(() => {
-    // Only react if reloadTrigger has actually changed from the previous value
-    if (reloadTrigger !== undefined && reloadTrigger !== prevReloadTriggerRef.current && reloadTrigger > 0) {
+    // Only react if either has actually changed from the previous value
+    if (codeKey !== prevCodeKeyRef.current) {
       // The frame is replaced (or dropped, if hidden) now, though its session closes only once the
       // next frame connects.
       endFrameFocus()
@@ -621,9 +644,9 @@ function GadgetUISession({ gadget, height, reloadTrigger, refreshSignal, isVisib
         setError(null)
       }
       // Update the ref to the current value
-      prevReloadTriggerRef.current = reloadTrigger
+      prevCodeKeyRef.current = codeKey
     }
-  }, [reloadTrigger, isVisible])
+  }, [codeKey, isVisible])
 
   // Effect to load UI bundle when component becomes visible for the first time or when invalidated
   useEffect(() => {
@@ -786,7 +809,7 @@ function GadgetUISession({ gadget, height, reloadTrigger, refreshSignal, isVisib
 
   // A new key or document replaces the frame, whose session lingers until the next handshake (or
   // never comes, with no UI to show); its host requests mustn't outlive the frame.
-  const frameKey = `${reloadTrigger}:${iframeGeneration}`
+  const frameKey = `${codeKey}:${iframeGeneration}`
   useEffect(() => () => {
     rpcSessionAbortRef.current?.abort(new Error('Gadget iframe was replaced.'))
     rpcSessionAbortRef.current = null
