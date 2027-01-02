@@ -41,7 +41,7 @@ const pillWidth = (name: string) => document.querySelector(`[data-rail-item][ari
 const pointerAt = (x: number, y: number) => window.dispatchEvent(new PointerEvent('pointermove', { clientX: x, clientY: y, pointerType: 'mouse' }))
 
 describe('SplitLayout, with the aside put away', () => {
-  it('brings what can be shown out along the far edge for a pointer near it, magnified and named towards it, and shows the one clicked', async () => {
+  it('brings what can be shown out along the far edge for a pointer past the page, magnified and named towards it, and shows the one clicked', async () => {
     await page.viewport(900, 600)
     const onSelect = vi.fn<(key: string) => void>()
     const container = mount(onSelect)
@@ -54,8 +54,14 @@ describe('SplitLayout, with the aside put away', () => {
     await new Promise((resolve) => setTimeout(resolve, 300))
     expect(isOut(container)).toBe(false)
 
-    expect(iconShown(container)).toBe(false)
+    // Nor for one at the end of the page, where its scrollbar is: that would move away from under it.
     pointerAt(edge - 10, 300)
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    expect(isOut(container)).toBe(false)
+    expect(pageEdge(container)).toBe(edge)
+
+    expect(iconShown(container)).toBe(false)
+    pointerAt(edge + 2, 300)
     await vi.waitFor(() => expect(isOut(container)).toBe(true))
     await vi.waitFor(() => expect(iconShown(container)).toBe(true))
     // In room the page makes for it.
@@ -82,7 +88,7 @@ describe('SplitLayout, with the aside put away', () => {
     await vi.waitFor(() => expect(container.querySelector('main')).not.toBeNull())
     const edge = pageEdge(container)
 
-    pointerAt(edge - 4, 30)
+    pointerAt(edge + 4, 30)
     await new Promise((resolve) => setTimeout(resolve, 300))
     expect(isOut(container)).toBe(false)
     expect(pageEdge(container)).toBe(edge)

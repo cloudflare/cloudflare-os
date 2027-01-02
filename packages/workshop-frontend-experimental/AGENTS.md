@@ -553,7 +553,9 @@ row they were reading, as far down the conversation as it is, never as where it 
 WebKit moves the view before the scroll event that says so, so a correction made in between from
 a position on screen undoes the reader's own scrolling, and on iOS stops its momentum dead
 (`useMessageScroll`). Set the scroll position only for a change to the conversation, never while
-the reader moves it.
+the reader moves it. Whatever follows the end for a moment (rows that joined it, something opened
+there) only takes the view down, and stops once the view is found further up than it was left: the
+reader moved it, by a wheel, a key or the scrollbar, and is left where they went.
 
 What is under way at the end of the conversation (the live output: the thinking indicator's rows coming
 in and opening, cards arriving) is followed in step with it: a resize observer on the live output puts
@@ -2375,8 +2377,9 @@ With the pane away, what the page's workspace has made is offered along the page
 Mac's dock offers apps (`SplitLayout`'s `asideChoices`, drawn by `LibraryRail`), beside a chat, a
 new chat or a workspace's page alike: an icon each, all of them, latest first, as close together as
 the window's height needs, keeping some room spare for those that grow when there are many. A
-pointer near the edge (the last few pixels of the page, below the header and clear of the window's
-foot) moves the page in a little to show them in room of their own, as if they were under it. The
+pointer past the page's edge (in the room between it and the window's, below the header and clear of
+the window's foot; not near it within the page, where the page's scrollbar is, which would move away
+from under a pointer after it) moves the page in a little to show them in room of their own, as if they were under it. The
 icons magnify about their middles towards the pointer, pushing the others apart, the one under it
 staying under it, and no further than the room's ends (`layOut`); each has its name beside it over
 the page, as a tooltip, smaller and cut shorter in its middle with distance, as Finder cuts a name
