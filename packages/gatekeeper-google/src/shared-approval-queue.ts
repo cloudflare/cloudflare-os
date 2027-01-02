@@ -52,6 +52,10 @@ export class SharedApprovalQueue {
     return this.#stub.submitAction(actionId, description);
   }
 
+  holdsAction(actionId: number): Promise<boolean> {
+    return this.#stub.holdsAction(actionId);
+  }
+
   bindHook<Hook extends RpcTarget>(
     controller: Fetcher<HookController<Hook>>, callback: RpcStub<Hook>, description: HookDescription,
   ): Promise<void> {
