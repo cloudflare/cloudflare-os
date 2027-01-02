@@ -74,6 +74,14 @@ const WORKER_INPUTS: WorkerInput[] = [
     excludeDirs: [...BUILT, "src", "dist-app", ".wrangler"],
   },
   { kind: "dir", path: "packages/gatekeeper-context/src", excludeDirs: ["generated"] },
+  // The real Cloudflare gatekeeper, split for the same reason. `.conformance` is a download.
+  {
+    kind: "dir", path: "packages/gatekeeper-cloudflare",
+    excludeDirs: [...BUILT, "src", ".wrangler", ".conformance"],
+  },
+  { kind: "dir", path: "packages/gatekeeper-cloudflare/src", excludeDirs: ["generated"] },
+  // Checks the Cloudflare gatekeeper's requests.
+  { kind: "dir", path: "packages/forge-hono", excludeDirs: BUILT },
   // `typed-storage` is the one package that emits: wrangler loads its `dist/index.js`, so `dist` is
   // output here like anywhere else, and it is the package's config -- not just its source -- that
   // decides what gets emitted.

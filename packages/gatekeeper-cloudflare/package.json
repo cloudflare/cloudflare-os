@@ -6,20 +6,28 @@
   "scripts": {
     "dev": "echo \"run 'pnpm dev-server' in the root directory instead\" >&2 && exit 1",
     "deploy": "vp run --no-cache build:configurator && wrangler deploy",
-    "test:run": "vitest run && vitest run -c vitest.worker.config.ts",
-    "clean": "rm -rf dist src/generated"
+    "test:run": "vp run -F @gadgets/cloudflare-gatekeeper build:configurator && vitest run && vitest run -c vitest.worker.config.ts",
+    "clean": "rm -rf dist src/generated",
+    "generate:operations": "node scripts/generate-operations.ts",
+    "conformance": "node scripts/conformance/run.ts"
   },
   "dependencies": {
     "@gadgets/configurator-ui": "workspace:*",
+    "@gadgets/forge-hono": "workspace:*",
     "@gadgets/gatekeeper-kit": "workspace:*",
     "@gadgets/observability": "workspace:*",
     "@gadgets/workshop-shared": "workspace:*",
     "capnweb": "catalog:",
-    "capnweb-validate": "catalog:"
+    "capnweb-validate": "catalog:",
+    "cf": "1.4.0",
+    "hono": "^5.0.7",
+    "just-bash": "3.6.5"
   },
   "devDependencies": {
     "@cloudflare/vitest-plugin": "catalog:",
     "@gadgets/scripts": "workspace:*",
+    "@types/node": "26.1.0",
+    "esbuild": "^0.28.2",
     "miniflare": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:",

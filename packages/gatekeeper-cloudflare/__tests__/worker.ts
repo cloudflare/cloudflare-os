@@ -14,8 +14,9 @@ import type {
 
 export { default } from "../src/cloudflare.js";
 // The workerd test pool discovers named entrypoints from the test worker's explicit exports.
-export { CloudflareVerifier, GatekeeperUserImpl } from "../src/cloudflare.js";
+export { CloudflareVerifier, CloudflareWorkersGatekeeper, GatekeeperUserImpl, GatekeeperVendor } from "../src/cloudflare.js";
 export * from "../src/cloudflare.js";
+export { ConnectCallback, Workshop } from "./workshop";
 
 type GatekeeperProps = {
   userObjectId: string;

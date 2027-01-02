@@ -9,5 +9,8 @@
 # Written by `pnpm types:generate` (`wrangler types`) and checked by `types:generate --check`.
 **/worker-configuration.d.ts linguist-generated
 
+# Written by `packages/gatekeeper-cloudflare/scripts/generate-operations.ts` from the same schema.
+packages/gatekeeper-cloudflare/src/workers/generated/** linguist-generated
+
 # Written by `packages/forge-hono/__tests__/generated.ts` and compared by its tests.
 packages/forge-hono/__tests__/generated/** linguist-generated

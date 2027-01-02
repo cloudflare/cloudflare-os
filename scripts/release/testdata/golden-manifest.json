@@ -21,6 +21,10 @@
     "gatekeeper-cloudflare": {
       "bindings": [
         {
+          "name": "LOADER",
+          "type": "worker_loader"
+        },
+        {
           "name": "CLIENT_ID",
           "text": "$SECRET(CLIENT_ID)",
           "type": "secret_text"
@@ -63,6 +67,12 @@
             "CloudflareObservabilityGatekeeper"
           ],
           "tag": "v1"
+        },
+        {
+          "new_sqlite_classes": [
+            "CloudflareWorkersGatekeeper"
+          ],
+          "tag": "v2"
         }
       ],
       "modules": [

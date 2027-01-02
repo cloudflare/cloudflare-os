@@ -10,7 +10,7 @@ const CF_OAUTH_TOKEN_URL = "https://dash.cloudflare.com/oauth2/token";
 import {
   createPkce, isInvalidGrant, OAuthClient, OAuthResponseError, type OAuthTokens,
 } from "@gadgets/gatekeeper-kit/oauth-client";
-import { observabilityScopesForResources } from "./resources.js";
+import { scopesForResources } from "./resources.js";
 
 /**
  * Scopes for the AI Gateway billing/BYOK flow: read account details and route inference
@@ -28,7 +28,7 @@ export const BILLING_SCOPES = [
 
 /** Persistent billing scopes plus the explicitly selected gadget resources. */
 export function persistentScopesForResources(resourceUrlPatterns?: string[]): string[] {
-  return [...BILLING_SCOPES, ...observabilityScopesForResources(resourceUrlPatterns)];
+  return [...BILLING_SCOPES, ...scopesForResources(resourceUrlPatterns)];
 }
 
 /**

@@ -8,8 +8,11 @@
 // -- shows up here rather than as a resource the backend rejects after the user has filled the form.
 
 import { describe, expect, it } from "vitest";
+import { ACCOUNT_WORKERS_RESOURCE, WORKER_RESOURCE } from "../src/workers/resources.js";
 import accountConfigurator from "../src/configurator/cloudflare-account-configurator-ui.js";
 import workerConfigurator from "../src/configurator/cloudflare-worker-configurator-ui.js";
+import workersAccountConfigurator from "../src/configurator/cloudflare-workers-account-configurator-ui.js";
+import workersWorkerConfigurator from "../src/configurator/cloudflare-workers-worker-configurator-ui.js";
 import {
   accountObservabilityUrl,
   parseObservabilityResourceUrl,
@@ -65,5 +68,18 @@ describe("configurator resource URLs", () => {
     expect(workerConfigurator.isReady!({
       values: { accountId: ACCOUNT_ID, workerName: "api-worker" },
     })).toBe(true);
+  });
+});
+
+describe("Workers configurator forms", () => {
+  it.each([
+    ["account", ACCOUNT_WORKERS_RESOURCE, workersAccountConfigurator, { accountId: ACCOUNT_ID }],
+    ["Worker", WORKER_RESOURCE, workersWorkerConfigurator, { accountId: ACCOUNT_ID, workerName: "api" }],
+  ])("a requested %s fills in every field", (_, { urlPattern }, configurator, values) => {
+    // The form copies the pattern's groups into the fields of the same name, so a group under any
+    // other name leaves its field empty for the user to guess.
+    const url = configurator.resourceUrl!({ values: values as never, ui: noUi }) as string;
+    expect(new URLPattern(urlPattern).exec(url)!.pathname.groups).toEqual(values);
+    expect(Object.keys(configurator.initial!)).toEqual(Object.keys(values));
   });
 });
