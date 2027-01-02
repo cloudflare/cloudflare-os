@@ -8,7 +8,17 @@ import { usePreferenceSettings } from './usePreferenceSettings'
  * to forget all of it, as it is all kept in this browser.
  */
 export const PreferenceSettings = () => {
-  const { theme, motion, autoOpenOutputs, thinking, developerMode } = usePreferenceSettings()
+  const {
+    theme,
+    motion,
+    autoOpenOutputs,
+    thinking,
+    developerMode,
+    startGadgetsLayout,
+    sidebarAppsDock,
+    sidebarPromoteApps,
+    sidebarWorkspaceFolders,
+  } = usePreferenceSettings()
   return (
     <>
       <SettingsGroup title="Appearance">
@@ -20,6 +30,12 @@ export const PreferenceSettings = () => {
       </SettingsGroup>
       <SettingsGroup title="Side pane">
         <SettingDefinitionRow setting={autoOpenOutputs} />
+      </SettingsGroup>
+      <SettingsGroup title="Gadgets IA prototypes">
+        <SettingDefinitionRow setting={startGadgetsLayout} />
+        <SettingDefinitionRow setting={sidebarWorkspaceFolders} />
+        <SettingDefinitionRow setting={sidebarAppsDock} />
+        <SettingDefinitionRow setting={sidebarPromoteApps} />
       </SettingsGroup>
       <SettingsGroup title="Advanced">
         <SettingDefinitionRow setting={developerMode} />

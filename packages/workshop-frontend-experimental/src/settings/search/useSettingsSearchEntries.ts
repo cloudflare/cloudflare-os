@@ -41,6 +41,10 @@ export const useSettingsSearchEntries = (
     preferences.motion,
     preferences.autoOpenOutputs,
     preferences.thinking,
+    preferences.startGadgetsLayout,
+    preferences.sidebarWorkspaceFolders,
+    preferences.sidebarAppsDock,
+    preferences.sidebarPromoteApps,
     preferences.developerMode,
   ]
   // What is reached for most, and what bothers someone enough to look for it: the model, the

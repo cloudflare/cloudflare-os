@@ -57,6 +57,8 @@ export type SidebarChatItemProps = SidebarChat & {
   onTogglePinned?: () => void
   /** Without its workspace's icon, as in a card of one workspace's chats, where it would say it again. */
   compact?: boolean
+  /** Omit the workspace icon and workspace name when the sidebar is already scoped to one workspace. */
+  hideWorkspace?: boolean
 }
 
 // The ring that cuts the marks out of the icon, in the sidebar's colour, and in the row's while it is
@@ -124,6 +126,7 @@ export const SidebarChatItem = ({
   onSelect,
   onTogglePinned,
   compact = false,
+  hideWorkspace = false,
 }: SidebarChatItemProps) => {
   const quiet = muted || workspaceMuted
   const said = preview && (speaker ? `${speaker}: ${preview}` : preview)
@@ -144,7 +147,7 @@ export const SidebarChatItem = ({
         "relative after:absolute after:inset-0 after:content-['']",
         'group/chat block w-full text-left not-data-underlay:not-data-swiping:hover:bg-kumo-fill', FOCUS_RING,
         // In a card, as small as a menu's lines.
-        compact ? 'rounded-xl text-sm hover:bg-kumo-fill' : 'rounded-2xl text-base',
+        compact ? 'rounded-xl text-sm hover:bg-kumo-fill' : hideWorkspace ? 'rounded-xl text-sm' : 'rounded-2xl text-base',
         selected && 'not-data-underlay:not-data-swiping:bg-kumo-fill',
         // A finger swiping sideways is the row's, scrolling the list up and down the browser's.
         onTogglePinned && !compact && 'touch-pan-y',
@@ -156,8 +159,8 @@ export const SidebarChatItem = ({
       <motion.span
         style={{ x: swipe.x }}
         className={cn(
-          'relative flex items-center gap-3',
-          compact ? 'rounded-xl px-2 py-1.5' : 'rounded-2xl px-3 py-3 pr-4',
+          'relative flex items-center',
+          compact ? 'gap-3 rounded-xl px-2 py-1.5' : hideWorkspace ? 'gap-2.5 rounded-xl px-3 py-2' : 'gap-3 rounded-2xl px-3 py-3 pr-4',
           // Swiped aside, it carries its surface with it, off the list's.
           swiped && 'bg-kumo-fill',
           // Faint, as only passing through, coming in whole once something is said in it.
@@ -165,7 +168,7 @@ export const SidebarChatItem = ({
           ghost === 'quiet' && '*:opacity-70',
         )}
       >
-        {!compact && (
+        {!compact && !hideWorkspace && (
           <span data-pin-icon className="relative flex shrink-0">
             <WorkspaceIcon label={workspaceLabel} {...workspaceLook} />
             {working
@@ -189,20 +192,36 @@ export const SidebarChatItem = ({
                     : <span className="truncate text-xs text-kumo-subtle">{said}</span>}
               </span>
             )
-          : (
-              <span className="flex min-w-0 flex-1 flex-col leading-snug">
-                <span className="truncate text-kumo-subtle text-sm">{workspaceTitle}</span>
-                {/* Medium while unread, easing to regular as it is read, along the variable font's weight. */}
-                <span
-                  className={cn(
-                    'truncate text-kumo-default transition-[font-weight] duration-300 ease-out motion-reduce:transition-none',
-                    unread && !quiet ? 'font-medium' : 'font-normal',
-                  )}
-                >
-                  {title}
+          : hideWorkspace
+            ? (
+                <span className="flex min-w-0 flex-1 items-center gap-2 leading-snug">
+                  <span
+                    className={cn(
+                      'min-w-0 flex-1 truncate text-kumo-default transition-[font-weight] duration-300 ease-out motion-reduce:transition-none',
+                      unread && !quiet ? 'font-medium' : 'font-normal',
+                    )}
+                  >
+                    {title}
+                  </span>
+                  {working
+                    ? <TypingDots className="h-3.5 shrink-0 rounded-full bg-kumo-base px-1 text-kumo-subtle inset-ring inset-ring-kumo-line" />
+                    : unread && !quiet && <UnreadDot />}
                 </span>
-              </span>
-            )}
+              )
+            : (
+                <span className="flex min-w-0 flex-1 flex-col leading-snug">
+                  <span className="truncate text-kumo-subtle text-sm">{workspaceTitle}</span>
+                  {/* Medium while unread, easing to regular as it is read, along the variable font's weight. */}
+                  <span
+                    className={cn(
+                      'truncate text-kumo-default transition-[font-weight] duration-300 ease-out motion-reduce:transition-none',
+                      unread && !quiet ? 'font-medium' : 'font-normal',
+                    )}
+                  >
+                    {title}
+                  </span>
+                </span>
+              )}
         {/* At the end of the row, in the middle of its two lines. */}
         {compact && unread && !quiet && <UnreadDot />}
         {!compact && pinned && <PinIcon weight="fill" role="img" aria-label="Pinned" className="size-3.5 shrink-0 text-kumo-subtle" />}

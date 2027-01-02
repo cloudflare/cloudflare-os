@@ -1,21 +1,24 @@
 import type { ReactNode } from 'react'
 import {
-  ArrowLeftRightIcon, Bug01Icon, LibrariesIcon, Folder02Icon, Logout05Icon, PuzzleIcon,
+  AppWindowIcon, ArrowLeftRightIcon, Bug01Icon, GridViewIcon, LibrariesIcon, Folder02Icon, Logout05Icon, PuzzleIcon,
   Search01Icon, Settings01Icon,
 } from '@/components/icons'
 import { cn } from '@cloudflare/kumo/utils'
-import { Avatar, Button, DropdownMenu, Markdown, Tooltip, useNarrowScreen } from '@gadgets/ui'
+import { Avatar, Button, DropdownMenu, LinkButton, Markdown, Tooltip, useNarrowScreen } from '@gadgets/ui'
 import { ConnectButton, expiredConnectionsSummary } from '@/components/ConnectButton'
 import { LogoIcon } from '@/components/LogoIcon'
 import { ServiceLogo } from '@/components/ServiceLogo'
 import { FOCUS_RING } from '@/components/focusRing'
+import { AppPinIcon } from './AppPinIcon'
 import { usePinHover } from './pinDrag'
+import type { PinnedApp } from './PinnedWorkspaces'
 import { useWorkspaceUnderlay } from './useWorkspaceUnderlay'
 import type { SidebarChat } from './SidebarChatItem'
 import type { SidebarActions } from './SidebarMenus'
+import { WorkspaceFolderList, type WorkspaceFolder, type WorkspaceFolderListProps } from './WorkspaceFolderList'
 import { WorkspaceNav, type SidebarPin, type SidebarWorkspace } from './WorkspaceNav'
 
-export type { SidebarActions, SidebarChat, SidebarPin, SidebarWorkspace }
+export type { SidebarActions, SidebarChat, SidebarPin, SidebarWorkspace, WorkspaceFolder }
 
 /** A service as the connect button shows it. */
 export type SidebarConnection = {
@@ -90,6 +93,37 @@ export type SidebarProps = {
   onSearch?: () => void
   /** Drawn as a rail one button wide: the same buttons in a column, and each workspace's icon. */
   collapsed?: boolean
+  /**
+   * Prototype: collapsible workspace folders list in place of the flat `WorkspaceNav`, showing
+   * each workspace's apps (gadgets) and chats visually separated inside its folder.
+   */
+  folderList?: Omit<WorkspaceFolderListProps, 'selectedWorkspaceId' | 'selectedChatId' | 'selectedAppId' | 'onSelectChat' | 'actions' | 'notice' | 'rail' | 'fades'>
+  /**
+   * Prototype: dedicated Apps dock at the top of the sidebar, separating gadgets from chats.
+   */
+  appsDock?: {
+    apps: PinnedApp[]
+    selectedAppId?: string
+    onSelectApp: (id: string) => void
+    onSeeAll?: () => void
+  }
+  /**
+   * Prototype: rename Library to Apps and promote Apps + Workspaces to the top of the sidebar.
+   */
+  promoteApps?: boolean
+  /**
+   * Prototype: quick-switcher submenu in the Account dropdown for toggling all Gadgets IA prototypes live.
+   */
+  gadgetsIaMenu?: {
+    startLayout: 'default' | 'tabs' | 'launcher'
+    onStartLayoutChange: (next: 'default' | 'tabs' | 'launcher') => void
+    sidebarWorkspaceFolders: boolean
+    onSidebarWorkspaceFoldersChange: (next: boolean) => void
+    sidebarAppsDock: boolean
+    onSidebarAppsDockChange: (next: boolean) => void
+    sidebarPromoteApps: boolean
+    onSidebarPromoteAppsChange: (next: boolean) => void
+  }
   /**
    * Where the pages' buttons are. `rows`, as the app has them: under the list, each with its name,
    * then the user and connections side by side, which leaves the logo and search over it. `icons`, as it had
@@ -168,6 +202,66 @@ const NavRows = ({ children }: { children: ReactNode }) => {
   )
 }
 
+/** Dedicated Apps dock shown at the top of the sidebar when the sidebar-apps-dock prototype is active. */
+const AppsDock = ({
+  apps,
+  selectedAppId,
+  onSelectApp,
+  onSeeAll,
+}: NonNullable<SidebarProps['appsDock']>) => (
+  <section aria-label="Apps" className="shrink-0">
+    <div className="flex items-center justify-between px-2.5 pb-1">
+      <span className="text-xs font-medium text-kumo-subtle">Apps</span>
+      {onSeeAll && (
+        <button
+          type="button"
+          onClick={onSeeAll}
+          className={cn(
+            'cursor-pointer rounded-full px-1.5 py-0.5 text-xs font-medium text-kumo-subtle transition-colors hover:bg-kumo-fill hover:text-kumo-default',
+            FOCUS_RING,
+          )}
+        >
+          All
+        </button>
+      )}
+    </div>
+    {apps.length > 0
+      ? (
+          <div className="grid grid-cols-3 gap-0.5">
+            {apps.map((app) => (
+              <LinkButton
+                key={app.id}
+                href={app.href}
+                aria-current={app.id === selectedAppId ? 'page' : undefined}
+                aria-label={app.waiting ? `${app.title}, needs your attention` : app.title}
+                onClick={() => onSelectApp(app.id)}
+                className={cn(
+                  'flex min-w-0 flex-col items-center gap-1.5 rounded-2xl px-1.5 py-2 transition-colors hover:bg-kumo-fill aria-[current=page]:bg-kumo-fill',
+                  FOCUS_RING,
+                )}
+              >
+                <span className="relative flex shrink-0">
+                  <AppPinIcon icon={app.icon} look={app.look} />
+                  {(app.waiting ?? 0) > 0 && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full bg-kumo-warning ring-2 ring-kumo-canvas"
+                    />
+                  )}
+                </span>
+                <span className="w-full truncate text-center text-xs font-medium text-kumo-default">{app.title}</span>
+              </LinkButton>
+            ))}
+          </div>
+        )
+      : (
+          <div className="rounded-2xl bg-kumo-fill/50 px-3 py-2 text-xs text-kumo-subtle">
+            Apps you build appear here.
+          </div>
+        )}
+  </section>
+)
+
 /**
  * The sidebar: the logo and the global buttons, the workspaces, and the user and connections. The
  * user's own button opens a menu of the settings and signing out.
@@ -200,6 +294,10 @@ export const Sidebar = ({
   onUseClassicDesign,
   onSearch,
   collapsed = false,
+  folderList,
+  appsDock,
+  promoteApps = false,
+  gadgetsIaMenu,
   layout = 'rows',
 }: SidebarProps) => {
   const narrow = useNarrowScreen()
@@ -232,11 +330,13 @@ export const Sidebar = ({
     />
   )
   const waiting = library?.waiting ?? 0
+  const libraryLabel = promoteApps ? 'Apps' : 'Library'
+  const LibraryNavIcon = promoteApps ? AppWindowIcon : LibrariesIcon
   const libraryButton = (
     <span className="relative flex">
       <Button
-        icon={LibrariesIcon}
-        aria-label={waitingLabel('Library', waiting) ?? 'Library'}
+        icon={LibraryNavIcon}
+        aria-label={waitingLabel(libraryLabel, waiting) ?? libraryLabel}
         aria-current={library?.current ? 'page' : undefined}
         onClick={library?.onOpen}
         className="aria-[current=page]:bg-kumo-tint"
@@ -263,6 +363,40 @@ export const Sidebar = ({
       popupClassName="w-56 max-w-(--available-width)"
     >
       <DropdownMenu.Item icon={Settings01Icon} onSelect={settingsPage?.onOpen}>Settings</DropdownMenu.Item>
+      {gadgetsIaMenu && (
+        <DropdownMenu.Submenu label="Gadgets IA" icon={GridViewIcon}>
+          <DropdownMenu.Label>Home below composer</DropdownMenu.Label>
+          <DropdownMenu.RadioGroup
+            value={gadgetsIaMenu.startLayout}
+            onValueChange={(value) => gadgetsIaMenu.onStartLayoutChange(value as 'default' | 'tabs' | 'launcher')}
+            aria-label="Home below composer"
+          >
+            <DropdownMenu.RadioItem value="default">Default</DropdownMenu.RadioItem>
+            <DropdownMenu.RadioItem value="tabs">Apps &amp; Workspaces tabs</DropdownMenu.RadioItem>
+            <DropdownMenu.RadioItem value="launcher">OS App Launcher</DropdownMenu.RadioItem>
+          </DropdownMenu.RadioGroup>
+          <DropdownMenu.Separator />
+          <DropdownMenu.Label>Sidebar</DropdownMenu.Label>
+          <DropdownMenu.CheckboxItem
+            checked={gadgetsIaMenu.sidebarWorkspaceFolders}
+            onCheckedChange={gadgetsIaMenu.onSidebarWorkspaceFoldersChange}
+          >
+            Workspace folders (with apps)
+          </DropdownMenu.CheckboxItem>
+          <DropdownMenu.CheckboxItem
+            checked={gadgetsIaMenu.sidebarAppsDock}
+            onCheckedChange={gadgetsIaMenu.onSidebarAppsDockChange}
+          >
+            Apps dock
+          </DropdownMenu.CheckboxItem>
+          <DropdownMenu.CheckboxItem
+            checked={gadgetsIaMenu.sidebarPromoteApps}
+            onCheckedChange={gadgetsIaMenu.onSidebarPromoteAppsChange}
+          >
+            Promote Apps to top
+          </DropdownMenu.CheckboxItem>
+        </DropdownMenu.Submenu>
+      )}
       {feedbackPage && (
         <DropdownMenu.Item icon={Bug01Icon} onSelect={feedbackPage.onOpen} description={unseen > 0 ? `${unseen} with a new reply` : undefined}>
           Feedback
@@ -284,25 +418,72 @@ export const Sidebar = ({
         : undefined}
     </ConnectButton>
   )
-  const nav = (
-    <WorkspaceNav
-      key={collapsed ? 'rail' : 'list'}
-      pinned={pinned}
-      onReorderPinned={onReorderPinned}
-      selectedAppId={selectedAppId}
-      onSelectApp={onSelectApp}
-      workspaces={workspaces}
-      selectedWorkspaceId={selectedWorkspaceId}
-      onSelectWorkspace={onSelectWorkspace}
-      chats={chats}
-      selectedChatId={selectedChatId}
-      onSelectChat={onSelectChat}
-      actions={actions}
-      notice={notice}
-      empty={empty}
-      rail={collapsed}
-      fades={rows}
-    />
+  const nav = folderList
+    ? (
+        <WorkspaceFolderList
+          key={collapsed ? 'folders-rail' : 'folders-list'}
+          {...folderList}
+          selectedWorkspaceId={selectedWorkspaceId}
+          selectedChatId={selectedChatId}
+          selectedAppId={selectedAppId}
+          onSelectChat={(chat) => onSelectChat?.(chat)}
+          actions={actions}
+          notice={notice}
+          rail={collapsed}
+          fades={rows}
+        />
+      )
+    : (
+        <WorkspaceNav
+          key={collapsed ? 'rail' : 'list'}
+          pinned={appsDock && !collapsed ? pinned?.filter(({ kind }) => kind !== 'app') : pinned}
+          onReorderPinned={onReorderPinned}
+          selectedAppId={selectedAppId}
+          onSelectApp={onSelectApp}
+          workspaces={workspaces}
+          selectedWorkspaceId={selectedWorkspaceId}
+          onSelectWorkspace={onSelectWorkspace}
+          chats={chats}
+          selectedChatId={selectedChatId}
+          onSelectChat={onSelectChat}
+          actions={actions}
+          notice={notice}
+          empty={empty}
+          rail={collapsed}
+          fades={rows}
+        />
+      )
+
+  const pageNavRows = (
+    <NavRows>
+      {promoteApps
+        ? (
+            <>
+              <NavRow
+                icon={<AppWindowIcon />}
+                label="Apps"
+                aria-label={waitingLabel('Apps', waiting)}
+                current={library?.current}
+                onClick={library?.onOpen}
+                waiting={waiting}
+              />
+              <NavRow icon={<Folder02Icon />} label="Workspaces" current={workspacesPage?.current} onClick={workspacesPage?.onOpen} />
+            </>
+          )
+        : (
+            <>
+              <NavRow icon={<Folder02Icon />} label="Workspaces" current={workspacesPage?.current} onClick={workspacesPage?.onOpen} />
+              <NavRow
+                icon={<LibrariesIcon />}
+                label="Library"
+                aria-label={waitingLabel('Library', waiting)}
+                current={library?.current}
+                onClick={library?.onOpen}
+                waiting={waiting}
+              />
+            </>
+          )}
+    </NavRows>
   )
 
   if (rows && collapsed) {
@@ -312,13 +493,23 @@ export const Sidebar = ({
           <div className="flex flex-col gap-1.5">
             {home}
             {search}
+            {promoteApps && (
+              <>
+                {libraryButton}
+                {workspacesButton}
+              </>
+            )}
           </div>
           <RailDivider />
         </header>
         {nav}
         <footer className="mt-5 flex flex-col items-center gap-1.5">
-          {workspacesButton}
-          {libraryButton}
+          {!promoteApps && (
+            <>
+              {workspacesButton}
+              {libraryButton}
+            </>
+          )}
           <span className="relative flex">
             <Tooltip
               content={expiredConnections.length > 0 ? expiredConnectionsSummary(expiredConnections) : 'Connections'}
@@ -358,19 +549,11 @@ export const Sidebar = ({
           )}
         </header>
         {said}
+        {promoteApps && pageNavRows}
+        {appsDock && <AppsDock {...appsDock} />}
         {nav}
         <footer className="mt-0.5">
-          <NavRows>
-            <NavRow icon={<Folder02Icon />} label="Workspaces" current={workspacesPage?.current} onClick={workspacesPage?.onOpen} />
-            <NavRow
-              icon={<LibrariesIcon />}
-              label="Library"
-              aria-label={waitingLabel('Library', waiting)}
-              current={library?.current}
-              onClick={library?.onOpen}
-              waiting={waiting}
-            />
-          </NavRows>
+          {!promoteApps && pageNavRows}
           {/* The account is in from the edge as a row's circle is (`p-2`), so that it lines up with them; the connect button ends where the search button does, over it. */}
           <div className="flex items-center justify-between pt-2 pl-2">
             {account}
