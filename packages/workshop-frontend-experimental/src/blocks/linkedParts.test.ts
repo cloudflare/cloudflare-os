@@ -37,6 +37,17 @@ describe('sameThing', () => {
     expect(sameThing('https://drive.google.com/drive/folders/1bT9xK2mQv7LwZ4hN8sYcR3pJ6uA5eD0f', 'https://drive.google.com/drive/u/0/folders/1bT9xK2mQv7LwZ4hN8sYcR3pJ6uA5eD0f')).toBe(true)
   })
 
+  it('knows a Google Chat conversation or thread however its link was copied', () => {
+    // A connection says `room` and stops at the thread; a link copied from a message says which message, and `dm` in one.
+    expect(sameThing('https://chat.google.com/room/AAAA1234/TTT/MMM?cls=10', 'https://chat.google.com/room/AAAA1234/TTT')).toBe(true)
+    expect(sameThing('https://chat.google.com/dm/AAAA1234/TTT/TTT?cls=10', 'https://chat.google.com/room/AAAA1234/TTT')).toBe(true)
+    expect(sameThing('https://chat.google.com/dm/AAAA1234?cls=11', 'https://chat.google.com/room/AAAA1234')).toBe(true)
+    // Not another thread, nor the conversation a thread is in.
+    expect(sameThing('https://chat.google.com/room/AAAA1234/TTT/MMM', 'https://chat.google.com/room/AAAA1234/UUU')).toBe(false)
+    expect(sameThing('https://chat.google.com/room/AAAA1234/TTT', 'https://chat.google.com/room/AAAA1234')).toBe(false)
+    expect(sameThing('https://chat.google.com/room/AAAA1234', 'https://chat.google.com/room/BBBB5678')).toBe(false)
+  })
+
   it('knows nothing of what is not an address', () => {
     expect(sameThing('Photo album', 'Photo album')).toBe(false)
   })
@@ -52,6 +63,13 @@ describe('linkedParts', () => {
   it('draws a link and the connection made of it once, by its name, where the link was written', () => {
     expect(linkedParts([text(`remove slide 3 here: ${SLIDE} `), capsule('Photo album', FILE)])).toEqual([
       text('remove slide 3 here: '), { ...capsule('Photo album'), url: SLIDE },
+    ])
+  })
+
+  it('draws a link to a message in a chat and the thread connected for it once', () => {
+    const message = 'https://chat.google.com/room/AAAA1234/TTT/MMM?cls=10'
+    expect(linkedParts([text(`summarize ${message} `), capsule('Launch plans: are we ready?', 'https://chat.google.com/room/AAAA1234/TTT')])).toEqual([
+      text('summarize '), { ...capsule('Launch plans: are we ready?'), url: message },
     ])
   })
 

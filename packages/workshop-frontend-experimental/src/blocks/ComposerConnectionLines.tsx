@@ -23,7 +23,7 @@ export type ComposerConnection = {
   /** What it holds, in a line, as its service says: the start of a document, say. */
   snippet?: string
   service: { name: string; logoUrl?: string; color?: string; glyph?: ReactNode }
-  /** Still being made, from a link in the draft: the draft cannot go until it is. */
+  /** Still being made, from a link in the draft: a message sent meanwhile goes once it is. */
   pending?: boolean
   /** Why it could not be made: it does not go with the draft, and says so until taken off. */
   problem?: string

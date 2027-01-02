@@ -565,7 +565,11 @@ of another is not opened from nothing again, or the conversation's height would 
 
 A draft is only let go of once its message has gone: `Composer`'s `onSend` resolves to whether it
 did, and until then the draft and its files stay, dimmed and unsendable. One
-that did not go stays as it was, under why.
+that did not go stays as it was, under why. A message sent while a link in it is still being made a
+connection is taken at once and waits the same way (`Composer`'s `queued`), so nobody waits on a
+link to press Enter: it goes by itself with the connection once that is made, as the link it is
+where it could not be or its line is taken off meanwhile, and is a draft again where the link
+turns out to need the user's say first.
 
 A draft is kept on this device as it is written, so that a reload has it back (`Composer`'s
 `draftKey`; `prefs/keptDrafts.ts`, plain and tested): each chat's under its own key
