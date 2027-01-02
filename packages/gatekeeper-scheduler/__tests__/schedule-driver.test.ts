@@ -465,6 +465,7 @@ describe("ScheduleDriver", () => {
   });
 
   it("persists a stable logical run and retry deadline after callback failure", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const driver = testEnv.SCHEDULE_DRIVER.getByName("retry");
     const activationTime = Date.now();
     await testEnv.TEST_HOOKS.configure("callback-reject");
@@ -492,6 +493,9 @@ describe("ScheduleDriver", () => {
     });
     if (stored?.state.status !== "retrying") throw new Error("Expected retrying state");
     expect(stored.state.nextAttempt).toBeGreaterThan(Date.now());
+    expect(warn).toHaveBeenCalledWith(
+      expect.objectContaining({ event: "scheduler.callback.failed", errorName: "Error" }),
+    );
     expect(await driver.listWorkspace("workspace-a")).toEqual([
       expect.objectContaining({
         status: "active",
@@ -503,6 +507,7 @@ describe("ScheduleDriver", () => {
   });
 
   it("retries authorization with the same run ID and completes a one-shot", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const driver = testEnv.SCHEDULE_DRIVER.getByName("authorization-retry");
     const activationTime = Date.now();
     await testEnv.TEST_HOOKS.configure("authorization-reject");
@@ -523,6 +528,9 @@ describe("ScheduleDriver", () => {
 
     const retrying = await driver.getSchedule("workspace-a", "one-shot");
     expect(retrying?.state).toMatchObject({ status: "retrying", attempts: 1 });
+    expect(warn).toHaveBeenCalledWith(
+      expect.objectContaining({ event: "scheduler.authorization.failed" }),
+    );
     if (retrying?.state.status !== "retrying") throw new Error("Expected retrying state");
     const { runId } = retrying.state;
 

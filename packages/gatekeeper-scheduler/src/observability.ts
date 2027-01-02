@@ -13,6 +13,7 @@ export type SchedulerObservabilityFields = {
   backlogCount: number;
   startHookRejectedCount: number;
   vendorId: string;
+  errorName: string;
 };
 
 /** Ambient observability fields for one Scheduler operation. */
