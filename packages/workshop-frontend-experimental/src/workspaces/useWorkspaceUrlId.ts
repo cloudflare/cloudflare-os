@@ -33,11 +33,15 @@ const reasonOf = (error: unknown): 'gone' | 'refused' | 'unconfirmed' | undefine
  * with the one open that lets its holder in (`ShareLinkGate`), which is before this and
  * remembers what that says, so that this opens nothing after it. A failure is read again on
  * `retry`. One address for as long as it is mounted: what uses it is keyed by `urlId`.
+ *
+ * With `admit`, it is opened by `urlId` all the same where this browser knows which workspace it
+ * is: the viewer is not among those who build in it, and its link lets in only whoever opens it
+ * by its url id (`AuthenticatedApi.openWorkspace()`), which nothing on its pages does.
  */
-export const useWorkspaceUrlId = (urlId: string) => {
+export const useWorkspaceUrlId = (urlId: string, admit = false) => {
   const { api, reconnecting } = useApi()
   const [opened, setOpened] = useState<WorkspaceUrlIdState>()
-  const remembered = workspaceIdOf(urlId)
+  const remembered = admit ? undefined : workspaceIdOf(urlId)
   const known = remembered !== undefined || opened !== undefined
 
   useEffect(() => {

@@ -102,7 +102,6 @@ export const useLibraryActions = ({ read, outputHref, onOpenSettings, onDeleted 
           key={outputKey(sharing.output)}
           workspaceId={sharing.output.workspaceId}
           title={sharing.output.workspaceTitle || 'Workspace'}
-          page={new URL(outputHref(sharing.output), window.location.href).href}
           gadget={{ id: sharing.output.workpieceId, title: outputTitle(sharing.output) }}
           open={sharing.open}
           onOpenChange={(open) => setSharing((current) => current && { ...current, open })}

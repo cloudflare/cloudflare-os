@@ -9,7 +9,7 @@ import { settleRestart, type Harness, startHarness } from "../src/harness.js";
 import { mockChatCompletion } from "../src/mock-model.js";
 import { NetworkInterceptor } from "../src/network-interceptor.js";
 import {
-  connect, logIn, nextUsernames, signUp, stubFor, waitFor, WorkpieceRecorder,
+  connect, logIn, nextUsernames, signUp, stubFor, waitFor, WorkpieceRecorder, workspaceUrlId,
 } from "../src/rpc-client.js";
 
 let harness: Harness | undefined;
@@ -41,10 +41,10 @@ function usernames(...prefixes: string[]): string[] {
 }
 
 async function expectOpenDenied(
-    authenticated: RpcStub<AuthenticatedApi>, workspaceId: string, shareKey?: string): Promise<void> {
+    authenticated: RpcStub<AuthenticatedApi>, workspaceId: string): Promise<void> {
   let denied: unknown;
   try {
-    using _workspace = await authenticated.openWorkspace(workspaceId, shareKey);
+    using _workspace = await authenticated.openWorkspace(workspaceId);
   } catch (error) {
     denied = error;
   }
@@ -86,13 +86,17 @@ const affectedAccess = (affected: AffectedCollaborator[]) => affected
 const gadgetAccess = (...gadgetIds: WorkpieceId[]) =>
   ({ role: "use", gadgetIds: gadgetIds.toSorted((a, b) => a - b) });
 
+/** Expect `username` denied once a restart lands: opening the workspace, or with `gadgetUrlId`, the
+ * gadget link naming it. */
 async function expectOpenDeniedAfterRestart(
-    username: string, workspaceId: string, shareKey?: string): Promise<void> {
+    username: string, workspaceId: string, gadgetUrlId?: string): Promise<void> {
   const result = await waitFor("revoked workspace access after restart", async () => {
     try {
       return await withAuthenticated(username, async authenticated => {
         try {
-          using _workspace = await authenticated.openWorkspace(workspaceId, shareKey);
+          using _workspace = gadgetUrlId === undefined
+            ? await authenticated.openWorkspace(workspaceId)
+            : await authenticated.openGadget(gadgetUrlId);
         } catch (error) {
           return getOpenWorkspaceErrorCode(error) === OPEN_WORKSPACE_ERROR_CODES.workspaceAccessDenied
             ? { denied: true }
@@ -107,12 +111,15 @@ async function expectOpenDeniedAfterRestart(
   expect(result.denied).toBe(true);
 }
 
-async function listShareLinksAfterRestart(username: string, workspaceId: string) {
-  return waitFor("owner workspace after revocation restart", async () => {
+/** What `read` answers on the owner's workspace, reopened on a fresh connection, retrying while a
+ * restart lands. */
+async function ownerReadAfterRestart<T>(
+    username: string, workspaceId: string, read: (workspace: RpcStub<Overseer>) => Promise<T>) {
+  return waitFor("owner workspace after the restart", async () => {
     try {
       return await withAuthenticated(username, async authenticated => {
         using workspace = await authenticated.openWorkspace(workspaceId);
-        return workspace.listShareLinks();
+        return await read(workspace);
       });
     } catch {
       return null;
@@ -139,7 +146,7 @@ it.concurrent("grants and revokes a collaborator's access to one gadget", async 
 
     await expectOpenDenied(intruder, id);
 
-    const added = await workspace.addCollaborator(collaboratorName, { gadgetId }, "reviewer");
+    const added = await workspace.addCollaborator(collaboratorName, { gadgetId });
     expect(added).toMatchObject({
       profile: { id: collaboratorName },
       access: gadgetAccess(gadgetId),
@@ -291,11 +298,12 @@ it.concurrent("revoking one gadget removes only it from the collaborator's Outpu
   expect(reopened).toEqual({ role: "use", revoked: `No such gadget: ${defaultGadgetId}` });
 });
 
-it.concurrent("revokes every key and recipient of one gadget's share link", async () => {
+it.concurrent("a gadget's link admits anyone, records them as they open it, and off revokes them",
+    async () => {
   const [ownerName, firstName, secondName] = usernames("linkowner", "first", "second");
   if (!ownerName || !firstName || !secondName) throw new Error("Missing test username");
 
-  const { workspaceId, link, copied, affected } = await (async () => {
+  const { workspaceId, gadgetId, urlId, affected } = await (async () => {
     using ownerPublic = connect(requireHarness().url);
     using firstPublic = connect(requireHarness().url);
     using secondPublic = connect(requireHarness().url);
@@ -306,43 +314,188 @@ it.concurrent("revokes every key and recipient of one gadget's share link", asyn
     const id = await activate(workspace);
     using shared = await workspace.createGadget("Shared", undefined, "SHARED");
     using unshared = await workspace.createGadget("Unshared", undefined, "UNSHARED");
-    const gadgetId = await shared.getId();
+    const sharedId = await shared.getId();
     const unsharedId = await unshared.getId();
 
-    const shareLink = await workspace.createShareLink({ gadgetId }, "review link");
-    const copiedKey = await workspace.newShareLinkKey(shareLink.linkId);
-    expect(await workspace.listShareLinks()).toContainEqual(expect.objectContaining({
-      linkId: shareLink.linkId,
-      note: "review link",
-      role: "use",
-      gadgetId,
-    }));
+    expect(await workspace.setLinkPolicy({ gadgetId: sharedId }, "use", [])).toEqual([]);
+    expect(await workspace.listLinkPolicies()).toEqual([{
+      target: { gadgetId: sharedId }, access: "use",
+    }]);
 
-    using firstWorkspace = await first.openWorkspace(id, shareLink.key);
-    using secondWorkspace = await second.openWorkspace(id, copiedKey.key);
+    // The gadget's own link is the link: anyone signed in opens it, holding the one gadget. The
+    // workspace's URL opens nothing by the gadget's policy.
+    const urlId = await (async () => {
+      const workpieces = new WorkpieceRecorder();
+      using subscriber = stubFor(workpieces);
+      using _subscription = await workspace.subscribeToWorkpieces(subscriber);
+      await workpieces.loaded;
+      const summary = workpieces.summaries.get(sharedId);
+      if (summary?.type !== "gadget") throw new Error(`No gadget ${sharedId} is listed`);
+      return summary.urlId;
+    })();
+    await expectOpenDenied(first, id);
+    using firstWorkspace = await first.openGadget(urlId);
+    using secondWorkspace = await second.openGadget(urlId);
+    // Opening the link is what records them, before either gets the gadget.
+    const openers = [firstName, secondName].toSorted();
+    const recorded = (await workspace.listCollaborators())
+        .toSorted((a, b) => a.profile.id.localeCompare(b.profile.id));
+    expect(recorded).toEqual(openers.map(name => ({
+      profile: expect.objectContaining({ id: name }),
+      addedBy: [{ type: "link", role: "use", gadgetId: sharedId, created: expect.any(Date) }],
+      access: gadgetAccess(sharedId),
+    })));
+
+    // One gadget's link opens no other gadget.
     expect(await firstWorkspace.getMetadata()).toMatchObject({ role: "use" });
     expect(await secondWorkspace.getMetadata()).toMatchObject({ role: "use" });
-    // Redeeming the link grants its one gadget and nothing else in the workspace.
-    using _firstShared = await firstWorkspace.getGadget(gadgetId);
-    await expect(secondWorkspace.getGadget(unsharedId))
-        .rejects.toThrow(`No such gadget: ${unsharedId}`);
-    expect(affectedAccess(await workspace.previewRevokeShareLink(shareLink.linkId))).toEqual(
-        [firstName, secondName].toSorted().map(name =>
-          ({ id: name, oldAccess: gadgetAccess(gadgetId), newAccess: null })));
+    using _firstShared = await firstWorkspace.getGadget(sharedId);
+    await expect(secondWorkspace.getGadget(unsharedId)).rejects.toThrow();
+    using _secondShared = await secondWorkspace.getGadget(sharedId);
+
+    expect(affectedAccess(await workspace.previewSetLinkPolicy({ gadgetId: sharedId }, null)))
+        .toEqual(openers.map(name =>
+          ({ id: name, oldAccess: gadgetAccess(sharedId), newAccess: null })));
     return {
       workspaceId: id,
-      link: shareLink,
-      copied: copiedKey,
-      affected: await workspace.revokeShareLink(shareLink.linkId, []),
+      gadgetId: sharedId,
+      urlId,
+      affected: await workspace.setLinkPolicy({ gadgetId: sharedId }, null, []),
     };
   })();
 
-  expect(affected.map(user => user.profile.id).toSorted()).toEqual([firstName, secondName].toSorted());
+  const openers = [firstName, secondName].toSorted();
+  expect(affectedAccess(affected)).toEqual(openers.map(name =>
+    ({ id: name, oldAccess: gadgetAccess(gadgetId), newAccess: null })));
+  // The link that admitted them now admits neither, and the owner lists neither.
   await Promise.all([
-    expectOpenDeniedAfterRestart(firstName, workspaceId, link.key),
-    expectOpenDeniedAfterRestart(secondName, workspaceId, copied.key),
+    expectOpenDeniedAfterRestart(firstName, workspaceId, urlId),
+    expectOpenDeniedAfterRestart(secondName, workspaceId, urlId),
   ]);
-  expect(await listShareLinksAfterRestart(ownerName, workspaceId)).toEqual([]);
+  expect(await ownerReadAfterRestart(ownerName, workspaceId, async workspace => ({
+    policies: await workspace.listLinkPolicies(),
+    collaborators: await workspace.listCollaborators(),
+  }))).toEqual({ policies: [], collaborators: [] });
+
+  // Turning the policy on again admits neither until they reopen the link.
+  expect(await ownerReadAfterRestart(ownerName, workspaceId, async workspace => {
+    await workspace.setLinkPolicy({ gadgetId }, "use", []);
+    return await workspace.listCollaborators();
+  })).toEqual([]);
+});
+
+it.concurrent("turning the workspace's link off keeps only the joiners the sharer chooses",
+    async () => {
+  const [ownerName, bobName, carolName] = usernames("joinowner", "joinbob", "joincarol");
+  if (!ownerName || !bobName || !carolName) throw new Error("Missing test username");
+
+  const { workspaceId, affected } = await (async () => {
+    using ownerPublic = connect(requireHarness().url);
+    using bobPublic = connect(requireHarness().url);
+    using carolPublic = connect(requireHarness().url);
+    using owner = await signUp(ownerPublic, ownerName);
+    using bob = await signUp(bobPublic, bobName);
+    using carol = await signUp(carolPublic, carolName);
+    using workspace = await owner.newWorkspace();
+    const id = await activate(workspace);
+
+    await workspace.setLinkPolicy("workspace", "join", []);
+    // The workspace's link is its address by its url id. Its own id, which a gadget link's session
+    // is told too, admits no one.
+    const link = await workspaceUrlId(workspace);
+    await expectOpenDenied(bob, id);
+    for (const joiner of [bob, carol]) {
+      using joined = await joiner.openWorkspace(link);
+      expect(await joined.getMetadata()).toMatchObject({ role: "build" });
+    }
+    const joinedVia = (await workspace.listCollaborators())
+        .map(({ profile, addedBy }) => ({ id: profile.id, via: addedBy.map(edge => edge.type) }))
+        .toSorted((a, b) => a.id.localeCompare(b.id));
+    expect(joinedVia).toEqual(
+        [bobName, carolName].toSorted().map(name => ({ id: name, via: ["link"] })));
+
+    const lost = [bobName, carolName].toSorted()
+        .map(name => ({ id: name, oldAccess: { role: "build" }, newAccess: null }));
+    expect(affectedAccess(await workspace.previewSetLinkPolicy("workspace", null))).toEqual(lost);
+    return {
+      workspaceId: id,
+      affected: await workspace.setLinkPolicy("workspace", null, [carolName]),
+    };
+  })();
+
+  expect(affectedAccess(affected))
+      .toEqual([{ id: bobName, oldAccess: { role: "build" }, newAccess: null }]);
+  await expectOpenDeniedAfterRestart(bobName, workspaceId);
+  await settleRestart();
+  // Carol kept what the link gave her, as the owner's invitation: the link's edge is gone.
+  const kept = await ownerReadAfterRestart(ownerName, workspaceId, async workspace => ({
+    policies: await workspace.listLinkPolicies(),
+    collaborators: await workspace.listCollaborators(),
+  }));
+  expect(kept).toEqual({
+    policies: [],
+    collaborators: [{
+      profile: expect.objectContaining({ id: carolName }),
+      addedBy: [expect.objectContaining({ type: "user", sharer: ownerName, role: "build" })],
+      access: { role: "build" },
+    }],
+  });
+  await withAuthenticated(carolName, async carol => {
+    using carolWorkspace = await carol.openWorkspace(workspaceId);
+    expect(await carolWorkspace.getMetadata()).toMatchObject({ role: "build" });
+  });
+});
+
+it.concurrent("turning the workspace's link off cuts off whom a joiner invited, unless kept",
+    async () => {
+  const [ownerName, bobName, carolName, daveName] =
+      usernames("cascadeowner", "cascadebob", "cascadecarol", "cascadedave");
+  if (!ownerName || !bobName || !carolName || !daveName) throw new Error("Missing test username");
+
+  const { workspaceId, affected } = await (async () => {
+    using ownerPublic = connect(requireHarness().url);
+    using bobPublic = connect(requireHarness().url);
+    using owner = await signUp(ownerPublic, ownerName);
+    using bob = await signUp(bobPublic, bobName);
+    for (const name of [carolName, daveName]) {
+      using publicApi = connect(requireHarness().url);
+      using _signedUp = await signUp(publicApi, name);
+    }
+    using workspace = await owner.newWorkspace();
+    const id = await activate(workspace);
+
+    // Bob joins through the link and invites Carol and Dave himself.
+    await workspace.setLinkPolicy("workspace", "join", []);
+    {
+      using bobWorkspace = await bob.openWorkspace(await workspaceUrlId(workspace));
+      for (const name of [carolName, daveName]) {
+        expect(await bobWorkspace.addCollaborator(name, "workspace")).toMatchObject({
+          addedBy: [expect.objectContaining({ type: "user", sharer: bobName })],
+        });
+      }
+    }
+
+    const everyone = [bobName, carolName, daveName].toSorted()
+        .map(name => ({ id: name, oldAccess: { role: "build" }, newAccess: null }));
+    expect(affectedAccess(await workspace.previewSetLinkPolicy("workspace", null)))
+        .toEqual(everyone);
+    return {
+      workspaceId: id,
+      affected: await workspace.setLinkPolicy("workspace", null, [daveName]),
+    };
+  })();
+
+  expect(affectedAccess(affected)).toEqual([bobName, carolName].toSorted()
+      .map(name => ({ id: name, oldAccess: { role: "build" }, newAccess: null })));
+  await Promise.all([
+    expectOpenDeniedAfterRestart(bobName, workspaceId),
+    expectOpenDeniedAfterRestart(carolName, workspaceId),
+  ]);
+  await settleRestart();
+  await withAuthenticated(daveName, async dave => {
+    using daveWorkspace = await dave.openWorkspace(workspaceId);
+    expect(await daveWorkspace.getMetadata()).toMatchObject({ role: "build" });
+  });
 });
 
 it.concurrent("removing a sharer keeps or drops the people they shared with", async () => {

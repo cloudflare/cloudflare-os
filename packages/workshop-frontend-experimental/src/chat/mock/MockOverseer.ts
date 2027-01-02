@@ -23,6 +23,7 @@ import {
   type PreApprovableAction,
   type PresenceSubscriber,
   type SlashCommandRequest,
+  type ShareLinkInfo,
   type TreeNode,
   type UnreadStateSubscriber,
   type UnreadThread,
@@ -628,12 +629,17 @@ export class MockOverseer {
     return { [Symbol.dispose]() {} }
   }
 
-  /** Everyone with access but the owner: whoever else is there, each let in by the owner to edit. */
+  /** Everyone with access but the owner: whoever else is there, each invited by the owner to edit. */
   async listCollaborators(): Promise<CollaboratorInfo[]> {
     const owner = this.#owner ?? VIEWER
     return [VIEWER, ...COLLABORATORS]
       .filter(({ id }) => id !== owner.id)
-      .map((profile) => ({ profile, addedBy: [{ type: 'user', sharer: owner.id, created: new Date(0) }], access: { role: 'build' } }))
+      .map((profile) => ({ profile, addedBy: [{ type: 'user', sharer: owner.id, role: 'build', created: new Date(0) }], access: { role: 'build' } }))
+  }
+
+  /** No share link made before link policies: everyone here was invited. */
+  async listShareLinks(): Promise<ShareLinkInfo[]> {
+    return []
   }
 
   /** Set once the workspace has deleted itself, which takes it out of the list. */

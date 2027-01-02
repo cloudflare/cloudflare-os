@@ -22,7 +22,8 @@ import {
   type AdminObserver, type AdminPendingChange, type AdminWorkspaceAccess,
   type AdminWorkspaceMethod, type AdminWorkspaceView, type AiChatAuthorInfo,
   type BlueprintGadgetSummary, type ChatAttachmentInfo, type ChatGadgetPin,
-  type FeedbackReportContext, type ObserverBindingNeed, type Overseer, type ShareLinkInfo,
+  type FeedbackReportContext, type LinkPolicyInfo, type ObserverBindingNeed, type Overseer,
+  type ShareLinkInfo,
 } from "@gadgets/workshop-shared/api";
 import { diffFiles, type CodeChange, type CodeContent } from "@gadgets/workshop-shared/code-change";
 import type { OverseerDurableObject } from "../src/overseer.js";
@@ -94,6 +95,7 @@ const LEGACY_ATTACHMENT_BYTES = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x00, 0x
 const OWNER_LINK_ID = "a1".repeat(32);
 const BOB_LINK_ID = "b2".repeat(32);
 const STRANGER_LINK_ID = "c3".repeat(32);
+
 // The blueprint the seed publishes from its gadget.
 const BLUEPRINT_ID = "published-blueprint";
 
@@ -285,8 +287,8 @@ async function seed(ws: Workspace): Promise<void> {
   seedSharing(ws);
 }
 
-// Shares the workspace: a collaborator who holds an observer record, three share links, an
-// auto-approval rule and a published blueprint.
+// Shares the workspace: a collaborator who holds an observer record, three share links, two link
+// policies (the workspace's and the gadget's), an auto-approval rule and a published blueprint.
 function seedSharing(ws: Workspace): void {
   let storage = ws.impl.storage;
   storage.collaborators.put({
@@ -308,6 +310,9 @@ function seedSharing(ws: Workspace): void {
   });
   // A link from before links had roles, by someone the workspace keeps no profile for.
   storage.shareKeys.put({ id: STRANGER_LINK_ID, created: new Date(3000), createdBy: STRANGER_ID });
+
+  storage.linkPolicies.put({ target: "workspace", access: "join" });
+  storage.linkPolicies.put({ target: { gadgetId: ws.gadgetId }, access: "use" });
 
   // A rule for a kind no seeded action is of, so it applies to none of them.
   storage.autoApproveTags.put({
@@ -335,20 +340,36 @@ function seededObservers(): AdminObserver[] {
   }];
 }
 
+// The seed's link policies as a view lists them, by target (see byTarget).
+function seededLinkPolicies(ws: Workspace): LinkPolicyInfo[] {
+  return byTarget([
+    { target: "workspace", access: "join" },
+    { target: { gadgetId: ws.gadgetId }, access: "use" },
+  ]);
+}
+
+// `policies` in the order of their targets, so that a comparison ignores the order they are
+// stored in.
+function byTarget(policies: LinkPolicyInfo[]): LinkPolicyInfo[] {
+  let key = ({ target }: LinkPolicyInfo) => target === "workspace" ? target : String(target.gadgetId);
+  return policies.toSorted((a, b) => key(a).localeCompare(key(b)));
+}
+
 // The seed's share links as a view lists them, each with its creator resolved.
 function seededShareLinks(ws: Workspace): ShareLinkInfo[] {
   return [
     {
       linkId: OWNER_LINK_ID, note: "For the team", created: new Date(1000), createdBy: OWNER,
+      grant: "workspace", role: "build",
+    },
+    {
+      linkId: BOB_LINK_ID, note: "Demo", created: new Date(2000), createdBy: BOB,
+      grant: { gadgets: [{ id: ws.gadgetId, title: "Notes" }] }, role: "use", gadgetId: ws.gadgetId,
+    },
+    {
+      linkId: STRANGER_LINK_ID, created: new Date(3000),
+      createdBy: { type: "user", id: STRANGER_ID, name: STRANGER_ID }, grant: "workspace",
       role: "build",
-    },
-    {
-      linkId: BOB_LINK_ID, note: "Demo", created: new Date(2000), createdBy: BOB, role: "use",
-      gadgetId: ws.gadgetId,
-    },
-    {
-      linkId: STRANGER_LINK_ID, note: undefined, created: new Date(3000),
-      createdBy: { type: "user", id: STRANGER_ID, name: STRANGER_ID }, role: "build",
     },
   ];
 }
@@ -711,6 +732,7 @@ async function everyAnswer(ws: Workspace, view: AdminWorkspaceView) {
     listGatekeepers: await view.listGatekeepers(),
     listObservers: await view.listObservers(),
     listObserverRequirements: await view.listObserverRequirements("workspace"),
+    listLinkPolicies: await view.listLinkPolicies(),
     listShareLinks: await view.listShareLinks(),
     listAutoApprovals: await view.listAutoApprovals(),
     listBlueprints: await view.listBlueprints(),
@@ -800,6 +822,7 @@ describe("a metadata view", () => {
     await view.listObservers();
     await view.listObserverRequirements("workspace");
     await view.listObserverRequirements({ gadgetId: ws.gadgetId });
+    await view.listLinkPolicies();
     await view.listShareLinks();
     await view.listAutoApprovals();
     await view.listBlueprints();
@@ -832,6 +855,7 @@ describe("a metadata view", () => {
       ["listObservers", {}, "metadata", undefined],
       ["listObserverRequirements", { grant: "workspace" }, "metadata", undefined],
       ["listObserverRequirements", { gadgetId: ws.gadgetId }, "metadata", undefined],
+      ["listLinkPolicies", {}, "metadata", undefined],
       ["listShareLinks", {}, "metadata", undefined],
       ["listAutoApprovals", {}, "metadata", undefined],
       ["listBlueprints", {}, "metadata", undefined],
@@ -862,8 +886,8 @@ describe("a metadata view", () => {
         state.storage.sql.exec<{ kind: string; method: string; exposed: string | null }>(
             `SELECT kind, json_extract(record, '$.method') AS method, exposed FROM admin_audit
              WHERE workspace_id = ? ORDER BY seq`, ws.id).toArray());
-    // The open and one call of each of the seventeen methods, in the audit's order.
-    expect(rows).toHaveLength(18);
+    // The open and one call of each of the eighteen methods, in the audit's order.
+    expect(rows).toHaveLength(19);
     expect(rows).toStrictEqual(NON_CONTENT_METHODS.map(
         method => ({ kind: "workspace", method, exposed: "metadata" })));
   }));
@@ -874,8 +898,8 @@ describe("a metadata view", () => {
     expect(view).toBeInstanceOf(RpcTarget);
     expect(rpcSurface(view)).toStrictEqual(
         new Set(ADMIN_WORKSPACE_METHODS.filter(method => method !== "inspectWorkspace")));
-    // The open and twenty-two view methods.
-    expect(ADMIN_WORKSPACE_METHODS).toHaveLength(23);
+    // The open and twenty-three view methods.
+    expect(ADMIN_WORKSPACE_METHODS).toHaveLength(24);
     for (let name of [
       "getChat", "readChatAttachment", "readFile", "readFileAtCommit", "readPendingFile",
     ]) {
@@ -1008,6 +1032,7 @@ describe("a metadata view", () => {
     // Whole answers again: an observer's stored record also holds the id connections know them
     // by.
     expect(answers.listObservers).toStrictEqual(seededObservers());
+    expect(byTarget(answers.listLinkPolicies)).toStrictEqual(seededLinkPolicies(ws));
     expect(answers.listShareLinks).toStrictEqual(seededShareLinks(ws));
     expect(answers.listAutoApprovals).toStrictEqual(seededAutoApprovals());
     // A blueprint keeps its title, description, version and date, without the id that is a link
@@ -1106,6 +1131,7 @@ describe("an inspection", () => {
     await view.listObserverRequirements({ gadgetId: ws.gadgetId });
     // Asks the owner's account, since the owner created a link, and still writes nothing.
     expect(answers.listShareLinks).toHaveLength(3);
+    expect(answers.listLinkPolicies).toHaveLength(2);
 
     // The five content reads, under the grant, through a view opened for content: each attachment
     // from wherever the workspace stores it, read to its end, and a file of the worktree chat,
@@ -1906,7 +1932,7 @@ describe("a chat's pending changes", () => {
 });
 
 describe("sharing reads", () => {
-  it("list observers, requirements, share links and rules whole, and blueprints without ids",
+  it("list observers, requirements, link policies and rules whole, and blueprints without ids",
       () => withWorkspace(async ws => {
     let storage = ws.impl.storage;
     // Three more observers, each record with every field it stores. Carol's is reserved: her
@@ -1960,7 +1986,9 @@ describe("sharing reads", () => {
         .toStrictEqual([REPO_REQUIREMENT, LIBRARY_REQUIREMENT]);
     expect(await view.listObserverRequirements({ gadgetId: ws.gadgetId }))
         .toStrictEqual([REPO_GADGET_REQUIREMENT]);
-    // Each link with its note, role and creator (the owner's profile, the collaborator's, and
+    // Each policy with its target and access.
+    expect(byTarget(await view.listLinkPolicies())).toStrictEqual(seededLinkPolicies(ws));
+    // Each link with its note, grant and creator (the owner's profile, the collaborator's, and
     // one made of an id), under its id: a link's record holds no key.
     expect(await view.listShareLinks()).toStrictEqual(seededShareLinks(ws));
     expect(await view.listAutoApprovals()).toStrictEqual(seededAutoApprovals());
@@ -1989,6 +2017,27 @@ describe("sharing reads", () => {
     });
   }));
 
+  it("list only the policies of targets that can be shared, as the workspace's members are listed them",
+      () => withWorkspace(async ws => {
+    let impl = ws.impl;
+    let storage = impl.storage;
+    let board = impl.createGadget("Board", "BOARD", undefined, undefined, undefined, ws.commitId);
+    // Two gadgets that can't be shared: one still provisional to a chat, and one removed.
+    let pending = impl.createGadget("Sketch", "SKETCH", IDLE_CHAT_ID);
+    let removedId = impl.allocateWorkpieceId();
+    for (let gadgetId of [board.id, pending.id, removedId]) {
+      storage.linkPolicies.put({ target: { gadgetId }, access: "use" });
+    }
+
+    let view = await open(ws);
+    let policies = byTarget(await view.listLinkPolicies());
+    expect(policies).toStrictEqual(byTarget([
+      ...seededLinkPolicies(ws), { target: { gadgetId: board.id }, access: "use" },
+    ]));
+    // What a member's session lists.
+    expect(policies).toStrictEqual(byTarget((await impl.getSharingManager()).listLinkPolicies()));
+  }));
+
   it("list the gadgets of a link to several, as the workspace's members are listed them",
       () => withWorkspace(async ws => {
     let impl = ws.impl;
@@ -2009,16 +2058,35 @@ describe("sharing reads", () => {
 
     let view = await open(ws);
     let links = await view.listShareLinks();
-    let frozen = links.at(-1)!;
     expect(links).toStrictEqual([...seededShareLinks(ws), {
-      linkId, note: "Everything", created: new Date(4000), createdBy: BOB, role: "use",
+      linkId, note: "Everything", created: new Date(4000), createdBy: BOB,
+      grant: { gadgets: [{ id: ws.gadgetId, title: "Notes" }, { id: board.id, title: "Board" }] },
+      role: "use",
       gadgets: [{ id: ws.gadgetId, title: "Notes" }, { id: board.id, title: "Board" }],
     }]);
-    expect(frozen).not.toHaveProperty("gadgetId");
     // A link is listed under its id, and no answer holds the hash of a key copied from it.
     expect(JSON.stringify(links)).not.toContain(copiedKeyHash);
     // What a member's session lists, which reads the owner's profile from their account.
     expect(links).toStrictEqual(await impl.shareLinkInfos(() => impl.users.get().whoami()));
+  }));
+
+  it("list a link's gadgets as they stand once the owner's profile has been read",
+      () => withWorkspace(async ws => {
+    let impl = ws.impl;
+    let board = impl.createGadget("Board", "BOARD", undefined, undefined, undefined, ws.commitId);
+    let linkId = "e5".repeat(32);
+    impl.storage.shareKeys.put({
+      id: linkId, created: new Date(4000), createdBy: BOB.id, role: "use",
+      gadgetIds: [ws.gadgetId, board.id],
+    });
+
+    // A gadget is deleted while the owner's account is asked, as a seeded link of theirs requires.
+    let links = await impl.shareLinkInfos(async () => {
+      impl.storage.gadgets.delete(board.id);
+      return OWNER;
+    });
+    expect(links.find(link => link.linkId === linkId)?.grant)
+        .toStrictEqual({ gadgets: [{ id: ws.gadgetId, title: "Notes" }] });
   }));
 
   it("ask the owner's account for a share link's creator only when the owner created one",
@@ -2075,6 +2143,7 @@ describe("sharing reads", () => {
     await view.listObservers();
     await view.listObserverRequirements("workspace");
     await view.listObserverRequirements({ gadgetId: ws.gadgetId });
+    await view.listLinkPolicies();
     await view.listShareLinks();
     await view.listAutoApprovals();
     await view.listBlueprints();
@@ -2250,6 +2319,7 @@ describe("a content view", () => {
     await view.listPendingChanges(DRAFT_CHAT_ID);
     await view.listObservers();
     await view.listObserverRequirements("workspace");
+    await view.listLinkPolicies();
     await view.listShareLinks();
     await view.listAutoApprovals();
     await view.getDiagnostics();

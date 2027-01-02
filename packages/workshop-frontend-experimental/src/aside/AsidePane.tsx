@@ -216,8 +216,6 @@ export const AsidePane = (props: AsidePaneProps) => {
   useDocumentTitle(props.placement === 'page' ? (viewingCode ? `Code · ${title}` : title) : undefined)
 
   // Whoever builds in its workspace can invite people to a gadget, or make a template from it.
-  // Its link is to the gadget alone (`sharedPage`), which the address it is given here only
-  // says where to find.
   const [inviting, setInviting] = useState(false)
   const [creating, setCreating] = useState<boolean>()
   // How copying the template's link last went, for a moment: the Share button says so.
@@ -251,7 +249,6 @@ export const AsidePane = (props: AsidePaneProps) => {
         <ShareWorkspaceDialog
           workspaceId={builds.output.workspaceId}
           title={builds.workspace.title || 'Workspace'}
-          page={link}
           gadget={{ id: builds.output.workpieceId, title }}
           open={inviting}
           onOpenChange={setInviting}

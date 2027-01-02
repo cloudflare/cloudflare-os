@@ -546,22 +546,7 @@ html {
   animation: share-expand-in 0.18s var(--ease-out) both;
 }
 
-/* Opacity-only entrance: used where the element must not move layout (e.g. the link composer
-   swapping in place of the create trigger). */
-@keyframes share-fade-in {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
-  }
-}
-
-.share-fade-in {
-  animation: share-fade-in 0.16s var(--ease-out) both;
-}
-
-/* Newly added people / link rows briefly flash to confirm they landed. */
+/* Newly added or changed people rows briefly flash to confirm they landed. */
 @keyframes share-row-land {
   0%,
   20% {
@@ -609,7 +594,6 @@ html {
 @media (prefers-reduced-motion: reduce) {
   .share-confirm-in,
   .share-expand-in,
-  .share-fade-in,
   .share-row-land,
   .presence-pop-in,
   .presence-pop-out {

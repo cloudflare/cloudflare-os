@@ -445,8 +445,8 @@ describe("view calls", () => {
   it("classifies every recorded method, the open as one that answers with metadata alone", () => {
     expect(Object.keys(ADMIN_METHOD_ANSWERS).toSorted())
         .toStrictEqual([...ADMIN_WORKSPACE_METHODS].toSorted());
-    // The open and the twenty-two view methods.
-    expect(Object.keys(ADMIN_METHOD_ANSWERS)).toHaveLength(23);
+    // The open and the twenty-three view methods.
+    expect(Object.keys(ADMIN_METHOD_ANSWERS)).toHaveLength(24);
     for (let method of ADMIN_WORKSPACE_METHODS) {
       expect(["metadata", "mixed", "content"], method).toContain(ADMIN_METHOD_ANSWERS[method]);
     }

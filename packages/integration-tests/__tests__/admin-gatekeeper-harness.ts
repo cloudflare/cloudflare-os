@@ -332,20 +332,19 @@ export async function connectionKinds(admin: RpcStub<AdminApi>, workspaceId: str
 }
 
 /**
- * Opens `workspaceId` as `user`, redeeming `shareKey` when given, and answering the observer step
- * with `accountId` when given: with none, an open that reaches that step fails there. The caller
- * disposes the workspace.
+ * Opens `workspaceId` as `user`, answering the observer step with `accountId` when given: with
+ * none, an open that reaches that step fails there. The caller disposes the workspace.
  */
 export async function openAs(
     suite: Suite, user: SuiteUser, workspaceId: string,
-    options: { shareKey?: string; accountId?: number } = {}): Promise<RpcStub<Overseer>> {
+    options: { accountId?: number } = {}): Promise<RpcStub<Overseer>> {
   const recorder = new ObserverConfigRecorder();
   if (options.accountId !== undefined) {
     recorder.alwaysChoose(options.accountId, MAX_OBSERVER_PROMPTS);
   }
   using callback = stubFor(recorder);
   const api = await reconnect(suite, user);
-  return await api.openWorkspace(workspaceId, options.shareKey, callback);
+  return await api.openWorkspace(workspaceId, undefined, callback);
 }
 
 /**
@@ -354,7 +353,7 @@ export async function openAs(
  */
 export async function opening(
     suite: Suite, user: SuiteUser, workspaceId: string,
-    options: { shareKey?: string; accountId?: number } = {}): Promise<string> {
+    options: { accountId?: number } = {}): Promise<string> {
   try {
     (await openAs(suite, user, workspaceId, options))[Symbol.dispose]();
     return "opened";

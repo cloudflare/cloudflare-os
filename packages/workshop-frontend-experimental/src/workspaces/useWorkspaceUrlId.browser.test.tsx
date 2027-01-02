@@ -29,8 +29,8 @@ afterEach(() => {
   container.remove()
 })
 
-const Probe = ({ urlId, onDrawn }: { urlId: string; onDrawn: typeof drawn }) => {
-  const found = useWorkspaceUrlId(urlId)
+const Probe = ({ urlId, admit, onDrawn }: { urlId: string; admit: boolean; onDrawn: typeof drawn }) => {
+  const found = useWorkspaceUrlId(urlId, admit)
   onDrawn(found.retry)
   return <output>{JSON.stringify(found.state)}</output>
 }
@@ -44,12 +44,14 @@ const sessionOf = (id: string, disposed = vi.fn<() => void>()) => ({ getMetadata
 // An address that finds nothing, as one only just made does for a moment.
 const unfound = () => ({ getMetadata: () => Promise.reject(createOpenWorkspaceError(OPEN_WORKSPACE_ERROR_CODES.workspaceNotFound)), [Symbol.dispose]: () => {} })
 
-// An API that opens each of `sessions` in turn, on a page whose address names its workspace by `urlId`.
-const mount = async (urlId: string, ...sessions: object[]) => {
+// An API that opens each of `sessions` in turn, on a page whose address names its workspace by a
+// url id: `page`, or `page.admit` where the viewer is to be let in to one this browser knows.
+const mount = async (page: string | { admit: string }, ...sessions: object[]) => {
+  const [urlId, admit] = typeof page === 'string' ? [page, false] : [page.admit, true]
   const openWorkspace = vi.fn<(id: string, key?: string) => object>()
   for (const session of sessions) openWorkspace.mockReturnValueOnce(session)
   const session = { api: { openWorkspace }, user: { type: 'user', id: 'u1', name: 'U' }, userChanged: () => {}, reconnecting: false } as unknown as ApiSession
-  await act(async () => root.render(<ApiContext value={session}><Probe urlId={urlId} onDrawn={drawn} /></ApiContext>))
+  await act(async () => root.render(<ApiContext value={session}><Probe urlId={urlId} admit={admit} onDrawn={drawn} /></ApiContext>))
   return openWorkspace
 }
 
@@ -80,5 +82,17 @@ describe('a workspace’s page whose address names it by a url id this browser i
     const openWorkspace = await mount(urlId)
     expect(seen()).toEqual({ status: 'found', workspaceId: id })
     expect(openWorkspace).not.toHaveBeenCalled()
+  })
+
+  it('opens one this browser knows by its url id all the same to let the viewer in, as its link lets in only whoever opens it so', async () => {
+    const [id, urlId] = [hex(64), hex(32)]
+    rememberWorkspaceUrlId(id, urlId)
+    const refused = { getMetadata: () => Promise.reject(createOpenWorkspaceError(OPEN_WORKSPACE_ERROR_CODES.workspaceAccessDenied)), [Symbol.dispose]: () => {} }
+    const openWorkspace = await mount({ admit: urlId }, refused, sessionOf(id))
+    expect(openWorkspace).toHaveBeenCalledExactlyOnceWith(urlId)
+    expect(seen()).toMatchObject({ status: 'failed', reason: 'refused' })
+    await act(async () => retry())
+    expect(seen()).toEqual({ status: 'found', workspaceId: id })
+    expect(openWorkspace).toHaveBeenCalledTimes(2)
   })
 })

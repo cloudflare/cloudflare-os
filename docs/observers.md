@@ -56,9 +56,9 @@ data. An action whose description is not complete (`ActionDescription.descriptio
 is accepted and flagged to the approver; only git pushes are refused. Its coverage rests on admission: nobody can open the workspace without being verified
 against the producing gatekeeper, and anything that widens what they must be verified against
 restarts every live session. An observation that also carries **`ownerInvitesOnly`** sets that
-flag on the workspace: from then on only direct grants from the owner count, so share links admit
-nobody, people who joined through a link or another collaborator lose access, and only the owner
-can add collaborators; see `sharing.md`, "`ownerInvitesOnly`".)
+flag on the workspace: from then on only direct grants from the owner count, so link policies are
+off and share links admit nobody, people who joined through a link or another collaborator lose
+access, and only the owner can add collaborators; see `sharing.md`, "`ownerInvitesOnly`".)
 
 The check works as follows:
 
@@ -226,9 +226,9 @@ exists. What stands in for the owner's knowledge there:
 | Authorization gate shared by `open()` and resumed agent turns | `overseer.ts` `authorizeCollaborator()` |
 | Session restart when verification scope widens | `overseer.ts` (`#restartIfSessionsAffected`, `joinSession`, `scheduleAccessRestart`) |
 | Server `openWorkspace` path | `packages/workshop-backend/src/server.ts` |
-| Access resolution / permission graph | `packages/workshop-backend/src/sharing.ts` (`getEffectiveAccess`, `computeEffectiveAccess`) |
+| Access resolution / permission graph and link policies | `packages/workshop-backend/src/sharing.ts` (`getEffectiveAccess`, `recordLinkAdmission`, `computeEffectiveAccess`) |
 | `containsRestrictedData` enforcement | `overseer.ts` (`authorizeObservation` sets `containsRestrictedData`; `authorizeFetch`, `submitAction`) |
-| `ownerInvitesOnly` enforcement | `overseer.ts` (`authorizeObservation` sets `ownerInvitesOnly` and restarts the workspace if anyone lost access); `sharing.ts` (`computeEffectiveAccess` counts only direct owner grants; the `ownerInvitesOnly` hook in `redeemShareKey`, `addCollaborator`, `createShareLink`, `newShareLinkKey`) |
+| `ownerInvitesOnly` enforcement | `overseer.ts` (`authorizeObservation` sets `ownerInvitesOnly` and restarts the workspace if anyone lost access); `sharing.ts` (`computeEffectiveAccess` counts only direct owner grants, `listLinkPolicies` returns none; the `ownerInvitesOnly` hook in `redeemShareKey`, `addCollaborator`, `changeCollaboratorAccess`, `newShareLinkKey`, `setLinkPolicy`, `recordLinkAdmission`) |
 | Observation recording | `overseer.ts` `authorizeObservation()`; `ApprovalQueueImpl` |
 | Gatekeeper storage record | `overseer-storage.ts` `GatekeeperRecord` (has `creationSpec.vendorId`) |
 | `GatekeeperCreationSpec` | `packages/workshop-shared/src/api.ts` |
@@ -621,7 +621,7 @@ awaits leave the input gate open: `enableHookRecord` re-reads the hook and its c
 `controller.enable()` resolves — refusing, with a best-effort compensating disable, when either
 was deleted meanwhile, since re-putting the captured record would resurrect an enabled hook the
 widening detector can't even see — and `disableHook` likewise re-reads rather than re-putting a
-deleted record back as a zombie.) Role *rises* (`addCollaborator`, share-key redemption) are
+deleted record back as a zombie.) Role *rises* (`addCollaborator`, share-key redemption, a link admission) are
 deliberately not triggers
 either — a live session's capability set is fixed at open, so raising someone's graph role does
 not widen the session they already hold.
@@ -763,7 +763,7 @@ Persisting the observation record itself is unchanged; we only gate it.
 ### Step 6 — Overseer: remove observers on sharing changes
 
 When sharing changes, configured observers who lose access must be torn down. In the overseer
-methods wrapping `SharingManager` mutations (`removeCollaborator`, `revokeShareLink`, and role
+methods wrapping `SharingManager` mutations (`removeCollaborator`, `revokeShareLink`, `setLinkPolicy`, `changeCollaboratorAccess`, and role
 downgrades — see the matching methods on `OverseerClientInterface` and `SharingManager`):
 
 - The **session-severing restart is scheduled first**, in the same synchronous step as the sharing

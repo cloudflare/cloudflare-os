@@ -53,7 +53,6 @@ import { BillingAccountPrompt } from '@/settings/BillingAccountPrompt'
 import { OnboardingGate } from '@/settings/OnboardingGate'
 import { appNavId, appOfNavId, FIRST_SECTION, isSettingsSection, settingsNavGroups } from '@/settings/settingsSections'
 import { useOwnAvatar } from '@/settings/useOwnAvatar'
-import { ShareLinkGate } from '@/workspaces/ShareLinkGate'
 import { useSetWorkspaceMuted, useSetWorkspacePinned, useWorkspaces } from '@/workspaces/WorkspacesContext'
 import { WorkspacesProvider } from '@/workspaces/WorkspacesProvider'
 import { recentChatKey } from '@/workspaces/recentChats'
@@ -65,11 +64,14 @@ import { RecentChatsProvider } from '@/workspaces/RecentChatsProvider'
 import { useLiveWorkspace } from '@/workspaces/useLiveWorkspace'
 import { useRecordVisit } from '@/workspaces/useFrequentVisits'
 import { useWorkspaceAddress } from '@/workspaces/useWorkspaceAddress'
+import { useLetIn } from '@/workspaces/useLetIn'
 import { WorkspaceUrlIdPage } from '@/workspaces/WorkspaceUrlIdPage'
+import { workspaceAddressOf } from '@/workspaces/workspaceUrlIds'
 import { useWorkspaceLooks } from '@/workspaces/useWorkspaceLooks'
 import { workspaceLabel } from '@/workspaces/workspaceLabel'
 import { chatTitle } from '@/workspaces/chatList'
 import { chatsPaused, joinedWorkspaces, workspaceTitle } from '@/workspaces/workspaceList'
+import { ShareLinkGate } from '@/workspaces/ShareLinkGate'
 import { ObserverAccessProvider, usePageAccessQuestion } from '@/connections/ObserverAccessProvider'
 import { sidebarConnections } from '@/connections/sidebarConnections'
 import { useExpiredAccounts } from '@/connections/useExpiredAccounts'
@@ -174,8 +176,15 @@ const AppFrame = () => {
   // this browser is yet to learn (`workspaceUrlIds`), as a link followed for the first time has:
   // that is no workspace the frame knows, so nothing of its pages is laid out, and nothing is read
   // or kept by it, until what is shown in the page's place has found which it is and come back
-  // by its id (`WorkspaceUrlIdPage`).
-  const unresolved = addressedWorkspace !== undefined && isUrlId(addressedWorkspace) ? addressedWorkspace : undefined
+  // by its id (`WorkspaceUrlIdPage`). One whose url id this browser knows, but which the viewer
+  // does not build in, is opened by its url id there too, once a visit (`useLetIn`), before its
+  // pages are: its link lets in only whoever opens it so (`AuthenticatedApi.openWorkspace()`), and
+  // everything on its pages opens it by its id.
+  const [letIn, setLetIn] = useLetIn(addressedWorkspace)
+  const knownUrlId = addressedWorkspace === undefined || isUrlId(addressedWorkspace) ? undefined : workspaceAddressOf(addressedWorkspace)
+  const unjoined = knownUrlId !== undefined && knownUrlId !== addressedWorkspace && letIn !== addressedWorkspace &&
+    workspacesState.status === 'ready' && !workspacesState.workspaces.some(({ id, role }) => id === addressedWorkspace && role !== 'use')
+  const unresolved = addressedWorkspace !== undefined && isUrlId(addressedWorkspace) ? addressedWorkspace : unjoined ? knownUrlId : undefined
   const pathWorkspaceId = unresolved === undefined ? addressedWorkspace : undefined
   // Its address names it by its url id from as soon as that is known.
   useWorkspaceAddress(pathWorkspaceId)
@@ -840,8 +849,8 @@ const AppFrame = () => {
     )
   }
   // In the page's place: the page, or, where the address is yet to say which workspace it is of,
-  // what finds out.
-  const page = unresolved === undefined ? <Outlet /> : <WorkspaceUrlIdPage key={unresolved} urlId={unresolved} />
+  // or the viewer is yet to be let in to it, what finds out.
+  const page = unresolved === undefined ? <Outlet /> : <WorkspaceUrlIdPage key={unresolved} urlId={unresolved} known={unjoined} onFound={setLetIn} />
 
   // What search can do where the user is, in a workspace's chat or on its page: a new chat in the
   // workspace as the page's own button starts one, keeping what is shown beside it, and inviting

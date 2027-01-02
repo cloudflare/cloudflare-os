@@ -142,6 +142,12 @@ export function waitForIdleChat(ws: RpcStub<Overseer>, chatId: number): Promise<
   });
 }
 
+/** The url id workspace `ws`'s address names it by, which is its link, once its owner is told. */
+export function workspaceUrlId(ws: RpcStub<Overseer>): Promise<string> {
+  return waitFor("the workspace's url id to be told",
+      async () => (await ws.getMetadata()).urlId ?? null);
+}
+
 /** The user's only workspace on a fresh connection, for decisions that must not await a resume. */
 export async function withOwnerWorkspace<T>(
     baseUrl: URL, username: string, fn: (ws: RpcStub<Overseer>) => Promise<T>): Promise<T> {

@@ -71,12 +71,13 @@ export function putAction(
  * interface class ("build" opens as `ownerId`); `access` is a "use" viewer's effective access
  * (default: no gadget); `exports` supplies any ctx.exports entries the
  * exercised paths dereference; `impl` overrides individual members of the forged impl (e.g. to
- * delegate one method to a real OverseerImpl under test).
+ * delegate one method to a real OverseerImpl under test); `gadgetUrlId` opens a gadget link's
+ * session, as AuthenticatedApi.openGadget() does.
  */
 export async function openFakeOverseer(
     storage: object,
     opts: { role?: "build" | "use", access?: CollaboratorAccess, ownerId?: string, userId?: string, exports?: object,
-            impl?: object } = {}): Promise<Overseer> {
+            impl?: object, gadgetUrlId?: string } = {}): Promise<Overseer> {
   let role = opts.role ?? "build";
   let access: CollaboratorAccess = role === "build"
       ? { role: "build" } : opts.access ?? { role: "use", gadgetIds: [] };
@@ -103,9 +104,13 @@ export async function openFakeOverseer(
       ownerUserDo() { return this.users.get(this.users.idFromString(ownerId)); },
       // What open() consults for a non-owner's access: the permission-graph lookup and (for
       // "build") observer verification in one. The sharing manager is reached to redeem a share
-      // key, which these tests never pass, and to re-read access before recording the open.
+      // key, which these tests never pass, to record what a link policy admits them to, which is
+      // nothing here, and to re-read access before recording the open.
       authorizeCollaborator: async () => access,
-      getSharingManager: async () => ({ getEffectiveAccess: () => access }),
+      getSharingManager: async () => ({
+        getEffectiveAccess: () => access,
+        recordLinkAdmission: async () => false,
+      }),
       // What recording a non-owner's open consults before handing them chat state, which these
       // tests never check: it admits no one.
       chatStateReaders: () => ({}),
@@ -129,5 +134,7 @@ export async function openFakeOverseer(
       ...opts.impl,
     },
   } satisfies Pick<OverseerDurableObject, "open"> & { impl: object };
-  return overseer.open(userId, `${userId}-profile`, new NativeRpcStub<() => void>(() => {}));
+  return overseer.open(userId, `${userId}-profile`, new NativeRpcStub<() => void>(() => {}),
+      undefined, undefined,
+      opts.gadgetUrlId === undefined ? undefined : { gadget: opts.gadgetUrlId });
 }

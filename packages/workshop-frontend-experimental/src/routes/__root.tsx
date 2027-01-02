@@ -3,7 +3,7 @@ import { legacyTarget } from './-legacy'
 
 export const Route = createRootRoute({
   // The old Workshop's addresses, as people kept them and the server still links to them, with
-  // their fragment, which a shared link's key is in.
+  // their fragment, which an old shared link's key is in.
   beforeLoad: ({ location }) => {
     const target = legacyTarget(location.pathname, location.search as Record<string, unknown>, location.hash)
     if (target) throw redirect({ href: target.href, replace: true })

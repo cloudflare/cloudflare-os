@@ -57,8 +57,8 @@ const ROOT_READS = [
 const WORKSPACE_READS = [
   "describe", "listChats", "getChat", "getChatState", "listChatAttachments", "readChatAttachment",
   "listActions", "listFiles", "readFile", "getCommitLog", "listFilesAtCommit", "readFileAtCommit",
-  "listChangedPaths", "listPendingChanges", "readPendingFile", "listGatekeepers", "listObservers", "listObserverRequirements", "listShareLinks",
-  "listAutoApprovals", "listBlueprints", "getDiagnostics",
+  "listChangedPaths", "listPendingChanges", "readPendingFile", "listGatekeepers", "listObservers", "listObserverRequirements", "listLinkPolicies",
+  "listShareLinks", "listAutoApprovals", "listBlueprints", "getDiagnostics",
 ];
 const USER_READS = [
   "describe", "listWorkspaces", "listConnectedAccounts", "listModels", "listSessions",
@@ -90,8 +90,8 @@ const TITLES = {
     "list a gadget's files", "read a gadget's file", "read a commit log", "list files at a commit",
     "read a file at a commit", "list changed paths", "list a chat's pending changes",
     "read a chat's pending file", "list connections", "list observers",
-    "list observer requirements", "list share links", "list auto-approvals", "list blueprints",
-    "read diagnostics",
+    "list observer requirements", "list link policies", "list share links", "list auto-approvals",
+    "list blueprints", "read diagnostics",
   ].map(phrase => `Admin view: ${phrase}`),
   user: [
     "describe the account", "list the account's workspaces", "list connected accounts",

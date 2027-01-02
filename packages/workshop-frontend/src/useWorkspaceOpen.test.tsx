@@ -84,7 +84,6 @@ function WorkspaceProbe({ authenticatedApi }: { authenticatedApi: RpcStub<Authen
   const state = useWorkspaceOpen({
     target: { workspace: 'workspace-1' },
     authenticatedApi,
-    onInvalidShareKey: () => {},
     onMetadata: () => {},
     onShareKeyConsumed: () => {},
   })
@@ -128,7 +127,6 @@ describe('useWorkspaceOpen', () => {
       useWorkspaceOpen({
         target: { workspace: 'workspace-1' },
         authenticatedApi,
-        onInvalidShareKey: () => {},
         onMetadata: () => {},
         onShareKeyConsumed: () => {},
       })
@@ -198,6 +196,25 @@ describe('useWorkspaceOpen', () => {
     expect(container.textContent).toContain('Share links are turned off for this workspace')
     expect(container.textContent)
       .toContain('Ask the workspace owner to add you directly, then try again.')
+  })
+
+  it('redeems an old share-link fragment when opening the workspace', async () => {
+    window.history.replaceState(null, '', '#share=abc123')
+    const openWorkspace = vi.fn<(...args: unknown[]) => RpcStub<Overseer>>(() => openOverseer())
+    const authenticatedApi = { openWorkspace } as unknown as RpcStub<AuthenticatedApi>
+
+    try {
+      container = document.createElement('div')
+      document.body.append(container)
+      root = createRoot(container)
+      await act(async () => root!.render(<WorkspaceProbe authenticatedApi={authenticatedApi} />))
+    } finally {
+      window.history.replaceState(null, '', window.location.pathname)
+    }
+
+    expect(container.textContent).toBe('Quarterly planning')
+    expect(openWorkspace).toHaveBeenCalledOnce()
+    expect(openWorkspace.mock.calls[0]).toEqual(['workspace-1', 'abc123', expect.anything()])
   })
 
   it('retries a reopen that fails on a live connection until it succeeds', async () => {
@@ -281,7 +298,6 @@ describe('useWorkspaceOpen', () => {
         const workspace = useWorkspaceOpen({
           target: { workspace: 'workspace-1' },
           authenticatedApi,
-          onInvalidShareKey: () => {},
           onMetadata: () => {},
           onShareKeyConsumed: () => {},
         })
@@ -338,7 +354,7 @@ describe('useWorkspaceOpen', () => {
     }) {
       const state = useWorkspaceOpen({
         target, authenticatedApi,
-        onInvalidShareKey: () => {}, onMetadata: () => {},
+        onMetadata: () => {},
         // As the editor does: the key leaves the address once it is used up.
         onShareKeyConsumed: () => window.history.replaceState(null, '', window.location.pathname),
       })

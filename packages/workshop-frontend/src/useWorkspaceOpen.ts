@@ -79,7 +79,6 @@ type Options = {
   authenticatedApi: RpcStub<AuthenticatedApi>
   onMetadata: (metadata: WorkspaceMetadata) => void
   onShareKeyConsumed: () => void
-  onInvalidShareKey: () => void
 }
 
 export function useWorkspaceOpen({
@@ -87,7 +86,6 @@ export function useWorkspaceOpen({
   authenticatedApi,
   onMetadata,
   onShareKeyConsumed,
-  onInvalidShareKey,
 }: Options) {
   const linked = wanted !== undefined && 'gadget' in wanted
   const named = wanted === undefined ? undefined : 'gadget' in wanted ? wanted.gadget : wanted.workspace
@@ -123,8 +121,8 @@ export function useWorkspaceOpen({
   // workspace (a url id it found nothing for yet) is tried again with it, by Try again or by
   // reloading the page.
   const shareKeyRef = useRef<{ target: string; key: string } | undefined>(undefined)
-  const callbacksRef = useRef({ onMetadata, onShareKeyConsumed, onInvalidShareKey })
-  callbacksRef.current = { onMetadata, onShareKeyConsumed, onInvalidShareKey }
+  const callbacksRef = useRef({ onMetadata, onShareKeyConsumed })
+  callbacksRef.current = { onMetadata, onShareKeyConsumed }
 
   useDocumentTitle(error ? '' : metadata?.title)
 
@@ -240,19 +238,16 @@ export function useWorkspaceOpen({
         if (cancelled) return
         console.error('Failed to load gadget:', caught)
 
-        // TODO: Give invalid-share-key and observer failures stable codes so this remaining legacy
-        // message classification can be removed.
-        const message = caught instanceof Error ? caught.message : ''
-        const invalidShareKey = message.includes('Invalid or expired share key')
-        if (invalidShareKey) callbacksRef.current.onInvalidShareKey()
+        // TODO: Give observer failures stable codes so this remaining legacy message
+        // classification can be removed.
         const failure = classifyWorkspaceOpenFailure(caught)
         // A url id the server finds nothing for may be one just made (see openGadget()).
         const unfound = failure === 'not-found' && isUrlId(target)
         const observerFailure = observerOpenFailureMessage(caught, 'workspace')
-        // The share key is used up by an answer about it: its own refusal, or any the workspace
-        // gives once it has taken it. A failure that says nothing of it, as when the server could
-        // not be asked or found nothing for a url id yet, leaves it for the next try.
-        if (invalidShareKey || observerFailure !== null || (failure !== 'unexpected' && !unfound)) {
+        // The share key is used up by any answer the workspace gives once it has taken it. A
+        // failure that says nothing of it, as when the server could not be asked or found nothing
+        // for a url id yet, leaves it for the next try.
+        if (observerFailure !== null || (failure !== 'unexpected' && !unfound)) {
           consumeShareKey()
         }
         if (observerFailure !== null) {

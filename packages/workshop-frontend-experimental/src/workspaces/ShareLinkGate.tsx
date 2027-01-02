@@ -128,7 +128,7 @@ export const ShareLinkGate = ({ children }: { children: ReactNode }) => {
  * A shared link the server would not take, in place of the page, with why where the workspace said
  * (`because`): `onContinue` goes on to the page without it.
  */
-export const BrokenShareLink = ({ because, onContinue }: { because?: string; onContinue: () => void }) => (
+const BrokenShareLink = ({ because, onContinue }: { because?: string; onContinue: () => void }) => (
   <div className="flex h-dvh">
     <PaneNotice
       icon={Unlink04Icon}
