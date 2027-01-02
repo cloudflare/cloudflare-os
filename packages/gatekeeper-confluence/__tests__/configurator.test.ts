@@ -17,11 +17,16 @@ const json = (body: unknown, status = 200) => new Response(JSON.stringify(body),
 let routes: [RegExp, Handler][];
 let requests: { url: URL; init: RequestInit }[];
 
+// A listing leaves the year off a date in the current one, so what it shows depends on the clock.
+const NOW = new Date("2026-11-04T12:00:00Z");
+
 /** Answers a request whose path (with query) matches `pattern`. Later routes win. */
 const route = (pattern: RegExp, handler: Handler | unknown) =>
   routes.unshift([pattern, typeof handler === "function" ? handler as Handler : () => json(handler)]);
 
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(NOW);
   routes = [];
   requests = [];
   vi.stubGlobal("fetch", async (input: string | URL, init: RequestInit = {}) => {
@@ -32,7 +37,10 @@ beforeEach(() => {
     return match ? match[1](url, init) : json({ message: "Not found" }, 404);
   });
 });
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
 
 function ui(account: Partial<ConfiguratorAccount> = {}) {
   return new ConfluenceConfiguratorUI({
@@ -187,6 +195,18 @@ describe("loadItems", () => {
     expect(await ui().loadItems({ site: `site:${CLOUD}`, section: "recent" })).toEqual({ items: [] });
     route(/^\/wiki\/rest\/api\/search\?/, () => json({}, 500));
     await expect(ui().loadItems({ site: `site:${CLOUD}`, section: "recent" })).rejects.toThrow();
+  });
+
+  it.each([
+    ["earlier this year", "2026-01-01T00:00:00Z", "2026-11-04T12:00:00Z", "Jan 1"],
+    ["last year", "2025-10-24T10:00:00Z", "2026-11-04T12:00:00Z", "Oct 24, 2025"],
+    ["the last second of this year", "2026-12-31T23:59:59Z", "2026-12-31T23:59:59Z", "Dec 31"],
+    ["a second ago, before the new year", "2026-12-31T23:59:59Z", "2027-01-01T00:00:00Z", "Dec 31, 2026"],
+  ])("dates a page changed %s", async (_when, lastModified, now, meta) => {
+    vi.setSystemTime(new Date(now));
+    route(/^\/wiki\/rest\/api\/search\?/, { results: [hit({ id: "491521", type: "page", title: "Architecture", ancestors: [] }, { lastModified })] });
+    const page = await ui().loadItems({ site: `site:${CLOUD}`, section: "recent" });
+    expect(page.items.map(item => item.meta)).toEqual([meta]);
   });
 
   it("opens a space at its home page, its blog, then the home page's children", async () => {
