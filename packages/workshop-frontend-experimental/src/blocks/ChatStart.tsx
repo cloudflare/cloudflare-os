@@ -46,6 +46,8 @@ export type ChatStartProps = {
   autoFocus?: boolean
   /** Starred workspaces and library items shown under the composer on the bare start page. */
   shortcuts?: StartShortcutsProps
+  /** Optional custom launcher rendered under the composer in place of `shortcuts`. */
+  belowComposer?: ReactNode
   /** Something to say over the composer, such as how full the workspace it starts in is. */
   notice?: ReactNode
   /** What the composer's + menu offers besides files, such as adding a connection. */
@@ -63,7 +65,10 @@ export type ChatStartProps = {
  * anchored in the upper-middle so the shortcuts grid below never pushes the chat input area up or
  * down as it fills and scrolls.
  */
-export const ChatStart = ({ greeting, workspaceHero, onSend, initialDraft, draftKey, commands, commandsLoading, onCommandsWanted, format, viewing, uploads, problem, autoFocus, shortcuts, notice, addActions, links, endSlot, ref }: ChatStartProps) => {
+export const ChatStart = ({ greeting, workspaceHero, onSend, initialDraft, draftKey, commands, commandsLoading, onCommandsWanted, format, viewing, uploads, problem,   autoFocus,
+  shortcuts,
+  belowComposer,
+  notice, addActions, links, endSlot, ref }: ChatStartProps) => {
   const { ref: heroRef, carried } = useSharedHero(workspaceHero ? `workspace-hero:${workspaceHero.id}` : undefined)
   const composerEnter = useMotionTransition({ duration: 0.28, ease: [0.22, 1, 0.36, 1] })
 
@@ -100,7 +105,7 @@ export const ChatStart = ({ greeting, workspaceHero, onSend, initialDraft, draft
           </motion.div>
         </div>
         <div className="flex w-full justify-center self-start pt-8 pb-12">
-          {shortcuts && <StartShortcuts {...shortcuts} />}
+          {belowComposer ?? (shortcuts && <StartShortcuts {...shortcuts} />)}
         </div>
       </div>
     </div>

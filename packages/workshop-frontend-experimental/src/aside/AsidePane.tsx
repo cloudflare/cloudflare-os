@@ -10,11 +10,13 @@ import { PaneNotice } from '@/blocks/PaneNotice'
 import { PaneStatus } from '@/blocks/PaneStatus'
 import { TemplateOffer } from '@/blocks/TemplateOffer'
 import { appPinSource } from '@/blocks/pinDrag'
+import { AgentsActivityPill } from '@/blocks/AgentsActivityPill'
 import { SidePane, type SidePaneItem } from '@/blocks/SidePane'
 import { WorktreeView } from '@/blocks/WorktreeView'
 import { useDocumentTitle } from '@/hooks/useDocumentTitle'
 import { useEscapeBack } from '@/hooks/useEscapeBack'
 import { usePointerNearTop } from '@/hooks/usePointerNearTop'
+import { useSimulatedAgentRuns } from '@/hooks/useSimulatedAgentRuns'
 import { useAccessQuestion, useAskAccessAgain } from '@/connections/ObserverAccessProvider'
 import type { CodeLines } from '@/components/CodeEditor'
 import { useChatCode } from '@/chat/useChatSession'
@@ -164,6 +166,7 @@ export const AsidePane = (props: AsidePaneProps) => {
   })
   useEffect(() => preview?.showIn(() => frame.current?.contentWindow), [preview])
   const fileState = useFilePreview(item.kind === 'file' ? item.file : undefined)
+  const simulatedRuns = useSimulatedAgentRuns()
   // A gadget's, which a worktree, with no settings of its own, is not.
   const gadget = item.kind === 'output' && item.output.type === 'gadget' ? item.output : undefined
   const listedLook = useGadgetLooks()
@@ -404,6 +407,25 @@ export const AsidePane = (props: AsidePaneProps) => {
     // Up to date, there is nothing to release: what is left to do with it is send people its link.
     template: canShare ? { stands, copy, onOpen: stands === 'current' && templateId ? () => void copyLink(router.buildLocation({ to: '/library/templates/$templateId', params: { templateId } }).href) : () => setCreating(true) } : undefined,
     narrow,
+    agentPill: (() => {
+      if (!gadget) return undefined
+      const gadgetTitle = item ? paneItem(item, gadgetLook).title : undefined
+      const scoped = gadgetTitle
+        ? simulatedRuns.runs.filter((run) => run.gadgetTitle === gadgetTitle)
+        : []
+      return (
+        <AgentsActivityPill
+          placement="header"
+          title={gadgetTitle ? `${gadgetTitle} agents` : 'Gadget agents'}
+          runs={scoped.length > 0 ? scoped : simulatedRuns.runs}
+          onStopRun={simulatedRuns.stopRun}
+          onApproveRun={simulatedRuns.approveRun}
+          onStopAll={simulatedRuns.stopAll}
+          onClearFinished={simulatedRuns.clearFinished}
+          onSimulateBurst={simulatedRuns.simulateBurst}
+        />
+      )
+    })(),
   }
 
   // What became of an export, over the foot of the pane, and what a save asks with; then sharing.

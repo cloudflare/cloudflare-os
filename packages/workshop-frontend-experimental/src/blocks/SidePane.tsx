@@ -128,6 +128,8 @@ export type SidePaneProps = Placement & {
    * full screen, and the step down is a back button at the start of the header.
    */
   narrow?: boolean
+  /** Optional live agent runs pill shown beside Chat in the gadget header. */
+  agentPill?: ReactNode
   /** What is shown of the one shown. */
   children: ReactNode
 }
@@ -432,6 +434,11 @@ export const SidePane = (props: SidePaneProps) => {
             ))}
             {/* On a phone, where the back button starts the header, the way back to the page is at its far end. */}
             {narrow && lead}
+            {props.agentPill && (
+              <HeaderBubble key="agents" origin="end">
+                {props.agentPill}
+              </HeaderBubble>
+            )}
             {/* As the page, the header's one primary action is at its far end. */}
             {chat}
           </span>
