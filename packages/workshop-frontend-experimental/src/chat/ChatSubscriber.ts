@@ -1,9 +1,12 @@
 import { RpcTarget } from 'capnweb'
 import type { ActionLogEntry, ActionsSubscriber, AiChatSubscriber } from '@gadgets/workshop-shared/api'
 
-/** The notifications this app acts on: the changes to a chat's code (`changeApplied`) only where its code is read. */
+/**
+ * The notifications this app acts on: the changes to a chat's code (`changeApplied`) only where its
+ * code is read, and what a chat's agent env binds (`bindings`) only where that is listed.
+ */
 export type ChatEvents = Pick<AiChatSubscriber, 'streamGeneration' | 'metadata' | 'message' | 'stream' | 'deleted'> &
-  Partial<Pick<AiChatSubscriber, 'changeApplied'>>
+  Partial<Pick<AiChatSubscriber, 'changeApplied' | 'bindings'>>
 
 /**
  * What the server calls with chat activity. A class, because the server must receive a single stub
@@ -36,6 +39,10 @@ export class ChatSubscriber extends RpcTarget implements AiChatSubscriber {
 
   changeApplied(...args: Parameters<AiChatSubscriber['changeApplied']>) {
     this.events.changeApplied?.(...args)
+  }
+
+  bindings(...args: Parameters<AiChatSubscriber['bindings']>) {
+    this.events.bindings?.(...args)
   }
 }
 

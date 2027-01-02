@@ -183,10 +183,10 @@ export const outputPage = ({ workspaceId, workpieceId, output }: OutputSummary) 
 
 /**
  * An output's settings, whose way back is to the output itself; its title is shown until its own
- * arrives. `pickingIcon` opens them on what its icon can be drawn as.
+ * arrives.
  */
-export const outputSettings = ({ workspaceId, workpieceId, title }: OutputSummary, pickingIcon = false) =>
-  ({ to: '/app/$itemId/settings', params: { itemId: itemPageId(workspaceId, { kind: 'output', workpieceId }) }, search: {}, state: { gadgetTitle: title, pickingIcon: pickingIcon ? Date.now() : undefined } }) as const
+export const outputSettings = ({ workspaceId, workpieceId, title }: OutputSummary) =>
+  ({ to: '/app/$itemId/settings', params: { itemId: itemPageId(workspaceId, { kind: 'output', workpieceId }) }, search: {}, state: { gadgetTitle: title } }) as const
 
 /** Where a shown item is on its own: nowhere for a connection, which is shown beside a chat alone. */
 export const pageOf = (workspaceId: string, item: AsideItem) =>
@@ -309,8 +309,9 @@ export const chatAsideItems = (
 export const listedBesideChat = (chat: readonly AsideItem[]): AsideItem[] => chat.filter((item) => item.kind !== 'connection' || item.connection.waiting === true)
 
 /**
- * How many connections a chat has seen made, as far as it is loaded: one sent with a message, and
- * one the agent asked for that was set up. Nothing says when a workspace gains a connection, so
+ * How many connections a chat has seen made, as far as it is loaded: one sent with a message, one
+ * the agent asked for that was set up, and an action approved, which may have saved one the agent
+ * created. Nothing says when a workspace gains a connection, so
  * more of these is the reason to read its connections again.
  */
 export const connectionsSeen = (chat: ChatOutline): number => {
@@ -319,6 +320,8 @@ export const connectionsSeen = (chat: ChatOutline): number => {
   for (const row of chat.items) {
     if (row.kind === 'user') seen += row.parts.filter(({ type }) => type === 'capsule').length
     else if (row.kind === 'connection' && row.state === 'connected') seen++
+    // One approved may have been a creation, whose resource is listed only once it is saved.
+    else if (row.kind === 'action' && row.state === 'approved') seen++
   }
   return seen
 }
@@ -350,7 +353,7 @@ export type ListedConnection = Pick<AsideConnection, 'url' | 'service'> & { id: 
 /**
  * Each of a workspace's connections, as a whole, as what describes it once it is shown beside a
  * chat (`asideItemFor`'s `known`): from the pill of the message it was sent with, say, or from
- * the address after a reload. They are not listed: nothing says which chat can reach which.
+ * the address after a reload, and as the library lists those a chat is handed (`listedConnections`).
  * `branch` is the chat, where it holds its changes on a branch of its own (`AsideConnection.chatId`).
  */
 export const connectionItems = (workspaceId: string, connections: readonly ListedConnection[], branch?: number): AsideItem[] =>

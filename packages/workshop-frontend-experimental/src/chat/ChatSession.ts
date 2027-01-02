@@ -1,6 +1,6 @@
 import type { RpcStub } from 'capnweb'
 import type { ActionKind } from '@gadgets/workshop-shared/gatekeeper'
-import type { ActionLogEntry, AiChatMessage, AiChatMetadata, AiChatStreamEvent, AiToolCall, ChatCodeBase, ChatMode, Overseer, CapsuleSpecifier, MessageFocus, MessageFormatRef, SlashCommandChoice, SlashCommandRequest } from '@gadgets/workshop-shared/api'
+import type { ActionLogEntry, AiChatMessage, AiChatMetadata, AiChatStreamEvent, AiToolCall, ChatBinding, ChatCodeBase, ChatMode, Overseer, CapsuleSpecifier, MessageFocus, MessageFormatRef, SlashCommandChoice, SlashCommandRequest } from '@gadgets/workshop-shared/api'
 import {
   EMPTY_FEED,
   itemFocus,
@@ -109,6 +109,11 @@ export type ChatSnapshot =
       historyError: string | undefined
       /** Increments each time the session opens a fresh `#overseer`, so callers clear stale card caches on reconnect. */
       actionCardEpoch?: number
+      /**
+       * What the chat's agent env binds (`Overseer.listChatBindings`), live: read with the chat,
+       * then as the workspace says it changed. Undefined until read, and where it could not be.
+       */
+      bindings: ChatBinding[] | undefined
     }
   | { status: 'failed'; message: string }
   /** The chat was deleted while it was open, by the viewer or by anyone else in the workspace. */
@@ -116,6 +121,7 @@ export type ChatSnapshot =
 
 type Calls =
   | 'getChatMetadata'
+  | 'listChatBindings'
   | 'listActions'
   | 'getChatHistory'
   | 'sendChatMessage'
@@ -277,6 +283,9 @@ export class ChatSession {
   #deleted = false
   #agentActive = false
   #mode: ChatMode | undefined
+  // What the chat's agent env binds: as read, until the workspace says it changed, which wins.
+  #bindings: ChatBinding[] | undefined
+  #liveBindings = false
   // The mode last asked for, shown in place of the metadata's until the ask is answered.
   #modeAsked: { mode: ChatMode } | undefined
   // How many times a mode was chosen (`setMode`), for an answer that would choose one after another.
@@ -1254,6 +1263,7 @@ export class ChatSession {
       loadingEarlier: this.#loadingEarlier,
       historyError: this.#historyError,
       actionCardEpoch: this.#actionCardEpoch,
+      bindings: this.#bindings,
     })
   }
 
@@ -1280,6 +1290,20 @@ export class ChatSession {
       overseer.getChatMetadata(this.chatId).then(
         (chat) => this.#live(run, () => this.#applyReadChat(run, chat)),
         (error) => this.#lost(run, error),
+      )
+      // Read with the history; what cannot be read is only not listed.
+      this.#liveBindings = false
+      overseer.listChatBindings(this.chatId).then(
+        (bindings) => this.#live(run, () => {
+          if (this.#liveBindings) return
+          this.#bindings = bindings
+          this.#publishReady()
+        }),
+        () => this.#live(run, () => {
+          if (this.#liveBindings) return
+          this.#bindings ??= []
+          this.#publishReady()
+        }),
       )
       this.#actionsListed = this.#readPendingActions(run, overseer).then(
         (pending) => this.#live(run, () => {
@@ -1377,6 +1401,12 @@ export class ChatSession {
       message: (message) => live(() => this.#applyMessage(message)),
       changeApplied: (chatId, generation, revision, _author, change, submission) => live(() => this.#applyRow(chatId, { generation, revision, change, submission })),
       stream: (chatId, event) => live(() => this.#applyStream(chatId, event)),
+      bindings: (chatId, bindings) => live(() => {
+        if (chatId !== this.chatId) return
+        this.#liveBindings = true
+        this.#bindings = bindings
+        this.#publishReady()
+      }),
       // Not held for the history, which is beside the point once the chat is gone.
       deleted: (chatId) => {
         if (run !== this.#run || chatId !== this.chatId) return

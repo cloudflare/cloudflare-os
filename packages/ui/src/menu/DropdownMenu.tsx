@@ -129,13 +129,13 @@ const DropdownMenuRoot = ({
         ref={triggerRef}
         data-in-place={inPlace || undefined}
         data-fade={fade || undefined}
-        render={(props, { open }) => (
+        render={(props, { open: shown }) => (
           <Button
             {...props}
             variant={triggerVariant}
             style={{ ...props.style, ...time }}
             icon={iconNode ? <>{iconNode}{close}</> : undefined}
-            aria-label={open && closesFromTrigger ? 'Close menu' : ariaLabel}
+            aria-label={shown && closesFromTrigger ? 'Close menu' : ariaLabel}
             className={cn('dropdown-menu-trigger relative', triggerClassName)}
           >
             {iconNode ? labelNode : <>{labelNode}{close}</>}
@@ -224,10 +224,20 @@ type DropdownMenuItemProps = {
   description?: ReactNode
   /** A picture that starts the item, in place of its icon, on a faint square of its own: an `Illustration`. */
   illustration?: ReactNode
+  /**
+   * Choosing it takes away what the menu is in, as Hide does a pane: the menu is gone at once,
+   * rather than closing back into its button, which is going too, towards wherever that was.
+   */
+  removesMenu?: boolean
 }
 
-const DropdownMenuItem = ({ children, icon: Icon, onSelect, disabled, label, danger, keepOpen, description, illustration }: DropdownMenuItemProps) => (
-  <Menu.Item onClick={onSelect} closeOnClick={!keepOpen} disabled={disabled} label={label} className={cn(ITEM_CLASS, description && 'items-start', illustration && 'items-center p-1.5 pe-3', danger && 'text-kumo-danger')}>
+const DropdownMenuItem = ({ children, icon: Icon, onSelect, disabled, label, danger, keepOpen, description, illustration, removesMenu = false }: DropdownMenuItemProps) => (
+  <Menu.Item
+    onClick={(event) => {
+      if (removesMenu) event.currentTarget.closest<HTMLElement>('.dropdown-menu')?.setAttribute('data-gone', '')
+      onSelect?.()
+    }}
+    closeOnClick={!keepOpen} disabled={disabled} label={label} className={cn(ITEM_CLASS, description && 'items-start', illustration && 'items-center p-1.5 pe-3', danger && 'text-kumo-danger')}>
     {illustration && (
       // On a faint square of its own, with the picture smaller in it, so it sits back from the text.
       <span aria-hidden="true" className="grid size-12 shrink-0 place-items-center rounded-2xl bg-kumo-contrast/3 [&>svg]:size-7">{illustration}</span>
@@ -312,16 +322,20 @@ type DropdownMenuSwatchProps = {
   label: string
   /** What it is drawn as. */
   children: ReactNode
+  /** Choosing it closes the menu, for the choice that finishes what the menu is for. */
+  closes?: boolean
 }
 
 /**
- * One choice of a `DropdownMenu.SwatchGroup`, on a darker tile while it is the one chosen. The
- * menu stays open, so that the choice is seen where it is made for, and another can be made.
+ * One choice of a `DropdownMenu.SwatchGroup`, on a darker tile while it is the one chosen. Unless
+ * it `closes`, the menu stays open, so that the choice is seen where it is made for, and another
+ * can be made.
  */
-const DropdownMenuSwatch = ({ value, label, children }: DropdownMenuSwatchProps) => (
+const DropdownMenuSwatch = ({ value, label, children, closes = false }: DropdownMenuSwatchProps) => (
   <Menu.RadioItem
     value={value}
     label={label}
+    closeOnClick={closes}
     aria-label={label}
     title={label}
     className="grid size-12 cursor-pointer place-items-center rounded-2xl outline-none not-data-checked:data-highlighted:bg-kumo-tint data-checked:bg-kumo-contrast/8 data-checked:data-highlighted:bg-kumo-contrast/12"
@@ -354,6 +368,8 @@ type DropdownMenuSubmenuProps = {
   children: ReactNode
   /** It holds something of its own to choose with rather than items, as `DropdownMenu`'s `picker`. */
   picker?: boolean
+  /** Sizes the menu, such as taller than a menu is for many choices, as `DropdownMenu`'s `popupClassName`. */
+  popupClassName?: string
 }
 
 /**
@@ -361,7 +377,7 @@ type DropdownMenuSubmenuProps = {
  * list in place. It opens when pointed at or with the arrow key towards it, and is simply there:
  * only the menu it opens from morphs out of a button.
  */
-const DropdownMenuSubmenu = ({ label, icon: Icon, detail, children, picker = false }: DropdownMenuSubmenuProps) => (
+const DropdownMenuSubmenu = ({ label, icon: Icon, detail, children, picker = false, popupClassName }: DropdownMenuSubmenuProps) => (
   <Menu.SubmenuRoot>
     <Menu.SubmenuTrigger className={cn(ITEM_CLASS, 'data-popup-open:bg-kumo-tint')}>
       {Icon && <Icon aria-hidden="true" className="shrink-0" />}
@@ -379,6 +395,7 @@ const DropdownMenuSubmenu = ({ label, icon: Icon, detail, children, picker = fal
             'flex max-h-[min(var(--available-height),24rem)] origin-[var(--transform-origin)] flex-col overflow-hidden rounded-[21px] bg-kumo-base text-kumo-default ring-1 ring-kumo-contrast/6 outline-none transition-[opacity,scale] duration-150 data-ending-style:scale-95 data-ending-style:opacity-0 data-starting-style:scale-95 data-starting-style:opacity-0 motion-reduce:transition-none',
             // As the menu it opens from: a picker a width of its own, items as wide as they are.
             picker ? 'w-64 max-w-(--available-width)' : 'w-max max-w-[min(var(--available-width),28rem)]',
+            popupClassName,
           )}
         >
           {picker ? children : <div className="overflow-y-auto overscroll-contain p-1.5">{children}</div>}

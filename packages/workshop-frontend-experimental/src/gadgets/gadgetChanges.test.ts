@@ -1,10 +1,13 @@
 import { describe, expect, it, vi } from 'vitest'
-import { deleteGadget, renameGadget, titleAfter, type ChangedGadget, type ChangingOverseer } from './gadgetChanges'
+import { deleteGadget, relookGadget, renameGadget, titleAfter, type ChangedGadget, type ChangingOverseer } from './gadgetChanges'
 
 const fakeWorkspace = (refusal?: Error) => {
   const order: string[] = []
   const gadget: ChangedGadget = {
     setTitle: vi.fn<ChangedGadget['setTitle']>(async () => {
+      if (refusal) throw refusal
+    }),
+    setLook: vi.fn<ChangedGadget['setLook']>(async () => {
       if (refusal) throw refusal
     }),
     remove: vi.fn<ChangedGadget['remove']>(async () => {
@@ -19,7 +22,7 @@ const fakeWorkspace = (refusal?: Error) => {
   return { gadget, overseer, order }
 }
 
-describe('renameGadget and deleteGadget', () => {
+describe('renameGadget, relookGadget and deleteGadget', () => {
   it('change the gadget asked for, then let go of it and its workspace', async () => {
     const { gadget, overseer, order } = fakeWorkspace()
     await renameGadget(() => overseer, 7, 'Today')
@@ -27,9 +30,12 @@ describe('renameGadget and deleteGadget', () => {
     expect(gadget.setTitle).toHaveBeenCalledWith('Today')
     expect(order).toEqual(['gadget', 'workspace'])
 
+    await relookGadget(() => overseer, 7, { icon: 'wallet', color: 'green' })
+    expect(gadget.setLook).toHaveBeenCalledWith({ icon: 'wallet', color: 'green' })
+
     await deleteGadget(() => overseer, 7)
     expect(gadget.remove).toHaveBeenCalledOnce()
-    expect(order).toEqual(['gadget', 'workspace', 'gadget', 'workspace'])
+    expect(order).toEqual(['gadget', 'workspace', 'gadget', 'workspace', 'gadget', 'workspace'])
   })
 
   it('let go of them when it is refused too, rejecting with why', async () => {

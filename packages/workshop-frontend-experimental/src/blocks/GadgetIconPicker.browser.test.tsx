@@ -1,32 +1,34 @@
 /* eslint-disable react/react-in-jsx-scope */
 import { createRoot } from 'react-dom/client'
-import { expect, it } from 'vitest'
-import { page } from 'vitest/browser'
-import { GadgetIconPicker } from './GadgetIconPicker'
+import { expect, it, vi } from 'vitest'
+import { page, userEvent } from 'vitest/browser'
+import '@/styles.css'
+import { DropdownMenu } from '@gadgets/ui'
+import { MoreHorizontalIcon } from '@/components/icons'
+import type { DrawnGadgetLook } from '@/components/gadgetLook'
+import { GadgetLookSubmenu } from './GadgetIconPicker'
 
-it('brings the icon into view when opened from elsewhere, so that its menu is seen', async () => {
+it('changes the icon from a menu: a colour keeps it open, a picture is done', async () => {
   const host = document.body.appendChild(document.createElement('div'))
   const root = createRoot(host)
+  const onLookChange = vi.fn<(look: DrawnGadgetLook) => Promise<void>>(async () => {})
   try {
-    // A settings page scrolled down past its header, as when Change icon is asked from the sidebar.
     root.render(
-      <div data-testid="page" style={{ height: 300, overflow: 'auto' }}>
-        <GadgetIconPicker key={1} look={{ icon: 'wallet', color: 'contrast' }} onLookChange={() => {}} />
-        <div style={{ height: 2000 }} />
-      </div>,
+      <DropdownMenu icon={MoreHorizontalIcon} aria-label="More for Budget">
+        <GadgetLookSubmenu look={{ icon: 'wallet', color: 'contrast' }} onLookChange={onLookChange} />
+      </DropdownMenu>,
     )
-    await expect.element(page.getByTestId('page')).toBeInTheDocument()
-    const scroller = page.getByTestId('page').element() as HTMLElement
-    scroller.scrollTop = 1500
-    expect(scroller.scrollTop).toBe(1500)
-    root.render(
-      <div data-testid="page" style={{ height: 300, overflow: 'auto' }}>
-        <GadgetIconPicker key={2} look={{ icon: 'wallet', color: 'contrast' }} onLookChange={() => {}} startsOpen />
-        <div style={{ height: 2000 }} />
-      </div>,
-    )
-    await expect.element(page.getByRole('menu')).toBeInTheDocument()
-    await expect.poll(() => scroller.scrollTop).toBeLessThan(100)
+    await userEvent.click(page.getByRole('button', { name: 'More for Budget' }))
+    await userEvent.click(page.getByRole('menuitem', { name: 'Change icon' }))
+
+    await userEvent.click(page.getByRole('menuitemradio', { name: 'Green' }))
+    expect(onLookChange).toHaveBeenLastCalledWith({ icon: 'wallet', color: 'green' })
+    // Seen on the pictures at once, before the gadget says it.
+    await expect.element(page.getByRole('menuitemradio', { name: 'Green' })).toHaveAttribute('aria-checked', 'true')
+
+    await userEvent.click(page.getByRole('menuitemradio', { name: 'Checklist' }))
+    expect(onLookChange).toHaveBeenLastCalledWith({ icon: 'checklist', color: 'green' })
+    await expect.poll(() => document.querySelector('[role="menu"]')).toBeNull()
   } finally {
     root.unmount()
     host.remove()

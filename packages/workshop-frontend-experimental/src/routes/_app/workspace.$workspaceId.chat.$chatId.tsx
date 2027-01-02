@@ -1,8 +1,8 @@
 import { useCallback, useState } from 'react'
 import { createFileRoute, notFound, useLocation, useNavigate, useRouter } from '@tanstack/react-router'
 import { formatAsideRef, isApp, itemPage, spotFor, validateAsideParam } from '@/aside/asideItems'
-import { ChatLibraryPicker } from '@/aside/ChatLibraryPicker'
-import { carryAside, useAsideNavigation } from '@/aside/useAsideNavigation'
+import { ChatLibraryButton } from '@/aside/ChatLibraryButton'
+import { asideGoingTo, carryAside, useAsideNavigation } from '@/aside/useAsideNavigation'
 import { paneFocus } from '@/aside/PaneFocus'
 import type { ChatAttachment, ConnectionItem, ItemFocus, OutputItem } from '@/chat/chatItems'
 import { ChatPane } from '@/chat/ChatPane'
@@ -81,10 +81,11 @@ function WorkspaceChat() {
       workspaceId={workspaceId}
       chatId={chatId}
       initialTitle={initialTitle}
-      // What the workspace has made that is shown beside the chat stays beside the workspace. Read
-      // when asked for, so that showing something does not render the chat again.
+      // The workspace's page as it was left; where nothing was ever shown there, what the workspace
+      // has made that is shown beside the chat stays beside it. Read when asked for, so that showing
+      // something does not render the chat again.
       onOpenWorkspace={() =>
-        navigate({ to: '/workspace/$workspaceId', params: { workspaceId }, search: { open: carryAside(preferences, router.state.location.search.open, { workspaceId }) } })
+        navigate({ to: '/workspace/$workspaceId', params: { workspaceId }, search: { open: asideGoingTo(preferences, router.state.location.search.open, { workspaceId }) } })
       }
       onOpenAgent={(agentKey) => navigate({ to: '/workspace/$workspaceId/agent/$agentKey', params: { workspaceId, agentKey } })}
       // To its workspace's page, which lists what is left, in the deleted chat's place in the history.
@@ -95,7 +96,7 @@ function WorkspaceChat() {
       onOpenSettings={() =>
         navigate({ to: '/workspace/$workspaceId/chat/$chatId/settings', params: { workspaceId, chatId }, search: {}, state: { fromChat: true } })
       }
-      headerEnd={<ChatLibraryPicker workspaceId={workspaceId} chatId={chatId} />}
+      headerEnd={<ChatLibraryButton workspaceId={workspaceId} chatId={chatId} />}
       onOpenAttachment={openAttachment}
       onOpenOutput={openOutput}
       onOpenConnection={openConnection}

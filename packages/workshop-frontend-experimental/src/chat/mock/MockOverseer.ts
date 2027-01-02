@@ -4,6 +4,7 @@ import {
   type ActionHistoryFilter,
   type ActionHistoryPage,
   type AgentSpawnerInfo,
+  type ChatBinding,
   type BoundHookInfo,
   type ActionLogEntry,
   type ActionsSubscriber,
@@ -666,6 +667,13 @@ export class MockOverseer {
   /** The workspace's agent spawners, as the scenario has them; none waits in a chat here. */
   async listAgentSpawners(): Promise<AgentSpawnerInfo[]> {
     return this.#agents.spawners
+  }
+
+  /** What the chat's agent is handed: here, each of the workspace's connections and agents. */
+  async listChatBindings(): Promise<ChatBinding[]> {
+    const connections = (await this.listObserverRequirements()).map(({ gatekeeperId }): ChatBinding => ({ target: gatekeeperId, inherited: true }))
+    const agents = this.#agents.spawners.map(({ id }): ChatBinding => ({ target: id, inherited: true }))
+    return [...connections, ...agents]
   }
 
   async getChatMetadata(chatId: number): Promise<AiChatMetadata | undefined> {

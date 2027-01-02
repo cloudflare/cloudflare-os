@@ -400,6 +400,11 @@ export type Scenario = {
   /** Extra connections the workspace lists (beyond `doc`), for service/resource-type logos in chat. */
   connections?: ObserverBindingNeed[]
   /**
+   * What the workspace has made, as its library lists it: titles, latest first, each made a day
+   * before the one above it. Left out, the library is empty, and what the chat makes is listed from it.
+   */
+  library?: string[]
+  /**
    * Gatekeeper-rendered static HTML cards served on demand by `MockOverseer.renderActionCard()`,
    * keyed by action title (never stored on `ActionDescription`).
    */

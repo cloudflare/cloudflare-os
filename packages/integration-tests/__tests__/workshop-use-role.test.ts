@@ -44,6 +44,7 @@ class ChatSink extends RpcTarget implements AiChatSubscriber {
   message() {}
   changeApplied() {}
   stream() {}
+  bindings() {}
 }
 
 const headOf = (workpieces: WorkpieceRecorder, gadgetId: WorkpieceId, after?: string) =>
@@ -108,6 +109,7 @@ const DENIED_OVERSEER: Record<Exclude<keyof Overseer, keyof RpcTarget | UseSurfa
     ws.updateAgentSpawner(1, { displayName: "Spawner", modelId: null, env: {} }),
   newAdminGatekeeper: ws => ws.newAdminGatekeeper(),
   listAgentSpawners: ws => ws.listAgentSpawners(),
+  listChatBindings: ws => ws.listChatBindings(),
   renderActionCard: ws => ws.renderActionCard(0),
   approveAction: ws => ws.approveAction(0),
   rejectAction: ws => ws.rejectAction(0),

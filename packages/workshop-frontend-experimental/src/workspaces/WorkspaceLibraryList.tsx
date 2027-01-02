@@ -1,31 +1,18 @@
 import { LibrariesIcon, PlusSignIcon } from '@/components/icons'
-import type { BlueprintOutput, OutputSummary } from '@gadgets/workshop-shared/api'
+import type { BlueprintOutput } from '@gadgets/workshop-shared/api'
 import { workspaceAsideItems, type AsideItem } from '@/aside/asideItems'
 import { asideItemIcon } from '@/aside/asideItemIcon'
 import { FileListItem } from '@/blocks/FileListItem'
-import { appPinSource } from '@/blocks/pinDrag'
-import { outputTitle } from '@/library/libraryList'
 import { Button, EmptyState, ListGroup, ListToolbar, NoMatches, useListView, useNarrowScreen } from '@gadgets/ui'
-import { withEdits } from '@/library/libraryEdits'
-import { useLibrary } from '@/library/OutputsFeedContext'
 import { NewOutputItems, NewOutputMenu } from '@/library/NewOutputMenu'
-import { useSidebarPinning } from '@/library/pinnedApps'
 import { useGadgetLooks } from '@/library/useGadgetLooks'
-import { useLibraryActions } from '@/library/useLibraryActions'
 import { startableFormats, useOutputFormats } from '@/library/useOutputFormats'
-import { gadgetAsks } from './WorkspaceSummaries'
-import { useWorkspaceSummaries } from './WorkspaceSummariesContext'
 import { libraryItemList } from './libraryItemList'
+import { useLibraryRows, type LibraryRowsOptions } from './useLibraryRows'
 
-export type WorkspaceLibraryListProps = {
+export type WorkspaceLibraryListProps = LibraryRowsOptions & {
   workspaceId: string
   onOpenItem: (item: AsideItem) => void
-  /** Where an item opens beside the workspace, for what has no page of its own. */
-  itemHref?: (item: AsideItem) => string
-  /** An output's own page, which its row links to so that it opens on its own in another tab, and which sharing it from its more menu lets people in to. */
-  outputHref?: (output: OutputSummary) => string
-  /** Goes to an output's settings, from its more menu. */
-  onOpenSettings?: (output: OutputSummary, pickingIcon?: boolean) => void
   /**
    * Starts a chat in the workspace to make something: as `format`, or as whatever is asked for. Its
    * New, at the end of the list's controls, is a menu of the formats, as the Library page's is.
@@ -40,36 +27,9 @@ export type WorkspaceLibraryListProps = {
  * Library page has (`useLibraryActions`). Over it, a search, the order and filters, and New.
  */
 export const WorkspaceLibraryList = ({ workspaceId, onOpenItem, itemHref, outputHref, onOpenSettings, onMake }: WorkspaceLibraryListProps) => {
-  const library = useLibrary()
   const gadgetLook = useGadgetLooks()
-  const read = library.status === 'ready' ? library.outputs : []
-  const { edits, actionsOf, problem, dialogs } = useLibraryActions({ read, outputHref, onOpenSettings })
-  const outputs = withEdits(read, edits)
+  const { library, outputs, rowOf, waitingOf, problem, dialogs } = useLibraryRows(workspaceId, { itemHref, outputHref, onOpenSettings })
   const items = library.status === 'ready' ? workspaceAsideItems(workspaceId, undefined, outputs, []) : []
-  const outputOf = (item: AsideItem) =>
-    item.kind === 'output' ? outputs.find((output) => output.workspaceId === workspaceId && output.workpieceId === item.output.workpieceId) : undefined
-  const moreOf = (item: AsideItem) => {
-    const output = outputOf(item)
-    return output && actionsOf(output)
-  }
-  // Opened in another tab, an output is on its own page, as the Library opens it, not beside the workspace.
-  const hrefOf = (item: AsideItem) => {
-    const output = outputOf(item)
-    return output && outputHref ? outputHref(output) : itemHref?.(item)
-  }
-  // An output, which is dragged to the sidebar to be pinned there.
-  const pinOf = (item: AsideItem) => {
-    const output = outputOf(item)
-    return output && appPinSource({ workspaceId, workpieceId: output.workpieceId, title: outputTitle(output), icon: output.output?.icon, look: gadgetLook(output) })
-  }
-  const sidebarOf = useSidebarPinning()
-  const sidebarOfItem = (item: AsideItem) => {
-    const output = outputOf(item)
-    return output && sidebarOf(output)
-  }
-  // What each gadget asks of the user, which its own pane asks when it is opened.
-  const summaries = useWorkspaceSummaries()
-  const waitingOf = (item: AsideItem) => (item.kind === 'output' ? gadgetAsks(summaries, workspaceId, item.output.workpieceId) : 0)
   const list = useListView('workspace-library', libraryItemList(items, (item) => waitingOf(item) > 0))
   const shown = list.narrow(items)
   const groups = list.arrange(shown)
@@ -120,12 +80,8 @@ export const WorkspaceLibraryList = ({ workspaceId, onOpenItem, itemHref, output
                 title={item.title}
                 icon={asideItemIcon(item, gadgetLook)}
                 time={time}
-                href={hrefOf(item)}
                 onSelect={() => onOpenItem(item)}
-                more={moreOf(item)}
-                waiting={waitingOf(item)}
-                sidebar={sidebarOfItem(item)}
-                pin={pinOf(item)}
+                {...rowOf(item)}
               />
             ))}
           </ListGroup>

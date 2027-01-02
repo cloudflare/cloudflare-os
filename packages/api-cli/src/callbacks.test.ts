@@ -55,9 +55,10 @@ test("a callback target answers every method its table entry lists, as prototype
   assert.deepEqual(await main.drive(stub, names), names.map(() => undefined));
   stub[Symbol.dispose]();
   assert.deepEqual(events.map(([event]) => event), names);
-  // Keyed by the parameter names the table gives.
-  const [first] = entry.methods;
-  assert.deepEqual(events[0][1], { [first.params[0]]: first.name, [first.params[1]]: new Date(0), [first.params[2]]: 1n });
+  // Keyed by the parameter names the table gives, here for a method taking three.
+  const index = entry.methods.findIndex((method) => method.params.length >= 3);
+  const method = entry.methods[index];
+  assert.deepEqual(events[index][1], { [method.params[0]]: method.name, [method.params[1]]: new Date(0), [method.params[2]]: 1n });
 });
 
 test("every callback interface in the table gets its own complete target", async (t) => {

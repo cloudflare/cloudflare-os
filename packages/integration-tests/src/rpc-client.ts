@@ -174,6 +174,7 @@ class GenerationRecorder extends RpcTarget implements AiChatSubscriber {
   message() {}
   changeApplied() {}
   stream() {}
+  bindings() {}
 }
 
 /** The server-instance generation a fresh chat subscription is sent first. */

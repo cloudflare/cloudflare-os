@@ -1392,6 +1392,7 @@ describe("subscriptions count as sessions", () => {
     let client = await openFakeOverseer({
       chats: { subscribe() {}, unsubscribe: () => unsubs.push("chats") },
       chatMeta: { subscribe() {}, unsubscribe: () => unsubs.push("chatMeta") },
+      chatContext: { subscribe() {}, unsubscribe: () => unsubs.push("chatContext") },
       chatChanges: { list: () => [] },
     }, { impl: {
       addChatSubscriber() {},
@@ -1408,13 +1409,13 @@ describe("subscriptions count as sessions", () => {
     } as any);
     let sub = await client.subscribeToChat(subscriber as any);
     await new Promise(resolve => setTimeout(resolve, 0));
-    expect(unsubs).toEqual(["chats", "chatMeta", "removeChatSubscriber"]);
+    expect(unsubs).toEqual(["chats", "chatMeta", "chatContext", "removeChatSubscriber"]);
 
     // The later dispose must not tear down (or dispose the subscriber) a second time. (Stub
     // disposal reaches the wrapped target's disposer asynchronously, so let it settle.)
     (sub as any)[Symbol.dispose]();
     await new Promise(resolve => setTimeout(resolve, 0));
-    expect(unsubs).toEqual(["chats", "chatMeta", "removeChatSubscriber"]);
+    expect(unsubs).toEqual(["chats", "chatMeta", "chatContext", "removeChatSubscriber"]);
   });
 });
 

@@ -381,6 +381,7 @@ class ChatSubscriber extends RpcTarget implements AiChatSubscriber {
       _chatId: number, _generation: number, _revision: number, _author: AiChatAuthorInfo,
       _change: CodeChange, _submission?: { clientId: string; seq: number }): void {}
   stream(_chatId: number, _event: AiChatStreamEvent): void {}
+  bindings(): void {}
 
   latestSequence(chatId: number): number {
     return this.#latestSequence.get(chatId) ?? -1;

@@ -41,6 +41,7 @@ class ChatRecorder extends RpcTarget implements AiChatSubscriber {
   deleted(): void {}
   changeApplied(): void {}
   stream(): void {}
+  bindings(): void {}
 }
 
 async function recordFirstTurn(username: string, model: RoutedScriptedModel) {

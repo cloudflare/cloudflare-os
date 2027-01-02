@@ -2,12 +2,15 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalS
 import { createFileRoute, notFound, useNavigate } from '@tanstack/react-router'
 import { asideItemFor, formatAsideRef, keptVersion, parseAsideRef } from '@/aside/asideItems'
 import { AsidePane } from '@/aside/AsidePane'
-import { asideItemIcon } from '@/aside/asideItemIcon'
 import { paneFocus } from '@/aside/PaneFocus'
 import { ChatLibraryContext, chatLibraryKey } from '@/aside/ChatLibraryContext'
-import { useChatLibrary } from '@/aside/useChatLibrary'
+import { libraryCount, useChatLibrary } from '@/aside/useChatLibrary'
 import { ConnectionIsland } from '@/blocks/ConnectionIsland'
-import { LIBRARY_PICKER, LibraryPicker } from '@/blocks/LibraryPicker'
+import { LIBRARY_PICKER, LibraryButton } from '@/blocks/LibraryButton'
+import { AsideLibrary } from '@/aside/AsideLibrary'
+import { LibraryList } from '@/aside/LibraryList'
+import { LibrarySidebar } from '@/aside/LibrarySidebar'
+import { LIBRARY_SIDEBAR_WIDTH } from '@/aside/libraryOut'
 import type { ItemFocus } from '@/chat/chatItems'
 import { ChatPane, type ChatPaneProps } from '@/chat/ChatPane'
 import { ChatSettingsPane, type ChatSettingsTab } from '@/chat/ChatSettingsPane'
@@ -18,7 +21,7 @@ import type { Scenario } from '@/chat/mock/scenario'
 import { SCENARIOS } from '@/chat/mock/scenarios'
 import { HeaderBubble, useNarrowScreen } from '@gadgets/ui'
 import { NarrowShell } from '@/layouts/NarrowShell'
-import { SplitLayout } from '@/layouts/SplitLayout'
+import { PageWithEnd, useEndSwapsWithAside } from '@/layouts/AppShell'
 import { ApiContext } from '@/rpc/ApiContext'
 import { ConnectionNotice } from '@/rpc/ConnectionNotice'
 import { ConnectionNoticeContext } from '@/rpc/ConnectionNoticeContext'
@@ -157,9 +160,11 @@ const MockLayout = ({ onOpenScenarios, onSetUpConnection, onAlwaysApprove, statu
   const anchor = at.of === open ? at.anchor : undefined
   const spot = useMemo(() => ({ anchor, onChange: (next: string | undefined) => setAt({ of: open, anchor: next }) }), [open, anchor])
   const library = useChatLibrary(CHAT)
-  const { items, known } = library
+  const { known } = library
   const sharedLibrary = useMemo(() => ({ key: chatLibraryKey(CHAT.workspaceId, CHAT.chatId), library }), [library])
-  const pickable = items.map((item) => ({ key: item.key, title: item.title, icon: asideItemIcon(item) }))
+  // The list of what the workspace has, along the far edge while nothing is shown beside the chat,
+  // or on a narrow screen as the aside, as the app has it (`useLibraryOut`); here for the visit.
+  const [listOut, setListOut] = useState(true)
   // The chat's settings, in the chat's place, with nothing beside them.
   const [settings, setSettings] = useState(false)
   const [settingsTab, setSettingsTab] = useState<ChatSettingsTab>('settings')
@@ -218,7 +223,27 @@ const MockLayout = ({ onOpenScenarios, onSetUpConnection, onAlwaysApprove, statu
   const narrow = useNarrowScreen()
   // Nothing to expand into on a narrow screen, where it fills the window already.
   const asPage = expanded && named !== undefined && !narrow
-  const aside = named && !settings && (asPage ? (
+  const libraryOut = listOut && named === undefined && !settings && !workspace && libraryCount(library) > 0
+  const listShown = libraryOut && narrow && !named
+  // The library's list while something is shown, which has its room, opened over the chat from its
+  // header's button, or over what is shown where that fills the window, as the app has it.
+  const libraryList = named && ((close: () => void) => (
+    <LibraryList
+      workspaceId={CHAT.workspaceId}
+      library={library}
+      current={formatAsideRef(named)}
+      framed
+      onOpen={(key) => {
+        close()
+        setOpen(key)
+      }}
+    />
+  ))
+  const libraryStep = useEndSwapsWithAside(libraryOut, named !== undefined)
+  const list = listShown && (
+    <AsideLibrary workspaceId={CHAT.workspaceId} library={library} onOpen={setOpen} onHide={() => setListOut(false)} />
+  )
+  const aside = list || (named && !settings && (asPage ? (
     <AsidePane
       placement="page"
       item={keptVersion(asideItemFor(CHAT.workspaceId, named, CHAT.chatId, known))}
@@ -238,8 +263,8 @@ const MockLayout = ({ onOpenScenarios, onSetUpConnection, onAlwaysApprove, statu
       item={asideItemFor(CHAT.workspaceId, named, CHAT.chatId, known)}
       spot={spot}
       onHide={() => setOpen(undefined)}
-      // The library's button, here while the pane is open, as the app has it.
-      choices={{ items, onSelect: setOpen }}
+      // The library's button, here only while what is shown fills the window, as the app has it.
+      library={workspace ? undefined : { count: libraryCount(library), list: filling ? libraryList : undefined }}
       onOpenPage={() => toPage(true)}
       expanded={filling}
       onShrink={() => setFilling(false)}
@@ -251,7 +276,7 @@ const MockLayout = ({ onOpenScenarios, onSetUpConnection, onAlwaysApprove, statu
       onDeleted={handlers.onDeleted}
       narrow={narrow}
     />
-  ))
+  )))
   const page = (
     <div className="relative flex min-h-0 flex-1 flex-col">
       {asPage ? null : workspace ? (
@@ -286,14 +311,9 @@ const MockLayout = ({ onOpenScenarios, onSetUpConnection, onAlwaysApprove, statu
         <ChatLibraryContext value={sharedLibrary}>
           <ChatPane
             {...CHAT}
-            headerEnd={named ? undefined : (
+            headerEnd={libraryOut || (named && filling) ? undefined : (
               <HeaderBubble name={LIBRARY_PICKER} origin="end">
-                <LibraryPicker
-                  items={pickable}
-                  reading={library.reading}
-                  onSelect={setOpen}
-                  align="end"
-                />
+                <LibraryButton count={libraryCount(library)} reading={library.reading} onShow={named ? undefined : () => setListOut(true)} list={libraryList || undefined} />
               </HeaderBubble>
             )}
             onOpenWorkspace={openWorkspace}
@@ -327,18 +347,29 @@ const MockLayout = ({ onOpenScenarios, onSetUpConnection, onAlwaysApprove, statu
 
   return (
     <div className="flex h-full p-2">
-      <SplitLayout
+      <PageWithEnd
+        endSwapsWithAside={libraryStep}
+        end={libraryOut ? {
+          defaultWidth: LIBRARY_SIDEBAR_WIDTH,
+          onDragAway: () => setListOut(false),
+          content: (
+            <LibrarySidebar
+              workspaceId={CHAT.workspaceId}
+              library={library}
+              onOpen={setOpen}
+              onHide={() => setListOut(false)}
+            />
+          ),
+        } : undefined}
         asideAlone={asPage || (filling && !narrow)}
         asideFullScreen={fullScreen && !narrow}
         aside={aside}
         onCloseAside={() => setOpen(undefined)}
         onExpandAside={named && !asPage ? () => setFilling(true) : undefined}
-        asideChoices={settings ? undefined : { items: pickable, onSelect: setOpen }}
-        edgeInset={8}
         status={status}
       >
         {page}
-      </SplitLayout>
+      </PageWithEnd>
     </div>
   )
 }

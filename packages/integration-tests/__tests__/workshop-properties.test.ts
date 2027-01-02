@@ -488,6 +488,7 @@ class ChangeRecorder extends RpcTarget implements AiChatSubscriber {
     this.applied.push({ chatId, revision, change });
   }
   stream(_chatId: number, _event: AiChatStreamEvent): void {}
+  bindings(): void {}
 }
 
 const PATH = "app.txt";

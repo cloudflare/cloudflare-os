@@ -1,7 +1,7 @@
-import type { GadgetClient } from '@gadgets/workshop-shared/api'
+import type { GadgetClient, GadgetLook } from '@gadgets/workshop-shared/api'
 
-/** The part of a gadget renaming and deleting it use, and the lease that must be disposed. */
-export type ChangedGadget = Pick<GadgetClient, 'setTitle' | 'remove'> & Disposable
+/** The part of a gadget renaming, redrawing and deleting it use, and the lease that must be disposed. */
+export type ChangedGadget = Pick<GadgetClient, 'setTitle' | 'setLook' | 'remove'> & Disposable
 
 /** The part of a workspace's Overseer they use, and the lease that must be disposed. */
 export type ChangingOverseer = { getGadget(id: number): ChangedGadget } & Disposable
@@ -25,6 +25,10 @@ export const changeGadget = async (open: () => ChangingOverseer, workpieceId: nu
 /** Gives the gadget another title, for everyone with access to its workspace. */
 export const renameGadget = (open: () => ChangingOverseer, workpieceId: number, title: string) =>
   changeGadget(open, workpieceId, (gadget) => gadget.setTitle(title))
+
+/** Has the gadget's icon drawn as `look`, for everyone who sees it. */
+export const relookGadget = (open: () => ChangingOverseer, workpieceId: number, look: GadgetLook) =>
+  changeGadget(open, workpieceId, (gadget) => gadget.setLook(look))
 
 /** Deletes the gadget, for everyone with access to its workspace. */
 export const deleteGadget = (open: () => ChangingOverseer, workpieceId: number) =>

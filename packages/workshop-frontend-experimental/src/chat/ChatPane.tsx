@@ -85,7 +85,7 @@ export type ChatPaneProps = {
   onOpenAgent?: (agentKey: string) => void
   /** Opens the chat's settings, from its title. */
   onOpenSettings?: () => void
-  /** At the far end of its header: the library's button, to show what its workspace has made beside it (`LibraryPicker`). */
+  /** At the far end of its header: the library's button, to show what its workspace has made beside it (`LibraryButton`). */
   headerEnd?: ReactNode
   /**
    * What the chat leaves to whoever can do it: opening a file or an output, which is for whoever
@@ -205,13 +205,13 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
   const acted = useMemo(
     () => (sharedLibrary || !items
       ? []
-      : actedThrough({ status: 'ready', items, pinned: pinned ?? [], title: undefined, agentActive: false, mode: 'review' })),
+      : actedThrough({ status: 'ready', items, pinned: pinned ?? [], title: undefined, agentActive: false, mode: 'review', bindings: undefined })),
     [sharedLibrary, items, pinned],
   )
   const fallbackConnectionRevision = useMemo(
     () => (sharedLibrary || !items
       ? 0
-      : connectionsSeen({ status: 'ready', items, pinned: pinned ?? [], title: undefined, agentActive: false, mode: 'review' })),
+      : connectionsSeen({ status: 'ready', items, pinned: pinned ?? [], title: undefined, agentActive: false, mode: 'review', bindings: undefined })),
     [sharedLibrary, items, pinned],
   )
   const fallbackConnections = useWorkspaceConnections(

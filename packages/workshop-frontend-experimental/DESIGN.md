@@ -41,7 +41,9 @@ duplicate these roles:
 - **Don't:** Scope the sidebar to the active workspace, hide global Recents while inside a
   workspace, or add a workspace-mode toggle to the sidebar.
 - **Instead:** Keep workspace-local navigation inside the content area or page header (as
-  `LibraryPicker` and `LibraryRail` do for a workspace's apps, or via the `WorkspaceCrumb`).
+  the library along the window's far edge (`LibrarySidebar`) does for a
+  workspace's apps, or via the `WorkspaceCrumb`). The far edge is the workspace's, the near one
+  global.
 - **Revisit if:** Users routinely juggle many concurrent chats inside a single workspace and
   header/workspace-page switching proves too slow in practice.
 

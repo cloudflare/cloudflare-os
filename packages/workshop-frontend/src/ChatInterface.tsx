@@ -3861,6 +3861,9 @@ function ChatInterface({
       forceUpdate();
     }
 
+    // What a chat's agent env binds is not shown here.
+    bindings() {}
+
     stream(chatId: number, event: AiChatStreamEvent) {
       let provisional = provisionalRef.current.get(chatId);
 

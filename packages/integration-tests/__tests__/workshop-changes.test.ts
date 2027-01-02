@@ -38,6 +38,7 @@ class ChatRecorder extends RpcTarget implements AiChatSubscriber {
     this.applied.push({ chatId, generation, revision, change, submission });
   }
   stream(_chatId: number, _event: AiChatStreamEvent): void {}
+  bindings(): void {}
 }
 
 type Client = { ws: RpcStub<Overseer>; workpieces: WorkpieceRecorder; chats: ChatRecorder };

@@ -17,7 +17,7 @@ import {
   type AdminWriteRecord, type ObserverBindingPathStep,
   type PreflightConnectionReport, type PreflightResult, type PreflightShareResult,
   type PreflightConnectOptions, type PreflightConnectResult,
-  type AgentSpawnerEnvEntry, type AgentSpawnerInfo,
+  type AgentSpawnerEnvEntry, type AgentSpawnerInfo, type ChatBinding,
   type ChatAccessRequirement, type ChatAttachmentInfo, type ChatListOptions, type WaitingAsk, type WorkspaceSummary,
   type AdminGrantRecord, type FeedbackReportContext,
 } from "@gadgets/workshop-shared/api";
@@ -81,6 +81,7 @@ import {
   getGatewayModels,
   type AiGatewayLogRoute,
 } from "./ai-gateway";
+import { ChatEnv } from "./chat-env";
 import { AgentGadgetInfo, AgentHooks, SeedBindingInfo, agentCodeChangeShape, alwaysAvailableResources, formatMissingBlueprintBindings, runAgent, substituteCapsules, summarizeArgs, type AgentStepChange, type AiChatMessageBodyWithModelData, type ChatHistory, type StepUsage, type WorktreeTurnAccess, type Steer, type StampedMessageFocus, GIT_BINDING_NAME } from "./agent";
 import { WorktreeSessionImpl } from "./worktree-session";
 import { GitImpl } from "./git-binding";
@@ -11674,62 +11675,27 @@ class OverseerImpl implements AgentHooks {
     return result;
   }
 
-  // Every binding name currently claimed in the given chat's scope: the seed layer (or, for a
-  // chat that hasn't been seeded yet, the prospective seed it would take -- see
-  // prepareChatBindings) and the names recorded on log messages (pasted resources, what a message
-  // was focused on, live connection requests, created gadgets, the arguments of delivered agent
-  // calls). Every name is stamped on its message when it is claimed, so this is a plain scan.
-  // Callers that already hold the chat's messages may pass them to skip the listing. Always
-  // includes the automatic env.GIT's name, so no new chat binding takes (and shadows) it.
-  chatScopeNames(chatId: number, chatMessages?: Iterable<AiChatMessage>): Set<string> {
+  // Every binding name currently claimed in the given chat's scope: its env (see #chatEnv), with
+  // the names still claimed or reserved. Always includes the automatic env.GIT's name, so no new
+  // chat binding takes (and shadows) it, and the scratch worktree's, even once it is gone.
+  chatScopeNames(chatId: number): Set<string> {
     let context = this.getChatAgentContext(chatId);
-    let taken: Set<string>;
-    if (context.bindings) {
-      taken = new Set(Object.keys(context.bindings));
-    } else if (context.spawnerConfig?.env) {
-      // Unseeded spawned chat: the configured names (an old-style allowlist is already a list of
-      // names). This may overclaim relative to eventual seeding -- which drops dangling targets
-      // and allowlisted names missing from the default list -- but overclaiming is harmless for
-      // the dedupe/validation this set serves.
-      let env = context.spawnerConfig.env;
-      taken = new Set(Array.isArray(env) ? env : Object.keys(env));
-    } else {
-      // Unseeded normal chat (or an old-style spawned chat with no allowlist, historically
-      // meaning "unrestricted"): the workspace default binding list.
-      taken = new Set(Object.keys(this.defaultBindingList()));
-    }
+    let env = this.#chatEnv(chatId, context.bindings ?? this.#initialSeed(context));
+    let taken = new Set([...env.bindings.keys(), ...env.claimed, ...env.reserved, GIT_BINDING_NAME]);
     if (context.scratch !== undefined) taken.add(context.scratch.bindingName);
-    taken.add(GIT_BINDING_NAME);
-    for (let msg of chatMessages ?? this.storage.chats.list({prefix: chatKeyPrefix(chatId)})) {
-      if (msg.type === "message") {
-        for (let capsule of msg.capsules ?? []) {
-          if (capsule.bindingName !== undefined) taken.add(capsule.bindingName);
-        }
-        if (msg.focus?.bindingName !== undefined) taken.add(msg.focus.bindingName);
-        for (let call of msg.toolCalls ?? []) {
-          if ((call.toolName === "createGadget" || call.toolName === "createWorktree" ||
-               call.toolName === "createExternalResource") &&
-              call.input.bindingName !== undefined) {
-            taken.add(call.input.bindingName);
-          }
-        }
-      } else if (msg.type === "connectionRequest") {
-        if (msg.bindingName !== undefined && msg.state !== "denied") {
-          taken.add(msg.bindingName);
-        }
-      } else if (msg.type === "changes") {
-        for (let created of msg.createdGadgets ?? []) {
-          taken.add(created.bindingName);
-        }
-        for (let created of msg.createdWorktrees ?? []) {
-          taken.add(created.bindingName);
-        }
-      } else if (msg.type === "agentCallback") {
-        // Absent on a message from before durable calls, which binds nothing.
-        if (msg.bindingName !== undefined) taken.add(msg.bindingName);
-      }
-    }
     return taken;
+  }
+
+  // The chat's env as the agent's replay builds it (see ChatEnv): from its latest compaction
+  // checkpoint, then `seed` -- its seed layer, or for a chat not seeded yet the seed it would take
+  // -- then its log from that checkpoint on.
+  #chatEnv(chatId: number, seed: Record<string, WorkpieceId>): ChatEnv {
+    let checkpoint = this.getActiveChatCompaction(chatId);
+    let env = new ChatEnv(checkpoint?.chatBindings);
+    for (let [name, target] of Object.entries(seed)) env.bind(name, {type: "workpiece", id: target});
+    let start = checkpoint && chatKey(chatId, checkpoint.compactedTo);
+    for (let msg of this.storage.chats.list({prefix: chatKeyPrefix(chatId), start})) env.take(msg);
+    return env;
   }
 
   // Choose a binding name for a resource using the quick model, validated and deduped. Returns
@@ -11805,6 +11771,133 @@ class OverseerImpl implements AgentHooks {
     return fallbackBindingName(suggested || "RESOURCE", isTaken);
   }
 
+  // The seed binding layer a chat takes on first use, less the ambient resources (which
+  // prepareChatBindings names and folds in): a spawned chat's configured bindings, else the
+  // workspace default binding list, plus the chat's scratch worktree.
+  //
+  // A seed never takes the automatic env.GIT's name, which a chat binding would shadow (see
+  // getEnvForAgent). The name can still arrive from before it was reserved -- a legacy gadget
+  // binding in the default list, or an old spawner's frozen env -- so such an entry is renamed
+  // rather than dropped, keeping its target reachable. (A chat seeded before the reservation keeps
+  // its GIT binding: a seed entry is never renamed.)
+  #initialSeed({spawnerConfig, scratch}: Pick<AiChatAgentContext, "spawnerConfig" | "scratch">)
+      : Record<string, WorkpieceId> {
+    let seed: Record<string, WorkpieceId> = Object.create(null);
+    if (spawnerConfig) {
+      // Spawned chats see only the spawner's configured bindings. The frozen config may predate
+      // the structured env -- `env?: string[]` was a binding-name allowlist, with absence meaning
+      // "unrestricted" -- in which case it is resolved against the current default binding list,
+      // mirroring how the storage migration rewrites stored spawner records.
+      let env = spawnerConfig.env;
+      if (env === undefined || Array.isArray(env)) {
+        for (let [name, target] of Object.entries(this.defaultBindingList())) {
+          if (env === undefined || env.includes(name)) seed[name] = target;
+        }
+      } else {
+        // Drop entries whose targets no longer exist. (A worktree can't be configured --
+        // newAgentSpawnerGatekeeper rejects one -- so none can appear here either.)
+        for (let [name, target] of Object.entries(env)) {
+          if (this.storage.gadgets.get(target)?.type === "gadget" ||
+              this.storage.gatekeepers.get(target)) {
+            seed[name] = target;
+          }
+        }
+      }
+    } else {
+      Object.assign(seed, this.defaultBindingList());
+    }
+    if (scratch !== undefined &&
+        this.storage.gadgets.get(scratch.worktreeId)?.type === "worktree") {
+      seed[scratch.bindingName] = scratch.worktreeId;
+    }
+    if (GIT_BINDING_NAME in seed) {
+      let target = seed[GIT_BINDING_NAME];
+      delete seed[GIT_BINDING_NAME];
+      seed[fallbackBindingName(GIT_BINDING_NAME, name => name in seed || name === GIT_BINDING_NAME)] =
+          target;
+    }
+    return seed;
+  }
+
+  // The workspace's ambient resources, by gatekeeper id (immutable), for determinism.
+  #ambientIds(): WorkpieceId[] {
+    return [...this.storage.gatekeepers.list()]
+        .filter(gk => gk.creationSpec.type === "ambient")
+        .map(gk => gk.id)
+        .toSorted((a, b) => a - b);
+  }
+
+  // The ambient resources a seeded chat takes in at its next turn (see prepareChatBindings): for a
+  // regular chat, those the workspace gained since it took in the last; a spawned chat's seed is
+  // all it ever has (see #gadgetReach).
+  #ambientToTakeIn(context: AiChatAgentContext): WorkpieceId[] {
+    if (context.spawnerConfig) return [];
+    let known = new Set(context.alwaysAvailableCapsuleIds);
+    return this.#ambientIds().filter(id => !known.has(id));
+  }
+
+  // What listChatBindings said of each chat since it last changed, until the microtasks queued with
+  // it have run: what each of the workspace's chat subscribers is sent of one change, read once
+  // (see subscribeToChat).
+  #chatBindingsNow = new Map<number, ChatBinding[]>();
+
+  // listChatBindings(chatId), shared by the subscribers sent one change (see #chatBindingsNow).
+  chatBindingsNow(chatId: number): ChatBinding[] {
+    let bindings = this.#chatBindingsNow.get(chatId);
+    if (bindings === undefined) {
+      if (this.#chatBindingsNow.size === 0) queueMicrotask(() => this.#chatBindingsNow.clear());
+      bindings = this.listChatBindings(chatId);
+      this.#chatBindingsNow.set(chatId, bindings);
+    }
+    return bindings;
+  }
+
+  // What the chat's env binds may have changed: chatBindingsNow reads it again.
+  chatBindingsChanged(chatId: number): void {
+    this.#chatBindingsNow.delete(chatId);
+  }
+
+  // What a chat's env binds to workpieces (see Overseer.listChatBindings), read as the agent's
+  // replay reads it (see #chatEnv); for a chat not seeded yet, with the ambient resources
+  // prepareChatBindings would fold in, which have no names until then. Each workpiece once, under
+  // the first name the env holds for it. Without `chatId`, what a new chat would be seeded with.
+  listChatBindings(chatId?: number): ChatBinding[] {
+    if (chatId !== undefined && !this.storage.chatMeta.get(chatId)) return [];
+    let context = chatId === undefined ? undefined : this.storage.chatContext.get(chatId);
+    let seed = context?.bindings ?? this.#initialSeed(context ?? {});
+    let env = chatId === undefined ? new ChatEnv() : this.#chatEnv(chatId, seed);
+    if (chatId === undefined) {
+      for (let [name, target] of Object.entries(seed)) env.bind(name, {type: "workpiece", id: target});
+    }
+    let bindings: ChatBinding[] = [];
+    let listed = new Set<WorkpieceId>();
+    let add = (name: string | undefined, target: WorkpieceId, inherited: boolean) => {
+      // One blocked until the workspace restarts is left out, as prepareChatBindings leaves it out
+      // of the agent's env, and so is a name from before names were checked, which the agent's env
+      // skips (see getEnvForAgent).
+      if (listed.has(target) || !this.gatekeeperUsable(target)) return;
+      if (name !== undefined) {
+        try {
+          validateBindingName(name);
+        } catch {
+          return;
+        }
+      }
+      listed.add(target);
+      bindings.push(name === undefined ? {target, inherited} : {name, target, inherited});
+    };
+    // Inherited: what the chat was handed, under the name it was handed as -- less its scratch
+    // worktree, which is in its seed but is the chat's own.
+    for (let [name, entry] of env.bindings) {
+      if (entry.type !== "workpiece") continue;
+      add(name, entry.id, seed[name] === entry.id && entry.id !== context?.scratch?.worktreeId);
+    }
+    if (context?.bindings === undefined) {
+      for (let id of this.#ambientIds()) add(undefined, id, true);
+    }
+    return bindings;
+  }
+
   // Prepare and return the chat's seed binding layer, including the always-available (ambient)
   // resources with their discovery catalogs. Called at agent turn start, before history replay.
   //
@@ -11831,58 +11924,14 @@ class OverseerImpl implements AgentHooks {
       // Capture the ambient set + order on first use. Ordered by gatekeeper id (immutable) for
       // determinism. A since-disconnected one stays in the list but becomes inert; ones the
       // workspace gains later are appended below.
-      context.alwaysAvailableCapsuleIds = [...this.storage.gatekeepers.list()]
-          .filter(gk => gk.creationSpec.type === "ambient")
-          .map(gk => gk.id)
-          .toSorted((a, b) => a - b);
+      context.alwaysAvailableCapsuleIds = this.#ambientIds();
       dirty = true;
     }
     let ambientIds = context.alwaysAvailableCapsuleIds;
 
     if (context.bindings === undefined) {
-      let seed: Record<string, WorkpieceId> = Object.create(null);
-      if (context.spawnerConfig) {
-        // Spawned chats see only the spawner's configured bindings. The frozen config may
-        // predate the structured env -- `env?: string[]` was a binding-name allowlist, with
-        // absence meaning "unrestricted" -- in which case it is resolved against the current
-        // default binding list, mirroring how the storage migration rewrites stored spawner
-        // records.
-        let env = context.spawnerConfig.env;
-        if (env === undefined || Array.isArray(env)) {
-          for (let [name, target] of Object.entries(this.defaultBindingList())) {
-            if (env === undefined || env.includes(name)) seed[name] = target;
-          }
-        } else {
-          // Drop entries whose targets no longer exist. (A worktree can't be configured --
-          // newAgentSpawnerGatekeeper rejects one -- so none can appear here either.)
-          for (let [name, target] of Object.entries(env)) {
-            if (this.storage.gadgets.get(target)?.type === "gadget" ||
-                this.storage.gatekeepers.get(target)) {
-              seed[name] = target;
-            }
-          }
-        }
-      } else {
-        Object.assign(seed, this.defaultBindingList());
-      }
-
-      let scratch = context.scratch;
-      if (scratch !== undefined &&
-          this.storage.gadgets.get(scratch.worktreeId)?.type === "worktree") {
-        seed[scratch.bindingName] = scratch.worktreeId;
-      }
-
-      // A new seed never takes the automatic env.GIT's name, which a chat binding would shadow
-      // (see getEnvForAgent). The name can still arrive from before it was reserved -- a legacy
-      // gadget binding in the default list, or an old spawner's frozen env -- so such an entry is
-      // renamed rather than dropped, keeping its target reachable. (A chat seeded before the
-      // reservation keeps its GIT binding: a seed entry is never renamed.)
+      let seed = this.#initialSeed(context);
       let isSeedNameTaken = (name: string) => name in seed || name === GIT_BINDING_NAME;
-      if (GIT_BINDING_NAME in seed) {
-        let target = seed[GIT_BINDING_NAME];
-        delete seed[GIT_BINDING_NAME];
-        seed[fallbackBindingName(GIT_BINDING_NAME, isSeedNameTaken)] = target;
-      }
 
       // Fold the ambient resources into the seed, each named by its gatekeeper's suggested
       // binding name (deduped); skip any whose target already has a name in the seed.
@@ -11901,121 +11950,59 @@ class OverseerImpl implements AgentHooks {
 
     // --- The naming chokepoint: stamp binding names onto persisted messages that lack them. ---
     // First collect every name already in the chat's scope (and a target -> name map for reuse)
-    // from the seed plus the log, then name and stamp the unnamed, in log order. We scan and
-    // stamp the caller's in-memory message objects (not a fresh storage listing, which would
-    // deserialize separate copies): the caller replays these same objects right after we return,
-    // and must see the names we stamp. (This scan can't reuse chatScopeNames: that method rereads
-    // the chat context from storage, where a seed map created just above isn't persisted yet.)
-    // TODO: The logic here is replaying the chat message log to regenerate the binding map.
-    //   Could this logic be incorporated into the chat log replay that happens inside runAgent(),
-    //   in agent.ts? It feels similar, and it would be nice to consolidate all "tool call replay"
-    //   logic into one place. Ideally, there shouldn't be logic outside of agent.ts that is
-    //   interpreting tool semantics at all (though making that true will require more refactoring
-    //   than just this).
-    let taken = new Set([...Object.keys(seedMap), GIT_BINDING_NAME]);  // (see chatScopeNames)
-    let nameByTarget = new Map<WorkpieceId, string>();
-    for (let [name, target] of Object.entries(seedMap)) {
-      if (!nameByTarget.has(target)) nameByTarget.set(target, name);
-    }
-    // Names allocated before the compaction boundary aren't in `chatMessages`, so take them from the
-    // checkpoint. Skipping them would hand a new resource a name the prefix already bound, and replay
-    // -- which seeds its map from the same checkpoint -- would keep resolving that name to the older
-    // target while rendering the new resource's link with it.
-    for (let [name, entry] of this.getActiveChatCompaction(chatId)?.chatBindings ?? []) {
-      taken.add(name);
-      if (entry.type === "workpiece" && !nameByTarget.has(entry.id)) {
-        nameByTarget.set(entry.id, name);
-      }
-    }
-    let namingLog = chatMessages;
+    // from the seed plus the log, read as the agent's replay reads it (ChatEnv), then name and
+    // stamp the unnamed, in log order. We scan and stamp the caller's in-memory message objects
+    // (not a fresh storage listing, which would deserialize separate copies): the caller replays
+    // these same objects right after we return, and must see the names we stamp. (This can't
+    // reuse chatScopeNames: that method rereads the chat context from storage, where a seed map
+    // created just above isn't persisted yet.)
+    // The env is built as the replay builds it (see #chatEnv): the checkpoint of the names
+    // allocated before the compaction boundary, which `chatMessages` lacks, then the seed, then the
+    // log. Skipping the checkpoint would hand a new resource a name the prefix already bound, and
+    // replay -- which starts from the same checkpoint -- would keep resolving that name to the
+    // older target while rendering the new resource's link with it.
+    let env = new ChatEnv(this.getActiveChatCompaction(chatId)?.chatBindings);
+    for (let [name, target] of Object.entries(seedMap)) env.bind(name, {type: "workpiece", id: target});
+    let named = (target: WorkpieceId) => env.nameOf(target) !== undefined;
+    // Whether anything the log introduced has no name stamped yet: a pasted resource, what a
+    // message was focused on where the chat held no binding for it, a connection request from
+    // before agents named their own.
     let anythingToName = false;
-    for (let msg of namingLog) {
-      if (msg.type === "message") {
-        for (let capsule of msg.capsules ?? []) {
-          if (capsule.bindingName !== undefined) {
-            taken.add(capsule.bindingName);
-            if (!nameByTarget.has(capsule.gatekeeperId)) {
-              nameByTarget.set(capsule.gatekeeperId, capsule.bindingName);
-            }
-          } else {
-            anythingToName = true;
-          }
-        }
-        let {focus} = msg;
-        if (focus?.bindingName !== undefined) {
-          taken.add(focus.bindingName);
-          if (!nameByTarget.has(focus.gadgetId)) nameByTarget.set(focus.gadgetId, focus.bindingName);
-        } else if (focus && !nameByTarget.has(focus.gadgetId)) {
-          anythingToName = true;
-        }
-        for (let call of msg.toolCalls ?? []) {
-          if (call.toolName === "createGadget") {
-            taken.add(call.input.bindingName);
-            if (call.output && !nameByTarget.has(call.output.gadgetId)) {
-              nameByTarget.set(call.output.gadgetId, call.input.bindingName);
-            }
-          } else if (call.toolName === "createWorktree") {
-            taken.add(call.input.bindingName);
-            if (call.output && !nameByTarget.has(call.output.worktreeId)) {
-              nameByTarget.set(call.output.worktreeId, call.input.bindingName);
-            }
-          } else if (call.toolName === "createExternalResource") {
-            taken.add(call.input.bindingName);
-            if (call.output && !nameByTarget.has(call.output.gatekeeperId)) {
-              nameByTarget.set(call.output.gatekeeperId, call.input.bindingName);
-            }
-          }
-        }
-      } else if (msg.type === "connectionRequest") {
-        if (msg.bindingName !== undefined) {
-          if (msg.state !== "denied") taken.add(msg.bindingName);
-          if (msg.gatekeeperId !== undefined && !nameByTarget.has(msg.gatekeeperId)) {
-            nameByTarget.set(msg.gatekeeperId, msg.bindingName);
-          }
-        } else if (msg.state !== "denied") {
-          anythingToName = true;
-        }
-      } else if (msg.type === "changes") {
-        for (let created of msg.createdGadgets ?? []) {
-          taken.add(created.bindingName);
-          if (!nameByTarget.has(created.gadgetId)) {
-            nameByTarget.set(created.gadgetId, created.bindingName);
-          }
-        }
-        for (let created of msg.createdWorktrees ?? []) {
-          taken.add(created.bindingName);
-          if (!nameByTarget.has(created.worktreeId)) {
-            nameByTarget.set(created.worktreeId, created.bindingName);
-          }
-        }
-      } else if (msg.type === "agentCallback") {
-        if (msg.bindingName !== undefined) taken.add(msg.bindingName);
-      }
+    for (let msg of chatMessages) {
+      env.take(msg);
+      anythingToName ||=
+          msg.type === "message" &&
+              ((msg.capsules ?? []).some(capsule => capsule.bindingName === undefined) ||
+               (msg.focus !== undefined && msg.focus.bindingName === undefined &&
+                !named(msg.focus.gadgetId))) ||
+          msg.type === "connectionRequest" &&
+              msg.bindingName === undefined && msg.state !== "denied";
     }
+    let nameByTarget = new Map<WorkpieceId, string>();
+    for (let [name, entry] of env.bindings) {
+      if (entry.type === "workpiece" && !nameByTarget.has(entry.id)) nameByTarget.set(entry.id, name);
+    }
+    let taken = new Set([
+      ...env.bindings.keys(), ...env.claimed, ...env.reserved, GIT_BINDING_NAME,  // (see chatScopeNames)
+    ]);
 
     // A regular chat also takes in each ambient resource the workspace gained after the chat
     // started (e.g. the owner turned on Web Search), deduped against every name in its scope. The
     // system prompt keeps the list the chat started with; the agent learns of the new resource from
     // a "catalogChange" message instead (see agent.ts). A spawned chat takes in none (see
     // #gadgetReach).
-    if (!context.spawnerConfig) {
-      let known = new Set(ambientIds);
-      let gained = [...this.storage.gatekeepers.list()]
-          .filter(gk => gk.creationSpec.type === "ambient" && !known.has(gk.id))
-          .map(gk => gk.id)
-          .toSorted((a, b) => a - b);
-      for (let id of gained) {
-        if (nameByTarget.has(id)) continue;  // a legacy chat's new seed can already bind it
-        let name = await this.#ambientBindingName(id, n => taken.has(n));
-        seedMap[name] = id;
-        taken.add(name);
-        nameByTarget.set(id, name);
-      }
-      if (gained.length > 0) {
-        ambientIds = [...ambientIds, ...gained];
-        context.alwaysAvailableCapsuleIds = ambientIds;
-        dirty = true;
-      }
+    let gained = this.#ambientToTakeIn(context);
+    for (let id of gained) {
+      if (nameByTarget.has(id)) continue;  // a legacy chat's new seed can already bind it
+      let name = await this.#ambientBindingName(id, n => taken.has(n));
+      seedMap[name] = id;
+      taken.add(name);
+      nameByTarget.set(id, name);
+    }
+    if (gained.length > 0) {
+      ambientIds = [...ambientIds, ...gained];
+      context.alwaysAvailableCapsuleIds = ambientIds;
+      dirty = true;
     }
 
     if (anythingToName) {
@@ -12050,7 +12037,7 @@ class OverseerImpl implements AgentHooks {
         return name;
       };
 
-      for (let msg of namingLog) {
+      for (let msg of chatMessages) {
         let stamped = false;
         if (msg.type === "message") {
           for (let capsule of msg.capsules ?? []) {
@@ -17474,6 +17461,12 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
         .map(meta => this.impl.chatMetaForClient(meta));
   }
 
+  async listChatBindings(chatId?: number): Promise<ChatBinding[]> {
+    // After the ambient resources are reconciled, as listSlashCommands waits for them.
+    await this.slashCommandsReady;
+    return this.impl.listChatBindings(chatId);
+  }
+
   async getChatMetadata(chatId: number): Promise<AiChatMetadata | undefined> {
     let meta = this.impl.storage.chatMeta.get(chatId);
     return meta && this.impl.chatMetaForClient(meta);
@@ -17591,18 +17584,63 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
       subscriber.message(chatMessageForClient(self.impl, record)).catch(unsubscribe);
     }
 
+    // What each chat's env binds, as last sent, so that each change is sent once. Sent as a
+    // message brings something in, or a turn's start names it or seeds the chat (writing its
+    // context): once what was written is there to read, and once for all a turn's start writes.
+    // What that leaves unchanged is not sent.
+    let sentBindings = new Map<number, string>();
+    let bindingsDue = new Set<number>();
+    function deliverBindings(chatId: number) {
+      impl.chatBindingsChanged(chatId);
+      if (bindingsDue.size === 0) queueMicrotask(sendBindings);
+      bindingsDue.add(chatId);
+    }
+    function sendBindings() {
+      let due = [...bindingsDue];
+      bindingsDue.clear();
+      if (disposed) return;
+      for (let chatId of due) {
+        let bindings = impl.chatBindingsNow(chatId);
+        let sent = JSON.stringify(bindings);
+        if (sentBindings.get(chatId) === sent) continue;
+        sentBindings.set(chatId, sent);
+        // A client from before this callback lacks it, and misses only these.
+        subscriber.bindings(chatId, bindings).catch(() => {});
+      }
+    }
+    let bindsWorkpiece = (record: AiChatMessage) => {
+      let env = new ChatEnv();
+      env.take(record);
+      return [...env.bindings.values()].some(entry => entry.type === "workpiece");
+    };
+
     let msgSubscriber = {
       add(record: AiChatMessage) {
         deliverMessage(record);
+        if (bindsWorkpiece(record)) deliverBindings(record.chatId);
       },
       update(oldRecord: AiChatMessage, newRecord: AiChatMessage): void {
         // Chat messages are normally immutable, but connectionRequest and webFetchRequest messages
-        // are mutated in place when the user decides. Re-deliver so the client (which indexes by
-        // sequence) replaces the cached message and re-renders the card.
+        // are mutated in place when the user decides, and a turn's start stamps binding names on
+        // what introduced resources. Re-deliver so the client (which indexes by sequence) replaces
+        // the cached message and re-renders the card.
         deliverMessage(newRecord);
+        if (bindsWorkpiece(newRecord)) deliverBindings(newRecord.chatId);
       },
       remove(record: AiChatMessage): void {
         // Never happens.
+      }
+    }
+
+    let contextSubscriber = {
+      add(record: AiChatAgentContext) {
+        deliverBindings(record.chatId);
+      },
+      update(oldRecord: AiChatAgentContext, newRecord: AiChatAgentContext): void {
+        deliverBindings(newRecord.chatId);
+      },
+      remove(record: AiChatAgentContext): void {
+        sentBindings.delete(record.chatId);
       }
     }
 
@@ -17612,6 +17650,7 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
       disposed = true;
       chats.unsubscribe(msgSubscriber);
       chatMeta.unsubscribe(metaSubscriber);
+      impl.storage.chatContext.unsubscribe(contextSubscriber);
       self.impl.removeChatSubscriber(subscriber);
       subscriber[Symbol.dispose]();
     };
@@ -17656,6 +17695,7 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
 
     chatMeta.subscribe(metaSubscriber);
     chats.subscribe(msgSubscriber);
+    impl.storage.chatContext.subscribe(contextSubscriber);
 
     // @ts-expect-error Bugs in native RPC types make this not work currently.
     return this.#subscriptionLease(new NativeRpcStub<{}>({
@@ -18424,6 +18464,7 @@ class UseOverseerInterface extends RpcTarget implements Overseer {
     this.#deny();
   }
   async listAgentSpawners(_chatId?: number): Promise<AgentSpawnerInfo[]> { this.#deny(); }
+  async listChatBindings(_chatId?: number): Promise<ChatBinding[]> { this.#deny(); }
   // Pending actions are queried eagerly for the badge; resolved history is demand-loaded. Return
   // an empty terminal page so this speculative read does not fail for "use" collaborators.
   async listActions(_options?: {beforeId?: number, filter?: ActionHistoryFilter})

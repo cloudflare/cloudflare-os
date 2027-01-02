@@ -3,7 +3,7 @@ import { publishHeight } from '@gadgets/ui'
 
 export type ChatLayoutProps = {
   header?: ReactNode
-  /** At the far end of the header, such as the library's button (`LibraryPicker`). */
+  /** At the far end of the header, such as the library's button (`LibraryButton`). */
   headerEnd?: ReactNode
   composer: ReactNode
   /** The message list, which owns its scrolling. */

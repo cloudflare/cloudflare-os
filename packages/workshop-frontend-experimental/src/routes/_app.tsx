@@ -1,13 +1,20 @@
 import { useMemo, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { createFileRoute, Outlet, useLocation, useMatch, useNavigate, useParams, useRouter } from '@tanstack/react-router'
 import { isUrlId } from '@gadgets/workshop-shared/api'
-import { asideItemFor, carriedOpen, formatAsideRef, itemPage as itemPageTo, itemPageId, keptVersion, outputPage, pageOf, parseAsideRef, parseItemPageId, type AsideItem, type AsideOutput } from '@/aside/asideItems'
+import { gadgetLookOf } from '@/components/gadgetLook'
+import { useGadgetChanges } from '@/gadgets/useGadgetChanges'
+import { asideItemFor, carriedOpen, formatAsideRef, itemPage as itemPageTo, itemPageId, keptVersion, outputPage, outputSettings, pageOf, parseAsideRef, parseItemPageId, type AsideItem, type AsideOutput } from '@/aside/asideItems'
 import { GadgetLinkPane } from '@/aside/GadgetLinkPane'
-import { asideItemIcon } from '@/aside/asideItemIcon'
+import { AsideLibrary } from '@/aside/AsideLibrary'
+import { LibraryList } from '@/aside/LibraryList'
+import { LibrarySidebar } from '@/aside/LibrarySidebar'
 import { AsidePane } from '@/aside/AsidePane'
-import { rememberShown } from '@/aside/lastShown'
-import { carryAside, useAsideNavigation, useSpotAddress, type BesideRef } from '@/aside/useAsideNavigation'
+import { LIBRARY_SIDEBAR_WIDTH, useLibraryOut, useRoomForLibrary } from '@/aside/libraryOut'
+import { useSettledLibrary } from '@/aside/useSettledLibrary'
+import { rememberAway, rememberShown } from '@/aside/lastShown'
+import { asideGoingTo, useAsideNavigation, useSpotAddress, type BesideRef } from '@/aside/useAsideNavigation'
 import { ChatLibraryContext, chatLibraryKey } from '@/aside/ChatLibraryContext'
+import { LibraryPickerContext } from '@/aside/LibraryPickerContext'
 import { useChatLibrary } from '@/aside/useChatLibrary'
 import { waitingCountsOf, waitingWords } from '@/workspaces/waitingWords'
 import { ConnectionIsland, type ConnectionIslandState } from '@/blocks/ConnectionIsland'
@@ -29,7 +36,8 @@ import { keepPinOrder, withPinAt } from '@/workspaces/pinOrder'
 import { formatActivity, useNarrowScreen } from '@gadgets/ui'
 import { usePreferences, usePreferencesSnapshot } from '@/prefs/UserPreferencesContext'
 import { UserPreferencesProvider } from '@/rpc/UserPreferencesProvider'
-import { AppShell } from '@/layouts/AppShell'
+import { AppShell, useEndSwapsWithAside } from '@/layouts/AppShell'
+import { useArrivedWith } from '@/layouts/paneMotion'
 import { NarrowShell } from '@/layouts/NarrowShell'
 import { useUnread } from '@/notifications/UnreadContext'
 import { UnreadProvider } from '@/notifications/UnreadProvider'
@@ -254,8 +262,25 @@ const AppFrame = () => {
       ? { kind: 'output', workspaceId: besideOf.workspaceId, workpieceId: named.workpieceId }
       : undefined,
   )
-  const library = useChatLibrary(shownFrom)
-  const { items, known } = library
+  const library = useChatLibrary(shownFrom, chatPage === undefined && newChatIn !== undefined)
+  const { known } = library
+  // The list, drawn as one once all of it is in, and only ever the page's: going to another chat,
+  // its own as last drawn, or nothing until it is in, the list staying out meanwhile (`rows`). Its
+  // rows open only in their own workspace, and those of a chat's alone (`ofChat`) beside it only.
+  const { library: listed, beside: listedBeside, rows: listedRows } = useSettledLibrary(shownFrom, library)
+  const openListed = (key: string) => {
+    if (besideOf === undefined || listedBeside?.workspaceId !== besideOf.workspaceId) return
+    if (listedBeside.chatId !== chatId && listed.ofChat.has(key)) return
+    // A new chat's, unsent, is remembered as nothing's: not as the workspace's own page's.
+    aside.show(key, chatId === undefined ? undefined : { workspaceId: besideOf.workspaceId, chatId })
+  }
+  // Beside a chat or a new one in a workspace, the list of what the workspace has, while it is out
+  // and there is anything to list: along the window's far edge, or on a narrow screen, as the
+  // aside while nothing is named. Not beside the workspace's own page, whose Library tab is that list.
+  const libraryOut = useLibraryOut(narrow, named !== undefined) && besideOf !== undefined && workspacePage === undefined && listedRows > 0
+  const listShown = libraryOut && narrow && named === undefined
+  // Opening something tucks the library away and closing it brings it back, in one step with the pane.
+  const libraryStep = useEndSwapsWithAside(libraryOut, named !== undefined)
   const sharedLibrary = useMemo(
     () => (shownFrom !== undefined ? { key: chatLibraryKey(shownFrom.workspaceId, shownFrom.chatId), library } : null),
     [shownFrom?.workspaceId, shownFrom?.chatId, library],
@@ -278,6 +303,15 @@ const AppFrame = () => {
     void router.navigate({ to: '.', search: true, params: true, hash: on ? FULL_SCREEN : undefined, replace: !on, state: on ? { ...opened, fullScreenHere: true } : opened })
   })
   const pathname = useLocation({ select: (location) => location.pathname })
+  // Whether what is shown beside the page, as its address has it, last came or went with the page
+  // gone to, as a chat comes back as it was left (`asideGoingTo`): there, or gone, at once.
+  const openInAddress = useLocation({ select: (location) => location.search.open !== undefined })
+  const asideWithPage = useArrivedWith(pathname, openInAddress)
+  // And so with the library along the far edge: with what is beside the page, when it gives its
+  // room to that or takes it back (`libraryStep`); on its own otherwise, so that put away or
+  // brought back on a page, it moves, though what is beside it came with the page.
+  const libraryArrived = useArrivedWith(pathname, libraryOut)
+  const libraryWithPage = libraryStep ? asideWithPage : libraryArrived
   // A narrow screen is filled already.
   const fillable = !narrow && (ownPage || (besideOf !== undefined && named !== undefined))
   const fullScreen = fillable && hashed
@@ -288,6 +322,27 @@ const AppFrame = () => {
   const expandable = !narrow && besideOf !== undefined && named !== undefined
   if (expandedAt !== undefined && (expandedAt !== pathname || !expandable)) setExpandedAt(undefined)
   const expanded = expandable && expandedAt === pathname
+  // The library's list while something is shown beside a chat, which has the list's room, or where
+  // the window has none for it: opened over the chat from its header's button (`ChatLibraryButton`),
+  // or over what is shown from the pane's where that fills the window, choosing from it showing that instead.
+  const roomForLibrary = useRoomForLibrary()
+  const libraryList = besideOf && (named || (!narrow && !roomForLibrary)) && workspacePage === undefined ? (close: () => void) => (
+    <LibraryList
+      key={listedBeside?.workspaceId ?? besideOf.workspaceId}
+      workspaceId={listedBeside?.workspaceId ?? besideOf.workspaceId}
+      library={listed}
+      current={named && formatAsideRef(named)}
+      framed
+      onOpen={(key) => {
+        close()
+        // What is shown already, picked, is only the list put away.
+        if (named === undefined || key !== formatAsideRef(named)) openListed(key)
+      }}
+      outputHref={(output) => router.buildLocation(outputPage(output)).href}
+      onOpenSettings={(output) => void navigate(outputSettings(output))}
+    />
+  ) : undefined
+  const picker = shownFrom && { key: chatLibraryKey(shownFrom.workspaceId, shownFrom.chatId), count: listedRows, reading: listed.reading, list: expanded || fullScreen ? undefined : libraryList }
   // The sidebar out over a narrow screen, which, like full screen, is left behind with the page:
   // going anywhere puts it away.
   const [sidebarAt, setSidebarAt] = useState<string>()
@@ -328,19 +383,8 @@ const AppFrame = () => {
   // its workspace, which they are about; the server checks again.
   const builds = (inWorkspace: string) =>
     workspacesState.status === 'ready' && workspacesState.workspaces.some(({ id, role }) => id === inWorkspace && role !== 'use')
-  const openSettings = (output: AsideOutput, title: string, pickingIcon = false) => {
-    const page = { to: '/app/$itemId/settings', params: { itemId: itemPageId(output.workspaceId, { kind: 'output', workpieceId: output.workpieceId }) } } as const
-    const asked = pickingIcon ? Date.now() : undefined
-    // Asked for where they are already shown, as to change its icon again, it is the same step of
-    // the history: where it was come to from, and its tab, stay as they are.
-    if (router.state.location.pathname === router.buildLocation(page).pathname) {
-      return navigate({ to: '.', search: (search: Record<string, unknown>) => search, state: (state) => ({ ...state, pickingIcon: asked }), replace: true })
-    }
-    // To change its icon is asked from the sidebar, wherever the user is, so the way back from
-    // there is to the gadget, not a step back, unless the gadget is where they are.
-    const onItem = itemPage?.params.itemId === page.params.itemId
-    return navigate({ ...page, search: {}, state: { fromItem: !pickingIcon || onItem, gadgetTitle: title, pickingIcon: asked } })
-  }
+  const openSettings = (output: AsideOutput, title: string) =>
+    navigate({ to: '/app/$itemId/settings', params: { itemId: itemPageId(output.workspaceId, { kind: 'output', workpieceId: output.workpieceId }) }, search: {}, state: { fromItem: true, gadgetTitle: title } })
   // The chat an update from a gadget's template was proposed in, with the gadget beside it, showing it.
   const openUpdate = (output: AsideOutput, chatId: number) =>
     navigate({
@@ -353,6 +397,7 @@ const AppFrame = () => {
   // there, greeted by the item's name: where an item's Chat goes.
   const openChatWith = (inWorkspace: string, open: string, chat: { id: number; title?: string }) => {
     rememberShown(preferences, inWorkspace, chat.id, open)
+    rememberAway(inWorkspace, chat.id, false)
     void navigate({ to: '/workspace/$workspaceId/chat/$chatId', params: { workspaceId: inWorkspace, chatId: chat.id }, search: { open }, state: { chatTitle: chat.title } })
   }
   const newChatWith = (inWorkspace: string, open: string, gadgetTitle: string) =>
@@ -424,8 +469,9 @@ const AppFrame = () => {
         onUpdateProposed={openUpdate}
         onDeleted={aside.hide}
         onHide={aside.hide}
-        // The library's button, which is here while the pane is open, and in the chat's header while it is not.
-        choices={{ items, onSelect: (key) => aside.show(key, { workspaceId: besideWorkspaceId, chatId }) }}
+        // The library's button, which is the chat's header's while the chat is in sight: here only
+        // where what is shown fills the window.
+        library={workspacePage === undefined ? { count: listedRows, list: expanded || fullScreen ? libraryList : undefined } : undefined}
         expanded={expanded}
         onShrink={() => setExpanded(false)}
         onExpand={() => setExpanded(true)}
@@ -433,6 +479,18 @@ const AppFrame = () => {
         besideChat={workspacePage === undefined}
         // Its page names the chat, which it goes back to, and a file is fetched through.
         onOpenPage={page && (() => navigate({ ...page, search: { chat: chatId }, state: { fromChat: true } }))}
+      />
+    )
+  } else if (besideOf && listShown) {
+    const { workspaceId: besideWorkspaceId } = besideOf
+    asideElement = (
+      <AsideLibrary
+        workspaceId={listedBeside?.workspaceId ?? besideWorkspaceId}
+        library={listed}
+        onOpen={openListed}
+        onHide={aside.hide}
+        outputHref={(output) => router.buildLocation(outputPage(output)).href}
+        onOpenSettings={(output) => void navigate(outputSettings(output))}
       />
     )
   }
@@ -579,21 +637,23 @@ const AppFrame = () => {
   // Each puts the sidebar away on a narrow screen, even where it goes to the page it is over.
   const openWorkspace = (id: string) => {
     leaveSidebar()
-    // What is shown beside one of the workspace's pages stays beside its own.
-    const open = besideOf?.workspaceId === id ? carryAside(preferences, besideOf.open, { workspaceId: id }) : undefined
+    // As it was left; else what is shown beside one of the workspace's pages stays beside its own.
+    const open = asideGoingTo(preferences, besideOf?.workspaceId === id ? besideOf.open : undefined, { workspaceId: id })
     void navigate({ to: '/workspace/$workspaceId', params: { workspaceId: id }, search: { open } })
   }
   const openChat = (chat: SidebarChat) => {
     const recent = recentOf(chat) ?? ghostById.get(chat.id)
     if (!recent) return
     leaveSidebar()
-    const open = besideOf?.workspaceId === recent.workspaceId ? carryAside(preferences, besideOf.open, { workspaceId: recent.workspaceId, chatId: recent.chatId }) : undefined
+    // As it was left; else what is shown beside one of the workspace's pages stays beside its chats.
+    const open = asideGoingTo(preferences, besideOf?.workspaceId === recent.workspaceId ? besideOf.open : undefined, { workspaceId: recent.workspaceId, chatId: recent.chatId })
     void navigate({ to: '/workspace/$workspaceId/chat/$chatId', params: { workspaceId: recent.workspaceId, chatId: recent.chatId }, search: { open }, state: { chatTitle: recent.title } })
   }
   const setPinned = useSetWorkspacePinned()
   const setWorkspaceMuted = useSetWorkspaceMuted()
   // What a sidebar menu asked for and could not be done, said under the list until the next.
   const [sidebarProblem, setSidebarProblem] = useState<string>()
+  const gadgetChanges = useGadgetChanges()
   const attempt = (what: string, act: () => Promise<unknown> | void) => {
     if (connection.blocked()) return
     setSidebarProblem(undefined)
@@ -633,12 +693,19 @@ const AppFrame = () => {
         keepPinOrder(preferences, withPinAt(pinKeys, id, pinned, at))
       }
     },
-    changeAppIcon: ({ id, title }) => {
+    changeAppIcon: ({ id, title, icon, look }) => {
       const ref = appOfPinKey(id)
       if (!ref || !builds(ref.workspaceId)) return undefined
-      return () => {
-        leaveSidebar()
-        void openSettings({ ...ref, type: 'gadget' }, title, true)
+      return {
+        look: gadgetLookOf(look, icon),
+        onLookChange: (next) => {
+          setSidebarProblem(undefined)
+          if (connection.blocked()) return Promise.reject(new Error('Not connected'))
+          return gadgetChanges.setLook(ref, next).catch((error: unknown) => {
+            setSidebarProblem(`Couldn’t change the icon of “${title}”: ${error instanceof Error ? error.message : String(error)}`)
+            throw error
+          })
+        },
       }
     },
   }
@@ -815,14 +882,6 @@ const AppFrame = () => {
   )
   // A browser notification clicked opens its chat in the tab last used.
   useBrowserPushSync((path) => void router.navigate({ href: path }))
-  // With nothing beside the page, what its workspace has made is offered along its far edge, and
-  // picking one shows it.
-  const asideChoices = besideRef && !named
-    ? {
-        items: items.map((item) => ({ key: item.key, title: item.title, icon: asideItemIcon(item, gadgetLook) })),
-        onSelect: (key: string) => aside.show(key, besideRef),
-      }
-    : undefined
   const closeAside = besideOf && named ? aside.hide : undefined
 
   // What opening a workspace asks that no pane of its asks is the page, beside the sidebar, which
@@ -890,7 +949,9 @@ const AppFrame = () => {
         aside={ownPage ? undefined : asideElement}
       >
         <ChatLibraryContext value={sharedLibrary}>
-          {asked(ownPage ? asideElement : page, true)}
+          <LibraryPickerContext value={picker ?? null}>
+            {asked(ownPage ? asideElement : page, true)}
+          </LibraryPickerContext>
         </ChatLibraryContext>
       </NarrowShell>
       {search}
@@ -907,15 +968,37 @@ const AppFrame = () => {
       onSidebarChange={(size) => writeLayoutPrefs({ sidebar: size })}
       initialAsideShare={prefs.asideShare}
       onAsideShareChange={(asideShare) => writeLayoutPrefs({ asideShare })}
+      withPage={asideWithPage}
+      endSwapsWithAside={libraryStep}
+      endWithPage={libraryWithPage}
+      end={libraryOut && besideOf ? {
+        defaultWidth: LIBRARY_SIDEBAR_WIDTH,
+        // As it was left, read again each time it comes out.
+        initialWidth: readLayoutPrefs().libraryWidth,
+        onWidthChange: (libraryWidth) => writeLayoutPrefs({ libraryWidth }),
+        onDragAway: aside.hideLibrary,
+        content: (
+          <LibrarySidebar
+            workspaceId={listedBeside?.workspaceId ?? besideOf.workspaceId}
+            library={listed}
+            current={named && formatAsideRef(named)}
+            onOpen={openListed}
+            onHide={aside.hideLibrary}
+            outputHref={(output) => router.buildLocation(outputPage(output)).href}
+            onOpenSettings={(output) => void navigate(outputSettings(output))}
+          />
+        ),
+      } : undefined}
       aside={asideElement === null ? null : asked(asideElement, ownPage)}
       asideAlone={ownPage || expanded}
       asideFullScreen={fullScreen}
       onCloseAside={closeAside}
       onExpandAside={expandAside}
-      asideChoices={asideChoices}
     >
       <ChatLibraryContext value={sharedLibrary}>
-        {asked(page, !ownPage)}
+        <LibraryPickerContext value={picker ?? null}>
+          {asked(page, !ownPage)}
+        </LibraryPickerContext>
       </ChatLibraryContext>
     </AppShell>
     {search}

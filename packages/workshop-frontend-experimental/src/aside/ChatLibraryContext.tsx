@@ -3,8 +3,8 @@ import type { ChatLibrary } from './useChatLibrary'
 
 /**
  * Shares the app frame's `useChatLibrary()` snapshot (outputs, connections, `hasGadgetUi`, and
- * `hasActionCard` capabilities) with child routes, a chat's (`ChatLibraryPicker` and `ChatPane`)
- * or a new chat's in a workspace (`ChatLibraryPicker`), avoiding duplicate workspace connection
+ * `hasActionCard` capabilities) with child routes, a chat's (`ChatLibraryButton` and `ChatPane`)
+ * or a new chat's in a workspace (`ChatLibraryButton`), avoiding duplicate workspace connection
  * scans and `listGatekeeperVendors()` fan-outs per chat.
  */
 export const ChatLibraryContext = createContext<{ key: string; library: ChatLibrary } | null>(null)

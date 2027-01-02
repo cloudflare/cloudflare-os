@@ -1,16 +1,33 @@
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import { AnimatePresence, animate, motion, useMotionValue, useMotionValueEvent, usePresence, useTransform, type MotionValue } from 'motion/react'
+import { AnimatePresence, animate, motion, useMotionValue, useMotionValueEvent, usePresence, usePresenceData, useTransform, type MotionValue } from 'motion/react'
 import { motionTransition, useReducedMotion } from '@gadgets/ui'
 import { cn } from '@cloudflare/kumo/utils'
-import { LibraryRail, type LibraryRailItem } from '@/blocks/LibraryRail'
 import { ResizeHandle } from '@/components/ResizeHandle'
 import { clampSize, resistSize, settleSize } from '@/components/resizing'
-import { CLOSING_DIM, EDGE_GAP, OPENING_TIMING, useEdgeHint } from './useEdgeHint'
+import { focusRegion } from '@/hooks/focusHandoff'
+import { CLOSING_DIM, OPENING_TIMING } from './paneMotion'
 import { SCROLLBARS_AWAY, useScrollbarsAway } from './useScrollbarsAway'
 
 export type SplitLayoutProps = {
   /** The page. */
   children: ReactNode
+  /**
+   * The room the layout is about to be given, in pixels, by what beside it is leaving as the aside
+   * opens (`PageWithEnd`'s end column), so that what is in the aside is laid out at the width it
+   * will have once that has gone.
+   */
+  roomToCome?: () => number
+  /**
+   * What is beside the layout comes back into the room the aside leaves, in the same step
+   * (`PageWithEnd`'s end column): the aside then fades where it is as it goes, rather than sliding
+   * against what is coming the other way.
+   */
+  asideHandsOver?: boolean
+  /**
+   * What is beside the page last came or went as another page was gone to (`useArrivedWith`): it
+   * is there or gone at once, as is what is beside the layout (`PageWithEnd`'s end column).
+   */
+  withPage?: boolean
   /** What is open beside the page, if anything. */
   aside?: ReactNode
   /**
@@ -31,12 +48,6 @@ export type SplitLayoutProps = {
   /** The divider came to rest elsewhere, to be kept for the next time: the aside's share of the room. */
   onAsideShareChange?: (share: number) => void
   /**
-   * What can be shown beside the page, offered along its far edge while the aside is away
-   * (`LibraryRail`), which comes out when the pointer is near the edge, and for a moment after
-   * the aside is put away. Choosing one shows it.
-   */
-  asideChoices?: { items: readonly LibraryRailItem[]; onSelect: (key: string) => void }
-  /**
    * The divider was let go far past the aside's narrowest, which asks for the aside to be put
    * away. Left out, the aside only resists there.
    */
@@ -46,11 +57,6 @@ export type SplitLayoutProps = {
    * room, as its Expand does. Left out, the aside only resists there.
    */
   onExpandAside?: () => void
-  /**
-   * How much room there is past the layout's far edge, in pixels, such as the padding of what it
-   * is in. What is offered at the edge is set midway between the page and the end of that room.
-   */
-  edgeInset?: number
 }
 
 const GAP = 12
@@ -110,7 +116,10 @@ const useFullScreen = (fullScreen: boolean, reduceMotion: boolean) => {
 }
 
 /** The second card, which stays for as long as closing takes. */
-const AsideCard = ({ share, open, alone, isPage, dim, fullScreen, settledWidth, onGone, children }: {
+// What the aside, coming or going, is told of the step it does so in.
+type AsidePresence = { handsOver: boolean; arrived: boolean }
+
+const AsideCard = ({ share, open, alone, isPage, dim, fullScreen, settledWidth, onGone, focusPage, children }: {
   share: MotionValue<number>
   open: MotionValue<number>
   /** How far it has taken all of the room, 0 to 1. */
@@ -126,14 +135,28 @@ const AsideCard = ({ share, open, alone, isPage, dim, fullScreen, settledWidth, 
   settledWidth: () => number
   /** It has gone, all the way. */
   onGone: () => void
+  /** Focuses the page beside it, where it goes with focus in it and nothing to hand that back to. */
+  focusPage: () => void
   children: ReactNode
 }) => {
   const [isPresent, safeToRemove] = usePresence()
   const reduceMotion = useReducedMotion() ?? false
   const grow = useTransform(() => open.get() * (share.get() * (1 - alone.get()) + alone.get()))
-  // The card is there first, then what is in it: at a few pixels' width that would only be a smear.
-  const cardOpacity = useTransform(() => clampSize(open.get() / 0.4, 0, 1) * (1 - CLOSING_DIM * dim.get()))
-  const contentOpacity = useTransform(open, [0.4, 1], [0, 1])
+  // Faded in over its first few pixels, and with what is in it all along: that is laid out at the
+  // width it will have and uncovered by the card, so it is never a smear, and fading it in after
+  // the card would leave the card an empty slab on its way in.
+  // Dragged shut, it is already small and dimmed where it is; handing its room over to what comes
+  // back beside the layout (`asideHandsOver`), it would slide against that coming the other way.
+  // Either way it fades out where it is over the first of its going, the page's edge moving alone.
+  const presence = usePresenceData() as AsidePresence | undefined
+  const handsOver = presence?.handsOver ?? false
+  // Come or gone with the page, which is laid out as it is from the first.
+  const withPage = useEffectEvent(() => presence?.arrived ?? false)
+  const fadesAway = useMotionValue(0)
+  const cardOpacity = useTransform(() => {
+    const going = fadesAway.get() === 1 ? clampSize((open.get() - 0.6) / 0.4, 0, 1) : 1
+    return clampSize(open.get() / 0.4, 0, 1) * (1 - CLOSING_DIM * dim.get()) * going
+  })
   // Coming, what is in it is laid out at the width it will have, which the card uncovers; going, it
   // keeps the width it had, so it slides out under the edge. Either way it is never laid out again
   // at every step, as narrow as the card is then: what it lays out by its own width, such as a code
@@ -156,9 +179,14 @@ const AsideCard = ({ share, open, alone, isPage, dim, fullScreen, settledWidth, 
     const to = isPresent ? 1 : 0
     // Shown again before it had gone, it is not about to close any more.
     if (isPresent) dim.jump(0)
+    fadesAway.jump(!isPresent && (handsOver || dim.get() > 0) ? 1 : 0)
     // At once, but still as an animation: what follows the value is updated on the next frame, and
     // a value only jumped to would be lost when development runs this twice.
-    const instant = reduceMotion || asPage()
+    const instant = reduceMotion || asPage() || withPage()
+    // With the page gone to, it is as it will be in the page's first frame, alongside what is
+    // beside the layout (`PageWithEnd`'s column), rather than a frame after it; still animated to,
+    // so that it is done with as ever, and is again where development runs this twice.
+    if (withPage()) open.jump(to)
     // Open already, as on arriving with it shown, it has nowhere to come from: nor is the layout's
     // own width to be had yet, as this runs before the layout around it is attached.
     const coming = isPresent && !instant && open.get() < 1
@@ -178,16 +206,44 @@ const AsideCard = ({ share, open, alone, isPage, dim, fullScreen, settledWidth, 
       stopped()
       opening.stop()
     }
-  }, [isPresent, reduceMotion, open, dim, contentWidth])
+  }, [isPresent, reduceMotion, open, dim, contentWidth, fadesAway, handsOver])
+
+  // What had focus when it came, as what opened it: a card in the conversation, a row of a list.
+  // Going, it hands focus back there, as a dialog does, rather than leave it on the page's body
+  // once what had it in here is gone.
+  // Coming, where what opened it went as it came (a row of a list that makes way for it), focus
+  // comes into it instead. Going, with what opened it gone too, focus goes to the page beside it.
+  const [opener] = useState(() => (typeof document === 'undefined' ? null : document.activeElement))
+  const toPage = useEffectEvent(focusPage)
+  useEffect(() => {
+    const usable = (element: Element | null): element is HTMLElement => element instanceof HTMLElement && element.isConnected && !element.closest('[inert]')
+    // On the body, or on what is going: in here, or in what makes way for it (made inert as it goes).
+    const lost = () => {
+      const active = document.activeElement
+      return active === null || active === document.body || !usable(active) || (!isPresent && (content.current?.contains(active) ?? false))
+    }
+    if (isPresent) {
+      // Once what makes way for it is on its way, after this frame's changes.
+      const frame = requestAnimationFrame(() => {
+        if (lost() && !usable(opener)) focusRegion(content.current)
+      })
+      return () => cancelAnimationFrame(frame)
+    }
+    if (!lost()) return
+    if (usable(opener)) opener.focus({ preventScroll: true })
+    else toPage()
+  }, [isPresent, opener])
 
   const lift = useFullScreen(fullScreen, reduceMotion)
 
   return (
     // Its place beside the page, which it keeps while it fills the window, to go back to. Faded
     // in, for when it arrives into room that was pulled open for it.
-    <motion.div ref={lift.slot} style={{ flexGrow: grow, opacity: cardOpacity }} className={cn(!arrivedAsPage && 'appears', 'flex min-w-0 basis-0 flex-col')}>
+    // Leaving, it is done with: nothing in it is used again, and what goes with it, such as its
+    // header's bubbles, goes with it rather than on its own (`HeaderBubble`).
+    <motion.div ref={lift.slot} inert={!isPresent || undefined} style={{ flexGrow: grow, opacity: cardOpacity }} className={cn(!arrivedAsPage && 'appears', 'flex min-w-0 basis-0 flex-col')}>
       <motion.div style={lift.style} className={cn(PANE, 'flex-1')}>
-        <motion.div ref={content} style={{ opacity: contentOpacity, width: contentWidth }} className="flex min-h-0 flex-1 flex-col">{children}</motion.div>
+        <motion.div ref={content} style={{ width: contentWidth }} className="flex min-h-0 flex-1 flex-col outline-none">{children}</motion.div>
       </motion.div>
     </motion.div>
   )
@@ -198,24 +254,18 @@ const AsideCard = ({ share, open, alone, isPage, dim, fullScreen, settledWidth, 
  * in from the side as the page makes room, and goes the same way. The gap between the two is
  * dragged to divide the room between them (see `ResizeHandle`); the division is kept for the next
  * time. Dragged well past the second card's narrowest, the card dims, and closes when let go.
- *
- * With the aside away, what can be shown in it is offered along the page's far edge
- * (`asideChoices`): a pointer near the edge moves the page in a little and brings it out there, as
- * putting the aside away does for a moment, to show where it went. Choosing one shows it.
  */
 export const SplitLayout = ({
-  children, aside, status, asideAlone = false, asideFullScreen = false, initialAsideShare, onAsideShareChange, asideChoices, onCloseAside, onExpandAside, edgeInset = 0,
+  children, roomToCome = () => 0, asideHandsOver = false, withPage = false, aside, status, asideAlone = false, asideFullScreen = false, initialAsideShare, onAsideShareChange, onCloseAside, onExpandAside,
 }: SplitLayoutProps) => {
   const reduceMotion = useReducedMotion() ?? false
   const root = useRef<HTMLDivElement>(null)
   const shown = Boolean(aside)
-  // The aside's share of the room the two cards have between them, how far open it is, how far
-  // the gap is held open at the edge with the aside away, and how far the aside has taken all of
-  // the room, each 0 to 1. Motion values, so that neither dragging nor opening renders the page again.
+  // The aside's share of the room the two cards have between them, how far open it is, and how far
+  // the aside has taken all of the room, each 0 to 1. Motion values, so that neither dragging nor opening renders the page again.
   const [initialShare] = useState(() => clampSize(initialAsideShare ?? EVEN, 0.1, 0.9))
   const share = useMotionValue(initialShare)
   const open = useMotionValue(shown ? 1 : 0)
-  const peek = useMotionValue(0)
   const alone = useMotionValue(asideAlone ? 1 : 0)
   const pageGrow = useTransform(() => (1 - share.get() * open.get()) * (1 - alone.get()))
   // How far the page has dimmed, and whether letting go of the handle now would expand the aside.
@@ -224,11 +274,9 @@ export const SplitLayout = ({
   const pageOpacity = useTransform(() => (1 - alone.get()) * (1 - CLOSING_DIM * pageDim.get()))
   const page = useRef<HTMLElement>(null)
   const pageWidth = useMotionValue<number | 'auto'>('auto')
-  // The edge's gap becomes the gap between the cards as the aside opens, and goes with the page.
-  const gap = useTransform(() => (EDGE_GAP * peek.get() * (1 - open.get()) + GAP * open.get()) * (1 - alone.get()))
-  // How much of the room held open at the edge the page is over, which what is offered there goes under.
-  const edgeCovered = useTransform(() => EDGE_GAP * (1 - peek.get()))
-  // Whatever resizes the cards: dragging the divider, the aside coming or going, the edge's gap.
+  // The gap between the cards, which opens with the aside and goes with the page.
+  const gap = useTransform(() => GAP * open.get() * (1 - alone.get()))
+  // Whatever resizes the cards: dragging the divider, the aside coming or going.
   // By what is laid out, since not all that goes on moves anything: the pointer coming near
   // the divider between two cards does not.
   const scrollbars = useScrollbarsAway(root)
@@ -250,16 +298,14 @@ export const SplitLayout = ({
     reopensAt.current = undefined
   }
 
-  const hinting = useEdgeHint(shown, asideAlone)
-
   /** The room the two cards have between them, and the aside's limits within it. */
-  const room = () => {
-    const width = root.current!.clientWidth - GAP
+  const room = (more = 0) => {
+    const width = root.current!.clientWidth + more - GAP
     const min = Math.min(MIN_PANE_WIDTH, width / 2)
     return { width, min, max: width - min }
   }
-  const within = (wanted: number) => {
-    const { width, min, max } = room()
+  const within = (wanted: number, more = 0) => {
+    const { width, min, max } = room(more)
     return clampSize(wanted * width, min, max) / width
   }
   const rested = (to: number) => {
@@ -348,7 +394,7 @@ export const SplitLayout = ({
   return (
     <div ref={root} className={cn('relative flex min-w-0 flex-1', SCROLLBARS_AWAY)}>
       {/* Out of reach under an aside that fills the window, or the room. */}
-      <motion.main ref={page} style={{ flexGrow: pageGrow, opacity: pageOpacity }} inert={asideFullScreen || asideAlone} className={PANE}>
+      <motion.main ref={page} style={{ flexGrow: pageGrow, opacity: pageOpacity }} inert={asideFullScreen || asideAlone} className={cn(PANE, 'outline-none')}>
         <motion.div style={{ width: pageWidth }} className="flex min-h-0 flex-1 flex-col">{children}</motion.div>
       </motion.main>
       <motion.div
@@ -391,20 +437,7 @@ export const SplitLayout = ({
           )}
         </div>
       </motion.div>
-      {/* Along the far edge, over the gap held open for it and the room past the layout. */}
-      {!shown && !asideAlone && asideChoices && asideChoices.items.length > 0 && (
-        <div className="absolute inset-y-16 z-30" style={{ right: -edgeInset, width: EDGE_GAP + edgeInset }}>
-          <LibraryRail
-            items={asideChoices.items}
-            onSelect={asideChoices.onSelect}
-            hint={hinting}
-            edgeInset={edgeInset}
-            onReach={(out) => settleSize(peek, out ? 1 : 0, reduceMotion)}
-            covered={edgeCovered}
-          />
-        </div>
-      )}
-      <AnimatePresence initial={false}>
+      <AnimatePresence initial={false} custom={{ handsOver: asideHandsOver, arrived: withPage } satisfies AsidePresence}>
         {shown ? (
           <AsideCard
             key="aside"
@@ -414,9 +447,14 @@ export const SplitLayout = ({
             isPage={asideAlone}
             dim={dim}
             fullScreen={asideFullScreen}
-            // Its share of the room, or the one it was dragged shut at, which it opens to again.
-            settledWidth={() => (asideAlone ? root.current!.clientWidth : room().width * within(reopensAt.current ?? share.get()))}
+            // Its share of the room, or the one it was dragged shut at, which it opens to again, as
+            // the room will be once what is leaving beside the layout has given it its own.
+            settledWidth={() => {
+              const more = roomToCome()
+              return asideAlone ? root.current!.clientWidth + more : room(more).width * within(reopensAt.current ?? share.get(), more)
+            }}
             onGone={reopened}
+            focusPage={() => focusRegion(page.current)}
           >
             {aside}
           </AsideCard>

@@ -12,6 +12,9 @@ export { MOCK_WORKSPACE_ID }
  * Only what a chat and its workspace's page need is implemented; any other call throws, so a screen that starts depending
  * on more says so instead of hanging.
  */
+// When the scenario's library's `index`th output was made: a day apart, the first most recent.
+const made = (index: number) => new Date(Date.now() - (index + 1) * 86_400_000)
+
 export const createMockApi = (scenario: Scenario): { session: ApiSession; publicApi: TemplateReader; overseer: MockOverseer } => {
   const overseer = new MockOverseer(scenario)
   const billing = new MockBilling()
@@ -55,9 +58,16 @@ export const createMockApi = (scenario: Scenario): { session: ApiSession; public
       dismissed = true
       leave()
     },
-    // An empty library: what a scenario makes is listed from its chat, as a pending gadget is.
+    // The scenario's library, or an empty one: what a scenario makes is listed from its chat, as a pending gadget is.
     subscribeToOutputs: async (subscriber: OutputsSubscriber) => {
-      void subscriber.snapshot([], false)
+      void subscriber.snapshot((scenario.library ?? []).map((title, index) => ({
+        workspaceId: MOCK_WORKSPACE_ID,
+        workpieceId: 1000 + index,
+        title,
+        workspaceTitle: workspace.title,
+        created: made(index),
+        lastActive: made(0),
+      })), false)
       return { [Symbol.dispose]: () => {} }
     },
     // Scenarios can supply mock vendors so ActionCards and Keep rows render real service/resource icons.
