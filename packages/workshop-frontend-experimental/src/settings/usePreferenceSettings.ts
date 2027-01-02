@@ -70,7 +70,7 @@ export const usePreferenceSettings = () => {
     kind: 'choice',
     section: 'preferences',
     title: 'Thinking',
-    description: 'The steps the assistant takes while it works, and above each reply: hidden until you open them, each one collapsed to a line, or each one expanded. Saved in this browser.',
+    description: 'The steps the assistant takes while it works, and above each reply: hidden until you open them, collapsed to a quiet status line and named phases, or each step expanded. Saved in this browser.',
     keywords: ['reasoning', 'steps', 'work', 'tools', 'history', 'trace', 'show', 'always'],
     icon: Brain03Icon,
     value: thinkingDisplay,

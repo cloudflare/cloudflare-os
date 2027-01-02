@@ -2,7 +2,8 @@ import { watched } from './watched'
 
 /**
  * How a chat shows what the agent is doing (its thinking, the code it runs) and how each reply came
- * about: only once opened, or its steps, each as one line to open (`collapsed`) or each open (`expanded`).
+ * about: hidden behind the brain icon, collapsed to a quiet status line and named phases (default),
+ * or each step expanded.
  */
 export type ThinkingDisplay = 'hidden' | 'collapsed' | 'expanded'
 

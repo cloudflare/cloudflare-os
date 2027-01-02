@@ -1288,6 +1288,49 @@ describe('live views', () => {
     expect(stored).not.toBeNull()
     expect(stored).not.toBe(streamed)
   })
+
+  it('keeps an open live thought expanded and retains focus inside it when the answer commits', async () => {
+    const server = makeOverseer()
+    const chat = withChatApi(server, undefined, [{ ...openChat, activeAgent: agent }])
+    await renderChat(server.overseer, { selectedChatId: 1 })
+
+    const reasoning = 'Check [the docs](https://example.com/docs) before replying.'
+    chat.emitStream(1, { type: 'reasoningDelta', delta: reasoning })
+    chat.emitStream(1, { type: 'textDelta', delta: 'Here is the answer.' })
+
+    const toggle = Array.from(document.querySelectorAll('button')).find(
+      (b) => b.getAttribute('aria-expanded') === 'false' && /Thought/i.test(b.textContent ?? ''),
+    )
+    expect(toggle).toBeDefined()
+    await act(async () => {
+      toggle!.click()
+    })
+    expect(toggle!.getAttribute('aria-expanded')).toBe('true')
+
+    const link = document.querySelector<HTMLAnchorElement>('a[href="https://example.com/docs"]')
+    expect(link).not.toBeNull()
+    link!.focus()
+    expect(document.activeElement).toBe(link)
+
+    chat.emitMessage({
+      type: 'message',
+      chatId: 1,
+      sequence: 0,
+      timestamp: new Date(),
+      author: agent,
+      message: 'Here is the answer.',
+      reasoning,
+    })
+    flushFrames()
+
+    const committedToggle = Array.from(document.querySelectorAll('button')).find(
+      (b) => /Thought/i.test(b.textContent ?? ''),
+    )
+    expect(committedToggle?.getAttribute('aria-expanded')).toBe('true')
+    const committedLink = document.querySelector<HTMLAnchorElement>('a[href="https://example.com/docs"]')
+    expect(committedLink).toBe(link)
+    expect(document.activeElement).toBe(link)
+  })
 })
 
 describe('focus chip', () => {

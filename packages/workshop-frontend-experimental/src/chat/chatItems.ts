@@ -1,4 +1,5 @@
-import { AI_MODEL_CONNECTION_ID, type ActionLogEntry, type AiChatAuthorInfo, type AiChatMessage, type AiToolCall, type GadgetFocus, type GadgetLook, type MessageFocus, type ModelKind, type OutputIcon } from '@gadgets/workshop-shared/api'
+import { AI_MODEL_CONNECTION_ID, type ActionLogEntry, type AiChatAuthorInfo, type AiChatMessage, type AiToolCall, type ChatActivitySpan, type GadgetFocus, type GadgetLook, type MessageFocus, type ModelKind, type OutputIcon } from '@gadgets/workshop-shared/api'
+import { activityTitleKey, extractThoughtSummary } from '@gadgets/workshop-shared/chat-activity'
 import type { ActionField, ActionKind } from '@gadgets/workshop-shared/gatekeeper'
 import type { AnswerPart } from '@/blocks/AssistantMessage'
 import { webUrl } from '@gadgets/ui'
@@ -60,7 +61,7 @@ export type ToolEntry =
  */
 export type WorkEntry =
   | ToolEntry
-  | { type: 'thinking'; key: string; text: string; running?: boolean }
+  | { type: 'thinking'; key: string; text: string; label?: string; running?: boolean }
   | { type: 'writing'; key: string; text: string; parts?: AnswerPart[] }
 
 /** One thing that led to a message that was written: a step taken, or what was thought. */
@@ -107,6 +108,10 @@ export type AssistantItem = Row & {
    * before it was said. Not part of the conversation; there for whoever asks about the message.
    */
   trace: TraceEntry[]
+  /** Sequence span for settled multi-step work in `trace` (2+ tool/observation steps). */
+  traceSpan?: ChatActivitySpan
+  /** Quick-model summary title for `traceSpan`, when persisted or resolved by the server. */
+  traceTitle?: string
 }
 export type OutputItem = Row & {
   kind: 'output'
@@ -318,6 +323,8 @@ export type FeedContext = {
   automatic?: boolean
   /** The agent waits on a person's decision (`AiChatMetadata.awaitingDecision`), which Auto did not make for it. */
   awaited?: boolean
+  /** Persisted or lazily resolved quick-model titles keyed by `activityTitleKey()`. */
+  activityTitles?: ReadonlyMap<string, string>
   /** Formats seen while their `createGadget` call streamed, by tool call id. */
   outputFormats?: ReadonlyMap<string, OutputFormat>
   /**
@@ -359,6 +366,8 @@ export type ChatFeed = {
   work: TraceEntry[]
   /** The open turn's artefacts, then what people did to its changes since its last row. */
   pinned: Array<ArtefactItem | DividerItem>
+  /** Inclusive sequence span of uncommitted live `work` steps while a turn is running. */
+  liveWorkSpan?: ChatActivitySpan
 }
 
 export const EMPTY_FEED: ChatFeed = { items: [], work: [], pinned: [] }
@@ -707,6 +716,12 @@ export const toChatFeed = (messages: AiChatMessage[], context: FeedContext = {},
   let acts: DividerItem[] = []
   // The steps since the last message. They are never rows: the next message leaves them behind.
   let work: TraceEntry[] = []
+  let workFirstSeq: number | undefined
+  let workLastSeq: number | undefined
+  const markWorkSeq = (seq: number) => {
+    if (workFirstSeq === undefined) workFirstSeq = seq
+    workLastSeq = seq
+  }
   // When a person last sent something, or the agent last said something: where its next reply's work began.
   let workBegan: number | undefined
 
@@ -740,6 +755,8 @@ export const toChatFeed = (messages: AiChatMessage[], context: FeedContext = {},
     pinned = []
     acts = []
     work = []
+    workFirstSeq = undefined
+    workLastSeq = undefined
     turn = String(opener)
     steers = 0
   }
@@ -835,10 +852,21 @@ export const toChatFeed = (messages: AiChatMessage[], context: FeedContext = {},
         if (text) {
           // What led to the message goes with it, for whoever asks, and the next lot starts over.
           const trace: TraceEntry[] = thought
-            ? [...work, emitStep<ThinkingEntry>(`thinking:${id}`, [thought], () => ({ type: 'thinking', text: thought }))]
+            ? [
+                ...work,
+                emitStep<ThinkingEntry>(`thinking:${id}`, [thought], () => {
+                  const label = extractThoughtSummary(thought) ?? undefined
+                  return label ? { type: 'thinking', text: thought, label } : { type: 'thinking', text: thought }
+                }),
+              ]
             : work
           const began = workBegan
-          items.push(emit<AssistantItem>(`assistant:${id}`, [message, began, ...trace], () => ({
+          const traceSpan: ChatActivitySpan | undefined =
+            workFirstSeq !== undefined && workLastSeq !== undefined && (work.length >= 2 || (work.length >= 1 && trace.length >= 2))
+              ? { kind: 'phase', firstSequence: workFirstSeq, lastSequence: workLastSeq }
+              : undefined
+          const traceTitle = traceSpan ? context.activityTitles?.get(activityTitleKey(traceSpan)) : undefined
+          items.push(emit<AssistantItem>(`assistant:${id}`, [message, began, traceSpan?.firstSequence, traceSpan?.lastSequence, traceTitle, ...trace], () => ({
             kind: 'assistant',
             id,
             text,
@@ -847,9 +875,13 @@ export const toChatFeed = (messages: AiChatMessage[], context: FeedContext = {},
             sentAt: message.timestamp,
             workedFor: began === undefined ? undefined : Math.max(0, message.timestamp.getTime() - began),
             trace,
+            ...(traceSpan ? { traceSpan } : {}),
+            ...(traceTitle ? { traceTitle } : {}),
           })))
           workBegan = message.timestamp.getTime()
           work = []
+          workFirstSeq = undefined
+          workLastSeq = undefined
         }
         // The thinking behind a step that said nothing is kept with the first thing it did.
         let reasoning = text ? undefined : thought
@@ -859,6 +891,7 @@ export const toChatFeed = (messages: AiChatMessage[], context: FeedContext = {},
           if (!created) {
             const before = reasoning
             work.push(emitStep<CallEntry>(call.toolCallId, [call, before], () => callEntry(call, before)))
+            markWorkSeq(id)
             reasoning = undefined
             continue
           }
@@ -881,7 +914,10 @@ export const toChatFeed = (messages: AiChatMessage[], context: FeedContext = {},
         carryOn()
         const log = message.actionLog
         if (!log) notice(message, 'unknown', 'An action whose details are not available')
-        else if (log.type === 'observation') work.push(emitStep<ObservationEntry>(`observation:${id}`, [message], () => observationEntry(log)))
+        else if (log.type === 'observation') {
+          work.push(emitStep<ObservationEntry>(`observation:${id}`, [message], () => observationEntry(log)))
+          markWorkSeq(id)
+        }
         else if (log.type === 'bindHook') {
           pinned.push(emit<HookItem>(`hook:${id}`, [message], () => ({
             kind: 'hook',
@@ -952,6 +988,7 @@ export const toChatFeed = (messages: AiChatMessage[], context: FeedContext = {},
         const last = work.at(-1)
         if (last?.type !== 'call' || last.icon !== 'plug') {
           work.push(emitStep<CallEntry>(`gadget:${id}`, [], () => ({ type: 'call', icon: 'plug', label: 'Used the gadget', sections: [] })))
+          markWorkSeq(id)
         }
         break
       }
@@ -976,6 +1013,7 @@ export const toChatFeed = (messages: AiChatMessage[], context: FeedContext = {},
           label: `Received ${methodName}()`,
           sections: argsSummary ? [{ label: 'Arguments', text: argsSummary }] : [],
         })))
+        markWorkSeq(id)
         break
       }
 
@@ -1019,9 +1057,17 @@ export const toChatFeed = (messages: AiChatMessage[], context: FeedContext = {},
     if (log.type === 'action') earlier.push(emit<ActionItem>(`waiting:action:${log.id}`, [log, after, automatic, awaited], () => actionItem(after, log, automatic, awaited, 'start')))
   }
   const tail = [...earlier, ...pinned, ...acts]
+  const liveWorkSpan: ChatActivitySpan | undefined =
+    work.length > 0 && workFirstSeq !== undefined && workLastSeq !== undefined
+      ? { kind: 'live', firstSequence: workFirstSeq, lastSequence: workLastSeq }
+      : undefined
+  const sameLiveSpan =
+    previous?.liveWorkSpan?.firstSequence === liveWorkSpan?.firstSequence &&
+    previous?.liveWorkSpan?.lastSequence === liveWorkSpan?.lastSequence
   return {
     items: sameItems(previous?.items, items) ? previous!.items : items,
     work: sameItems(previous?.work, work) ? previous!.work : work,
     pinned: sameItems(previous?.pinned, tail) ? previous!.pinned : tail,
+    ...(liveWorkSpan ? { liveWorkSpan: sameLiveSpan ? previous!.liveWorkSpan : liveWorkSpan } : {}),
   }
 }

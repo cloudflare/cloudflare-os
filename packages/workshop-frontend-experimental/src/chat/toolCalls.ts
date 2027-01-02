@@ -1,4 +1,5 @@
 import type { AiToolCall } from '@gadgets/workshop-shared/api'
+import { extractCodeIntent } from '@gadgets/workshop-shared/chat-activity'
 
 type ToolName = AiToolCall['toolName']
 
@@ -67,7 +68,7 @@ const describe = (call: AiToolCall): { verb: string; target?: string } => {
     case 'createWorktree':
       return { verb: 'Created worktree', target: call.input.title }
     case 'executeCode':
-      return { verb: 'Ran code' }
+      return { verb: extractCodeIntent(call.input.code) ?? 'Ran code' }
     case 'giveUp':
       return { verb: 'Stopped' }
     case 'webFetch':
@@ -123,12 +124,16 @@ const NEEDS_TARGET: Partial<Record<ToolName, string>> = { readFile: 'file', writ
 
 /**
  * A call that is still being written or run: "Writing worker.ts…". Only its name is known at
- * first; `target` is the file it names once that has streamed, and `noun` what a `createGadget`
- * is making ("Document").
+ * first; `target` is the file it names once that has streamed, `noun` what a `createGadget`
+ * is making ("Document"), and `written` any streamed code whose leading `//` comment states intent.
  */
-export const liveToolLabel = (toolName: ToolName | undefined, target?: string, noun?: string): string => {
+export const liveToolLabel = (toolName: ToolName | undefined, target?: string, noun?: string, written?: string): string => {
   if (!toolName) return 'Using a tool…'
   if (toolName === 'createGadget' && noun) return `Creating ${noun}…`
+  if (toolName === 'executeCode') {
+    const intent = extractCodeIntent(written, { streaming: true })
+    if (intent) return `${intent}…`
+  }
   const verb = IN_PROGRESS[toolName] ?? 'Using a tool'
   const object = target ?? NEEDS_TARGET[toolName]
   return `${verb}${object ? ` ${object}` : ''}…`
