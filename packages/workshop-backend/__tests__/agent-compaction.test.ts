@@ -116,6 +116,14 @@ describe("compaction trigger", () => {
     }
   });
 
+  // Auto may pick a GPT-6 model, so it compacts at their budget and caps responses at the
+  // smallest any model it may pick allows.
+  it("gives Auto the GPT-6 compaction budget and a 128K response cap", () => {
+    expect(getModelTokenLimits(
+        {provider: "cloudflare-auto-router", model: "cloudflare/auto", apiToken: ""}))
+        .toEqual({inputBudget: 272_000, maxOutputTokens: 128_000});
+  });
+
   // Workers AI rejects a request whose prompt and response cap together exceed the window, so a
   // Cloudflare model configured by hand needs the reservation the model table can't declare for it.
   it("reserves Workers AI output capacity for a model the registry doesn't list", () => {

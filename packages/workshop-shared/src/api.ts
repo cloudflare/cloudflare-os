@@ -5501,13 +5501,15 @@ const SUGGESTED_MODEL_CATALOG = {
   // First so that, when its provider is on, Auto leads the model pickers and is the model a new
   // user or chat gets by default, unless the admin lists the providers in another order.
   "cloudflare-auto-router": {
-    // The router answers with whichever model it picks, so the window is the smallest documented
-    // in its pool (https://developers.cloudflare.com/ai-gateway/features/auto-router/#models:
-    // Workers AI's gpt-oss-20b, 128K), and the output limit is reserved as Workers AI reserves
-    // one, in case a Workers AI model is picked.
+    // The router answers with whichever model it picks, so the limits are the smallest among the
+    // models it may pick for us, the default pool's of the providers AUTO_ROUTER_PROVIDER_NAMES
+    // names (https://developers.cloudflare.com/ai-gateway/features/routing/auto-router/#models):
+    // Claude 5.5's 1M window and 128K response. The window also holds a Workers AI model's
+    // response, which DeepSeek V4.1 Flash's 1,048,576 leaves room for. Compaction keeps to the
+    // 272K budget of the GPT-6 models it may pick, which charge more above it.
     [AUTO_ROUTER_MODEL_ID]: {
       name: "Auto", description: "Best model for each request",
-      contextWindow: 128000, outputLimit: WORKERS_AI_OUTPUT_LIMIT,
+      contextWindow: 1000000, outputLimit: 128000, compactionInputBudget: 272000,
     },
   },
   "cloudflare": {
