@@ -1736,7 +1736,10 @@ export class GatekeeperUserImpl extends WorkerEntrypoint<Env, GatekeeperUserImpl
         await this.ctx.exports.UserAccount.get(this.ctx.exports.UserAccount.idFromString(userObjectId))
           .getGrantedCredentialSnapshot([resource.urlPattern]);
         let props: GoogleChatGatekeeperImplProps = {
-          userObjectId, spaceId: target.spaceId, app: { displayName: target.displayName },
+          userObjectId, spaceId: target.spaceId, app: {
+            displayName: target.displayName,
+            ...(target.allowedAskers !== undefined ? { allowedAskers: target.allowedAskers } : {}),
+          },
         };
         return { class: this.ctx.exports.GoogleChatGatekeeperImpl({ props }), resource };
       }
@@ -1823,8 +1826,7 @@ export class GatekeeperUserImpl extends WorkerEntrypoint<Env, GatekeeperUserImpl
         ),
       getChatAppToken: async (opts?: AccessTokenRequest) =>
         (await account.getGrantedCredentialSnapshot([GOOGLE_CHAT_APP_SPACE_RESOURCE.urlPattern], opts)).token,
-      getChatAppCredentialsId: async () =>
-        await account.getGrantedCredentialsId(GOOGLE_CHAT_APP_SPACE_RESOURCE.urlPattern),
+      getChatAppCredentialsId: async () => await account.getGrantedCredentialsId(GOOGLE_CHAT_APP_SPACE_RESOURCE.urlPattern),
       getCredentialsId: async () => await account.getCredentialsId(),
     };
   }
@@ -1880,7 +1882,8 @@ export class GatekeeperUserImpl extends WorkerEntrypoint<Env, GatekeeperUserImpl
     if (resourceUrlPattern === GOOGLE_CHAT_APP_SPACE_RESOURCE.urlPattern) {
       return {
         iframeHtml: CHAT_APP_SPACE_CONFIGURATOR_HTML,
-        ui: new RpcStub(new ChatAppSpaceConfiguratorUI(getChatAppToken, chatAppTokens(this.env), getChatAppCredentialsId)),
+        ui: new RpcStub(new ChatAppSpaceConfiguratorUI(
+          getChatAppToken, signal => chatAppTokens(this.env, signal), getChatAppCredentialsId)),
       };
     }
 

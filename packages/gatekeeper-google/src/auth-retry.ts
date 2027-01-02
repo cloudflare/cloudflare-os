@@ -71,6 +71,19 @@ export type FetchWithAuthRetryOptions = {
    * throwing ends the request with its error, sending nothing more.
    */
   beforeSend?: (afterUncertainAttempt: boolean) => Promise<void>;
+  /** False hands a 429 back at once, for a caller that backs off from it itself. Defaults to true. */
+  retryOn429?: boolean;
+  /**
+   * False hands a 403 back at once, for a caller no other stored token would do: waiting for one
+   * could outlast `init.signal`, whose abort would hide the refusal. Defaults to true.
+   */
+  reloadOn403?: boolean;
+  /**
+   * True hands a 401 back, without its body, once `init.signal` aborts the wait for a fresh token, for
+   * a caller to whom the abort's reason would hide the refusal. A refresh that itself fails still
+   * rejects with its own error. Defaults to false: the call rejects with the signal's reason.
+   */
+  return401OnAbort?: boolean;
   /**
    * Least wait before retrying a 429 that names no `Retry-After`, for a service whose quotas reset
    * on a known interval. Omitted means the usual backoff alone.
@@ -97,13 +110,18 @@ function canRetry(status: number, idempotent: boolean): boolean {
   return false;
 }
 
+/** The wait a `Retry-After` header asks for, in seconds or until an HTTP date, in milliseconds; undefined for neither. */
+export function parseRetryAfter(retryAfter: string | null): number | undefined {
+  if (!retryAfter) return undefined;
+  if (/^\d+$/.test(retryAfter)) return Number(retryAfter) * 1000;
+  let at = Date.parse(retryAfter);
+  return Number.isNaN(at) ? undefined : Math.max(0, at - Date.now());
+}
+
 function backoffDelayMs(attempt: number, retryAfter: string | null): number {
-  // Prefer the server's Retry-After when present, capped. Only the delta-seconds form is parsed;
-  // the HTTP-date form yields NaN and falls through to exponential backoff, which is fine.
-  if (retryAfter) {
-    let seconds = parseInt(retryAfter, 10);
-    if (!Number.isNaN(seconds)) return Math.min(seconds * 1000, MAX_DELAY_MS);
-  }
+  // Prefer the server's Retry-After when present, capped.
+  let asked = parseRetryAfter(retryAfter);
+  if (asked !== undefined) return Math.min(asked, MAX_DELAY_MS);
   // Exponential backoff with full jitter.
   let capped = Math.min(BASE_DELAY_MS * 2 ** attempt, MAX_DELAY_MS);
   return Math.random() * capped;
@@ -121,6 +139,21 @@ export function untilAborted<T>(wait: Promise<T>, signal: AbortSignal | null | u
     else signal.addEventListener("abort", stop, { once: true });
     wait.then(resolve, reject).finally(() => signal.removeEventListener("abort", stop));
   });
+}
+
+const transportErrors = new WeakSet<object>();
+
+/**
+ * Whether the connection failed with `error`: thrown by `fetch()` after `fetchWithAuthRetry`
+ * exhausted its retries, or marked by markTransportError().
+ */
+export function isTransportError(error: unknown): boolean {
+  return typeof error === "object" && error !== null && transportErrors.has(error);
+}
+
+/** Has isTransportError() recognize `error`, thrown while the body of an answer was read. */
+export function markTransportError(error: unknown): void {
+  if (typeof error === "object" && error !== null) transportErrors.add(error);
 }
 
 /** Waits out `ms` milliseconds, rejecting with `signal`'s reason as soon as it aborts. */
@@ -168,7 +201,8 @@ function recordAttempt(
  * described at the top of this file. The `Authorization` header is set from the (possibly
  * refreshed) token on every attempt, so callers must NOT set it themselves; any other headers in
  * `init.headers` are preserved. Aborting `init.signal` ends every wait here, for a token or out a
- * retry's pause, as it ends the request itself: the call rejects with the signal's reason.
+ * retry's pause, as it ends the request itself: the call rejects with the signal's reason, but for a
+ * 401 with `return401OnAbort`.
  */
 export async function fetchWithAuthRetry(
   url: string,
@@ -239,6 +273,7 @@ export async function fetchWithAuthRetry(
         attempt++;
         continue;
       }
+      if (!init.signal?.aborted) markTransportError(error);
       throw error;
     }
     // Every answer is counted, one that is then retried with another token included.
@@ -250,8 +285,24 @@ export async function fetchWithAuthRetry(
       refreshed = true;
       // Naming the rejected token lets the authority collapse a concurrent burst of 401s into a
       // single token exchange — see AccessTokenRequest.
-      let fresh = await releasingOnFailure(response, untilAborted(
-        getAccessToken({ forceRefresh: true, staleToken: token }), init.signal));
+      let fresh: string | undefined;
+      try {
+        let refresh = getAccessToken({ forceRefresh: true, staleToken: token });
+        fresh = await untilAborted(refresh, init.signal).catch(async (error: unknown) => {
+          if (!opts.return401OnAbort || !init.signal?.aborted) throw error;
+          // Throws the refresh's own failure, if it has already failed, rather than hide that.
+          await Promise.race([refresh, undefined]);
+          return undefined;
+        });
+      } catch (error) {
+        discard(response);
+        throw error;
+      }
+      if (fresh === undefined) {
+        // Without the body, which the abort has ended too.
+        discard(response);
+        return new Response(null, { status: response.status, statusText: response.statusText });
+      }
       // A provider that cannot refresh (a fixed token) hands back the one just rejected.
       if (fresh !== token) {
         token = fresh;
@@ -260,7 +311,7 @@ export async function fetchWithAuthRetry(
       }
     }
 
-    if (response.status === 403 && !reloaded && replayable) {
+    if (response.status === 403 && !reloaded && replayable && opts.reloadOn403 !== false) {
       // Also one-shot, and it replays only on a token that really changed: an unchanged one means
       // the grant itself is insufficient, and re-sending it would just 403 again.
       reloaded = true;
@@ -273,7 +324,8 @@ export async function fetchWithAuthRetry(
       }
     }
 
-    if (replayable && canRetry(response.status, idempotent) && attempt < retries - 1) {
+    let handedBack = response.status === 429 && opts.retryOn429 === false;
+    if (replayable && canRetry(response.status, idempotent) && !handedBack && attempt < retries - 1) {
       let retryAfter = response.headers.get("Retry-After");
       let delay = backoffDelayMs(attempt, retryAfter);
       if (response.status === 429 && !retryAfter && opts.rateLimitDelayMs !== undefined) {

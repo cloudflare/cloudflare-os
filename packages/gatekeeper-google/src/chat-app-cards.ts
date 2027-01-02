@@ -7,7 +7,7 @@
 // (escapeCardHtml) unless it is meant as Markdown, as a gadget's reply is. Header titles, the top
 // and bottom labels of a `decoratedText`, chip labels and button texts are plain.
 
-import type { Addressable } from "./chat-addressing";
+import type { Addressable, DenialScope } from "./chat-addressing";
 import { MAX_CHAT_MESSAGE_BYTES } from "./chat-api";
 import type {
   ChatCardIconName, ChatPostDetails, ChatPostField, ChatPostHeading, ChatPostLink, ChatPostLinkStyle, ChatPostOptions,
@@ -413,6 +413,21 @@ export function gadgetPickerResolvedCard(text: string): Pick<ChatAppCard, "cards
     cardsV2: [{ cardId: "gadget-picker", card: { sections: [{ widgets: [
       { textParagraph: { text, textSyntax: "MARKDOWN" } },
     ] }] } }],
+  };
+}
+
+/**
+ * Tell an asker that they may not prompt the gadget their message was for (`gadget`), or any gadget
+ * here (`none`), naming none, so that it says nothing of who may.
+ */
+export function accessDeniedCard(scope: DenialScope): ChatAppCard {
+  const text = scope === "none"
+    ? "You don't have access to any gadgets in this conversation."
+    : "You can't prompt that gadget.";
+  return {
+    // Fixed text with nothing HTML would read as markup.
+    cardsV2: [{ cardId: "access-denied", card: { sections: [{ widgets: [{ textParagraph: { text } }] }] } }],
+    fallbackText: text,
   };
 }
 

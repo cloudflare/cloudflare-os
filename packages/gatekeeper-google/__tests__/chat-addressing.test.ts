@@ -61,3 +61,45 @@ describe("resolveAddressee", () => {
     expect(resolveAddressee(" Help ", [docs])).toEqual({ kind: "help" });
   });
 });
+
+describe("resolveAddressee for an asker allowed only some gadgets", () => {
+  const secret = { connectionId: "c-secret", slug: "secret", displayName: "Secret" };
+  const open = (candidate: { connectionId: string }) => candidate.connectionId !== secret.connectionId;
+
+  it("denies an asker allowed none anything but help", () => {
+    expect(resolveAddressee("hi", [secret], undefined, open)).toEqual({ kind: "denied", scope: "none" });
+    expect(resolveAddressee("help", [secret], undefined, open)).toEqual({ kind: "help" });
+  });
+
+  it("reads a slug naming a gadget the asker may not prompt as it would any unknown word", () => {
+    for (const word of ["secret", "FYI"]) {
+      expect(resolveAddressee(`${word}: hi`, [docs, secret], undefined, open))
+        .toEqual({ kind: "to", target: docs, prompt: `${word}: hi`, bySlug: false });
+      expect(resolveAddressee(`${word}: hi`, [docs, deploy, secret], undefined, open)).toEqual({ kind: "ambiguous" });
+      expect(resolveAddressee(`${word}: hi`, [docs, deploy, secret], deploy.connectionId, open))
+        .toEqual({ kind: "to", target: deploy, prompt: `${word}: hi`, bySlug: false });
+      expect(resolveAddressee(`${word}: hi`, [docs, secret], secret.connectionId, open))
+        .toEqual({ kind: "denied", scope: "gadget" });
+    }
+  });
+
+  it("denies a follow-up in a thread routed to a gadget the asker may not prompt", () => {
+    expect(resolveAddressee("and then?", [docs, secret], secret.connectionId, open))
+      .toEqual({ kind: "denied", scope: "gadget" });
+  });
+
+  it("lets a slug the asker may prompt win in a thread routed to one they may not", () => {
+    expect(resolveAddressee("docs: hi", [docs, secret], secret.connectionId, open))
+      .toEqual({ kind: "to", target: docs, prompt: "hi", bySlug: true });
+  });
+
+  it("counts only the gadgets the asker may prompt towards the only one", () => {
+    expect(resolveAddressee("other: hi", [docs, secret], undefined, open))
+      .toEqual({ kind: "to", target: docs, prompt: "other: hi", bySlug: false });
+    expect(resolveAddressee("hi", [docs, deploy, secret], undefined, open)).toEqual({ kind: "ambiguous" });
+  });
+
+  it("answers help to an asker allowed any", () => {
+    expect(resolveAddressee("help", [docs, secret], undefined, open)).toEqual({ kind: "help" });
+  });
+});
