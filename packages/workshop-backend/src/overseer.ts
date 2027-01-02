@@ -8,13 +8,13 @@ import {
   MAX_ADMIN_AUDIT_ARG_LENGTH, SNAPSHOT_SHARING_ERROR_CODES,
   createAccessConfirmationError, createAdminAccessError, createAdminGrantError,
   createFeedbackReportError, createSnapshotSharingError, getAccessConfirmationErrorCode,
-  type AccessConfirmationErrorCode,
+  type AccessConfirmationErrorCode, type AccessRequest, type AccessRequestInfo,
   type AdminAccessExposure, type AdminAccessGrant, type AdminAccessRecord,
   type AdminAutoApproval, type AdminChatState, type AdminFileContent,
   type AdminGatekeeperInfo, type AdminObserver, type AdminPendingChange,
   type AdminWorkspaceAccess, type AdminWorkspaceDescription, type AdminWorkspaceDiagnostics,
   type AdminWorkspaceMethod, type AdminWorkspaceView, type AdminWriteAction, type AdminWriteArgs,
-  type AdminWriteRecord, type ObserverBindingPathStep,
+  type AdminWriteRecord, type ObserverBindingPathStep, type ShareTarget,
   type PreflightConnectionReport, type PreflightResult, type PreflightShareResult,
   type PreflightConnectOptions, type PreflightConnectResult,
   type AgentSpawnerEnvEntry, type AgentSpawnerInfo,
@@ -155,6 +155,7 @@ import { mapLimit } from "@gadgets/gatekeeper-kit/observers";
 import { isMissingMethod, isPreflightEmail, preflightMatcher } from "./share-preflight.js";
 import {
   SharingManager, SharingCaller, accessIncludesGadget, accessIncludesLiveGadget,
+  deleteGadgetAccessRequests,
   type UnredeemedShareKey,
 } from "./sharing";
 import {
@@ -3702,6 +3703,7 @@ class OverseerImpl implements AgentHooks {
     this.ctx.facets.delete(facetName);
     this.deleteGadgetSnapshots(Array.from(this.storage.gadgetSnapshots.list())
         .flatMap(snapshot => snapshot.gadgetId === id ? [snapshot.facetName] : []));
+    deleteGadgetAccessRequests(this.storage, id);
     // An agent spawner may bind the gadget (see GatekeeperRecord.bindings).
     for (let chatId of this.#deleteBindingEdges(edge => edge.target === id)) {
       affectedChats.add(chatId);
@@ -15084,6 +15086,49 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
     return this.impl.outputsSnapshot();
   }
 
+  // What an access request names: the workspace, by its own id (no `named`) or its url id, or
+  // the gadget a gadget url id names here. Throws, as an open does, where that is nothing.
+  #accessRequestTarget(named?: {workspace: string} | {gadget: string}): ShareTarget {
+    if (!this.impl.ownerId || this.impl.storage.deleting.get()) {
+      throw createOpenWorkspaceError(OPEN_WORKSPACE_ERROR_CODES.workspaceNotFound);
+    }
+    if (named === undefined) return "workspace";
+    if ("workspace" in named) {
+      if (named.workspace !== this.impl.storage.urlId.get()) {
+        throw createOpenWorkspaceError(OPEN_WORKSPACE_ERROR_CODES.workspaceNotFound);
+      }
+      return "workspace";
+    }
+    let gadget = this.impl.storage.gadgets.byUrlId.get(named.gadget);
+    if (!gadget) throw createOpenWorkspaceError(OPEN_WORKSPACE_ERROR_CODES.workspaceNotFound);
+    return {gadgetId: gadget.id};
+  }
+
+  /**
+   * Make or replace the request of user `userId` for access (see
+   * AuthenticatedApi.requestAccess()). `named` is what the address named by a url id, as for
+   * open(): the workspace, or one gadget. Without it the address named the workspace by its id.
+   */
+  async requestAccess(userId: string, named?: {workspace: string} | {gadget: string},
+                      message?: string): Promise<AccessRequest> {
+    this.#accessRequestTarget(named);
+    let profile = await this.impl.users.get(this.impl.users.idFromString(userId)).whoami();
+    let sharing = await this.impl.getSharingManager();
+    // Resolved after the last await: the gadget or the workspace may have been deleted since.
+    return sharing.requestAccess({target: this.#accessRequestTarget(named), profile, message});
+  }
+
+  /**
+   * The pending request of `profileId` for what `named` names, as for requestAccess() (see
+   * AuthenticatedApi.getMyAccessRequest()).
+   */
+  async getAccessRequest(profileId: string, named?: {workspace: string} | {gadget: string})
+      : Promise<AccessRequest | null> {
+    this.#accessRequestTarget(named);
+    let sharing = await this.impl.getSharingManager();
+    return sharing.getAccessRequest(this.#accessRequestTarget(named), profileId) ?? null;
+  }
+
   /**
    * `notifyClosed` should be invoked when the return `Overseer` stub is disposed, which is used
    * by AuthenticatedApiImpl.#openWorkspaceInternal() to detect Durable Object disconnects. An
@@ -18077,6 +18122,23 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     return affected;
   }
 
+  async listAccessRequests(target: ShareTarget): Promise<AccessRequestInfo[]> {
+    return (await this.impl.getSharingManager()).listAccessRequests(target);
+  }
+
+  async approveAccessRequest(profileId: string, requestId: string, grant: CollaboratorGrant)
+      : Promise<CollaboratorInfo> {
+    if (grant !== "workspace" && grant.mode === "view") await this.impl.requireSnapshotSharing();
+    return (await this.impl.getSharingManager())
+        .approveAccessRequest({caller: this.#sharingCaller(), profileId, requestId, grant});
+  }
+
+  async denyAccessRequest(profileId: string, requestId: string, target: ShareTarget)
+      : Promise<boolean> {
+    return (await this.impl.getSharingManager())
+        .denyAccessRequest({caller: this.#sharingCaller(), profileId, requestId, target});
+  }
+
   async changeDefaultShareLink(linkId: string, grant: CollaboratorGrant, keepUsers: string[])
       : Promise<{ key: string; linkId: string; affected: AffectedCollaborator[] }> {
     if (grant !== "workspace" && grant.mode === "view") await this.impl.requireSnapshotSharing();
@@ -18559,6 +18621,13 @@ class UseOverseerInterface extends RpcTarget implements Overseer {
     this.#deny();
   }
   async previewRevokeShareLink(_linkId: string): Promise<AffectedCollaborator[]> { this.#deny(); }
+  async listAccessRequests(_target: ShareTarget): Promise<AccessRequestInfo[]> { this.#deny(); }
+  async approveAccessRequest(_profileId: string, _requestId: string, _grant: CollaboratorGrant)
+      : Promise<CollaboratorInfo> { this.#deny(); }
+  async denyAccessRequest(_profileId: string, _requestId: string, _target: ShareTarget)
+      : Promise<boolean> {
+    this.#deny();
+  }
 }
 
 // A deployment admin's read-only view of the workspace (see AdminWorkspaceView in api.ts and

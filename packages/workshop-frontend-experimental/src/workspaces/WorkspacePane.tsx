@@ -23,6 +23,7 @@ import { useUnread } from '@/notifications/UnreadContext'
 import type { WorkspaceLook } from '@/prefs/preferenceFields'
 import { useApi } from '@/rpc/ApiContext'
 import { useConnectionNotice } from '@/rpc/ConnectionNoticeContext'
+import { AskForAccess } from './AskForAccess'
 import { SharedAppPane } from './SharedAppPane'
 import { ShareWorkspaceDialog } from './ShareWorkspaceDialog'
 import { shareStanding } from './sharingRules'
@@ -104,7 +105,9 @@ export type WorkspacePaneProps = {
  * and what runs load what they list once chosen; who has access is read with the page, for its
  * header, and its agents and activity too, so that what waits on the viewer is counted on the
  * Chats and Agents tabs, whichever is chosen. Someone who was only shared an app of it to use is
- * told it is not theirs (`SharedAppPane`), with nothing of it read, once the list says so.
+ * told it is not theirs (`SharedAppPane`), with nothing of it read, once the list says so. One it
+ * does not let in at all, such as a former member's, offers to ask for access (`AskForAccess`).
+ * Who asked to join is read again each time the Members tab is gone to.
  */
 export const WorkspacePane = ({ onOpenOutput, onOpenLibrary, ...props }: WorkspacePaneProps) => {
   const workspaces = useWorkspaces()
@@ -124,6 +127,11 @@ const MemberWorkspacePane = ({ workspaceId, tab, onTabChange, onOpenChat, chatHr
 
   const { user } = useApi()
   const sharing = useSharing(workspaceId, true)
+  // Who asked to join, read again each time the members are gone to, as the page may have been up a while.
+  const { session } = sharing
+  useEffect(() => {
+    if (tab === 'members') session.refreshRequests()
+  }, [tab, session])
   const [inviting, setInviting] = useState(false)
   const shared = sharing.snapshot.status === 'ready' ? sharing.snapshot : undefined
   const standing = shared && shareStanding(shared.metadata, user)
@@ -202,6 +210,16 @@ const MemberWorkspacePane = ({ workspaceId, tab, onTabChange, onOpenChat, chatHr
     setLook(workspaceId, next).catch((error: unknown) => {
       setHeadingProblem(`Couldn’t change the workspace’s icon: ${error instanceof Error ? error.message : String(error)}`)
     })
+  }
+
+  // Not let in, as a former member coming back by a link this browser already knows, or a link
+  // naming it by its id: they may ask for access, with Try again, which opens it again.
+  if (sharing.snapshot.status === 'failed' && sharing.snapshot.refused) {
+    return (
+      <PageLayout fill header={null}>
+        <AskForAccess id={workspaceId} what="workspace" onTryAgain={() => session.start()} />
+      </PageLayout>
+    )
   }
 
   return (

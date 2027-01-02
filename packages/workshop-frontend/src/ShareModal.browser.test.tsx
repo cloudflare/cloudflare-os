@@ -90,6 +90,7 @@ const renderModal = (
   const overseer = {
     listCollaborators: async () => [BEA],
     listShareLinks: async () => [link],
+    listAccessRequests: async () => [],
     listObserverRequirements,
     // The snapshot page's preview, left taking its snapshot unless the test gives one.
     getGadgetSnapshot: () => Object.assign(

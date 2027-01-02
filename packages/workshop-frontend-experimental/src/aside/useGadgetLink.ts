@@ -7,19 +7,21 @@ import { findGadget } from './gadgetLink'
  * What a link to one gadget opens, as far as it has got: the gadget, `found` among what the
  * session lists, to use alone, as everyone, its owner included, is given it, in the workspace
  * the session says it is of (`workspaceId`), which the link itself does not; or nothing
- * (`failed`), with why, as the page says it (`description`).
+ * (`failed`), with why, as the page says it (`description`). `refused` where the viewer's access
+ * does not include it, which they may ask for (`AskForAccess`): the workspace did not let them in,
+ * or let them in and lists no such gadget, as for one deleted since, whose request then fails.
  */
 export type GadgetLinkState =
   | { status: 'opening' }
   | { status: 'found'; workspaceId: string; gadget: GadgetSummary }
-  | { status: 'failed'; description: string }
+  | { status: 'failed'; description: string; refused?: true }
 
 const OPENING: GadgetLinkState = { status: 'opening' }
 
-// The session it opened lists nothing: their access does not include the gadget, or the link names none.
-const UNLISTED = 'It isn’t shared with you, or it was deleted. Ask whoever sent you the link to share it with you, then try again.'
 // The link finds nothing, as one whose workspace was deleted does, and one only just made may for a moment.
 const UNFOUND = 'The link may be too new to work yet, or the app was deleted. If it was only just shared with you, try again in a moment.'
+// The viewer's access does not include it, or the link names none.
+const REFUSED = { status: 'failed', description: 'It isn’t shared with you.', refused: true } as const
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
@@ -51,12 +53,13 @@ export const useGadgetLink = (urlId: string) => {
     // Both over the one session, pipelined: which workspace it is, and the gadget as it lists it.
     Promise.all([overseer.getMetadata(), findGadget(overseer, (summary) => summary.urlId === urlId, left.signal)]).then(
       ([{ id: workspaceId }, gadget]) => {
-        if (!left.signal.aborted) setState(gadget ? { status: 'found', workspaceId, gadget } : { status: 'failed', description: UNLISTED })
+        if (!left.signal.aborted) setState(gadget ? { status: 'found', workspaceId, gadget } : REFUSED)
       },
       (error: unknown) => {
         if (left.signal.aborted) return
-        const unfound = getOpenWorkspaceErrorCode(error) === OPEN_WORKSPACE_ERROR_CODES.workspaceNotFound
-        setState({ status: 'failed', description: unfound ? UNFOUND : messageOf(error) })
+        const code = getOpenWorkspaceErrorCode(error)
+        if (code === OPEN_WORKSPACE_ERROR_CODES.workspaceAccessDenied) setState(REFUSED)
+        else setState({ status: 'failed', description: code === OPEN_WORKSPACE_ERROR_CODES.workspaceNotFound ? UNFOUND : messageOf(error) })
       },
     ).finally(release)
     return () => {

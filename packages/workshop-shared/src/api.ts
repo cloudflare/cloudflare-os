@@ -1361,6 +1361,35 @@ export interface AuthenticatedApi extends RpcTarget {
   openGadget(gadgetUrlId: string, shareKey?: string): Promise<RpcStub<Overseer>>;
 
   /**
+   * Ask for access to a workspace or a gadget the caller's access doesn't include, or change the
+   * message of the request they already made. `kind` says which the page is opening, and `id`
+   * names it as the address does: a workspace by its id or its url id (see openWorkspace()), or
+   * a gadget by its url id (see openGadget()). An `id` that doesn't name something of that kind
+   * names nothing, as a workspace's url id given for a gadget does. So someone a gadget was
+   * shared with asks for its workspace by the id their session told them (WorkspaceMetadata.id).
+   *
+   * A caller holds at most one request for each workspace or gadget: asking again keeps when
+   * they first asked and replaces the message, removing it if none is given. A request grants
+   * nothing. The workspace's owner and "build" collaborators see it (see
+   * Overseer.listAccessRequests()) and approve or deny it; either ends it, and after a denial
+   * the caller may ask again. Nothing tells the caller which happened: an approved caller can
+   * open what they asked for, and getMyAccessRequest() returns null either way.
+   *
+   * Throws with a code from `OPEN_WORKSPACE_ERROR_CODES` for a workspace or gadget that doesn't
+   * exist, as opening it would, and uncoded if the caller's access already includes what `id`
+   * names, if `message` is longer than `ACCESS_REQUEST_MESSAGE_MAX_LENGTH`, or if too many
+   * requests for it are already pending.
+   */
+  requestAccess(kind: "workspace" | "gadget", id: string, message?: string): Promise<AccessRequest>;
+
+  /**
+   * The caller's pending request for access to what `kind` and `id` name (see requestAccess()),
+   * or null if they have none: they never asked, were denied, or have since been given it.
+   * Throws as requestAccess() does for a workspace or gadget that doesn't exist.
+   */
+  getMyAccessRequest(kind: "workspace" | "gadget", id: string): Promise<AccessRequest | null>;
+
+  /**
    * Create a new workspace. It will start out titled "Untitled Workspace".
    *
    * Note: A workspace is considered "provisional" until it has some sort of activity, such as a
@@ -7493,6 +7522,39 @@ export interface Overseer extends RpcTarget {
    * would narrow as a consequence, so the caller can present checkboxes for which to keep.
    */
   previewRevokeShareLink(linkId: string): Promise<AffectedCollaborator[]>;
+
+  // --- Access requests ---
+  //
+  // Someone a target -- the workspace, or one gadget -- isn't shared with can ask for it (see
+  // AuthenticatedApi.requestAccess()). A request grants nothing until someone who may share the
+  // target approves it.
+
+  /**
+   * List the pending access requests for `target`, oldest first. Available to owner and all
+   * "build" collaborators. A request for a gadget that can no longer be shared, or from someone
+   * whose access has since come to include what they asked for, is not listed.
+   */
+  listAccessRequests(target: ShareTarget): Promise<AccessRequestInfo[]>;
+
+  /**
+   * Approve the pending request `requestId` (AccessRequestInfo.id) of `profileId` for what
+   * `grant` names -- the workspace, or one gadget, live or as a view only -- by sharing it with
+   * them exactly as addCollaborator() would, with the same caller requirements and refusals: the
+   * requester becomes a collaborator invited by the caller. The request ends in the same step.
+   * Throws if that request is not pending, as when it was answered and the requester has asked
+   * again since: approving is of the request the caller was shown. Returns the collaborator's info.
+   */
+  approveAccessRequest(profileId: string, requestId: string, grant: CollaboratorGrant)
+      : Promise<CollaboratorInfo>;
+
+  /**
+   * Deny the request `requestId` (AccessRequestInfo.id) of `profileId` for `target`, which ends
+   * it and changes nothing else: the requester is not told, and may ask again. Resolves to
+   * whether it was denied: false, changing nothing, if that request is not pending, as when it
+   * was answered and a request made since is left for someone to see. The caller must be someone
+   * who could approve it.
+   */
+  denyAccessRequest(profileId: string, requestId: string, target: ShareTarget): Promise<boolean>;
 }
 
 /**
@@ -10378,6 +10440,9 @@ export type CollaboratorRole = "build" | "use";
  */
 export type CollaboratorGrant = "workspace" | {gadgetId: WorkpieceId, mode?: "view"};
 
+/** What an access request asks for: the workspace, or one gadget. */
+export type ShareTarget = "workspace" | {gadgetId: WorkpieceId};
+
 /**
  * A collaborator's effective access: the union of their valid grants reachable from the owner.
  * A grant counts only while its sharer (or share link creator) holds "build"; the owner is the
@@ -10555,4 +10620,34 @@ export type ShareLinkInfo = {
 
   /** Whether this is its creator's default link for its target (see `createShareLink`). */
   default?: true;
+};
+
+/** The longest message, in UTF-16 code units, AuthenticatedApi.requestAccess() accepts. */
+export const ACCESS_REQUEST_MESSAGE_MAX_LENGTH = 500;
+
+/** A pending request for access, as its requester sees it (see AuthenticatedApi.requestAccess()). */
+export type AccessRequest = {
+  /** What the requester wrote to whoever decides, if anything. */
+  message?: string;
+
+  /** When they first asked. Changing the message keeps it. */
+  requested: Date;
+};
+
+/** A pending request for access (see Overseer.listAccessRequests()), for the management UI. */
+export type AccessRequestInfo = AccessRequest & {
+  /**
+   * Identifies this request among the requester's for its target: changing the message keeps it,
+   * and a request made after one was answered has a new one.
+   */
+  id: string;
+
+  /** Who asked, as their account described them when they did. */
+  profile: AiChatAuthorInfo;
+
+  /** What they asked for: the workspace, or one gadget. */
+  target: ShareTarget;
+
+  /** The requester's effective access, if the workspace is shared with them at all. */
+  access?: CollaboratorAccess;
 };

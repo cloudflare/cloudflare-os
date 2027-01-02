@@ -1,4 +1,5 @@
 import type {
+  AccessRequestInfo,
   AffectedCollaborator,
   AiChatMetadata,
   CollaboratorGrant,
@@ -11,8 +12,9 @@ import type {
   WorkpieceId,
   WorkspaceMetadata,
 } from '@gadgets/workshop-shared/api'
+import { getOpenWorkspaceErrorCode, OPEN_WORKSPACE_ERROR_CODES } from '@gadgets/workshop-shared/api'
 import { findGadget, type ListingOverseer } from '@/aside/gadgetLink'
-import { grantOf, holdsOnlyView, removalOutcome, withShareKey, type GadgetAccess, type RemovalOutcome, type ShareTarget } from './sharingRules'
+import { grantOf, holdsOnlyView, removalOutcome, serverTargetOf, withShareKey, type GadgetAccess, type RemovalOutcome, type ShareTarget } from './sharingRules'
 
 type Calls =
   | 'getMetadata'
@@ -28,6 +30,9 @@ type Calls =
   | 'revokeShareLink'
   | 'previewRevokeShareLink'
   | 'changeDefaultShareLink'
+  | 'listAccessRequests'
+  | 'approveAccessRequest'
+  | 'denyAccessRequest'
 
 /** The part of a gatekeeper stub that sharing uses when removing a protected resource. */
 export type SharingGatekeeper = Pick<GatekeeperClient<unknown>, 'getId' | 'listChatsUsing' | 'remove'> & Disposable
@@ -56,7 +61,8 @@ export type LinkState =
 
 export type SharingSnapshot =
   | { status: 'loading' }
-  | { status: 'failed'; message: string }
+  /** `refused` where the workspace does not let the viewer in (`workspaceAccessDenied`), who may ask for access. */
+  | { status: 'failed'; message: string; refused?: true }
   | {
       status: 'ready'
       metadata: WorkspaceMetadata
@@ -80,6 +86,11 @@ export type SharingSnapshot =
        * or why it could not be (`retryUrlId`).
        */
       urlId?: { status: 'ready'; urlId: string } | { status: 'failed'; message: string }
+      /**
+       * Who asked for access to what is shared (the workspace, or the gadget), first asked first,
+       * once read. Someone who can only use it is not told, and nor is anyone where they could not be read.
+       */
+      requests?: AccessRequestInfo[]
     }
 
 export type SharingSource = {
@@ -170,8 +181,11 @@ export class SharingSession {
       collaborators = metadata.role === 'use' ? [] : await overseer.listCollaborators()
     } catch (error) {
       if (run !== this.#run) return
-      if (this.#snapshot.status === 'ready') this.#update({ requirementsSettled: true })
-      else this.#publish({ status: 'failed', message: messageOf(error) })
+      const refused = getOpenWorkspaceErrorCode(error) === OPEN_WORKSPACE_ERROR_CODES.workspaceAccessDenied
+      // What is shown stays up through a failure that may pass, but not once the viewer is refused,
+      // as when they were removed: what they were shown is no longer theirs to see.
+      if (this.#snapshot.status === 'ready' && !refused) this.#update({ requirementsSettled: true })
+      else this.#publish({ status: 'failed', message: messageOf(error), ...(refused ? { refused: true as const } : {}) })
       return
     }
     if (run !== this.#run) return
@@ -187,8 +201,11 @@ export class SharingSession {
       vendors: before?.vendors,
       link: shares ? before?.link ?? { status: 'loading' } : undefined,
       urlId: before?.urlId,
+      // Someone who can only use it is not told who asked, as they are not told who has it.
+      requests: metadata.role === 'use' ? undefined : before?.requests,
     })
     if (before?.urlId?.status !== 'ready') this.#loadUrlId(run, overseer)
+    if (metadata.role !== 'use') void this.#loadRequests(run, overseer)
     if (!shares) return
     // None of these holds up the people, and none failing stops anyone being added.
     overseer.listObserverRequirements(grantOf(sharing.target)).then(
@@ -255,12 +272,41 @@ export class SharingSession {
     return withShareKey(page, key)
   }
 
-  /** Reads who it is shared with again, keeping what is shown up meanwhile. */
+  // Who asked for access to what is shared. Failing, they are not shown, and nothing else stops.
+  async #loadRequests(run: number, overseer: SharingOverseer) {
+    try {
+      const requests = await overseer.listAccessRequests(serverTargetOf(this.#target()))
+      if (run === this.#run) this.#update({ requests })
+    } catch {
+      if (run === this.#run) this.#update({ requests: undefined })
+    }
+  }
+
+  /**
+   * Reads who asked for access again, as a page coming back to them does, keeping what is shown up
+   * meanwhile. Nothing until it has been read once, which reads them anyway, nor for someone who
+   * can only use it.
+   */
+  refreshRequests() {
+    const snapshot = this.#snapshot
+    if (!this.#overseer || snapshot.status !== 'ready' || snapshot.metadata.role === 'use') return
+    void this.#loadRequests(this.#run, this.#overseer)
+  }
+
+  /**
+   * Reads who it is shared with again, keeping what is shown up meanwhile. Who asked for access
+   * is read again too, as giving someone access ends their request.
+   */
   async #reloadPeople() {
     const overseer = this.#require()
     const run = this.#run
-    const collaborators = await overseer.listCollaborators()
+    const asked = this.#snapshot.status === 'ready' && this.#snapshot.metadata.role !== 'use'
+    const [collaborators] = await Promise.all([overseer.listCollaborators(), asked && this.#loadRequests(run, overseer)])
     if (run === this.#run) this.#update({ collaborators })
+  }
+
+  #target(): ShareTarget {
+    return this.source.sharing?.target ?? { kind: 'workspace' }
   }
 
   #require() {
@@ -281,7 +327,7 @@ export class SharingSession {
    * view of it. The people are read again before it resolves, so they are listed by then.
    */
   async invite(username: string, access: GadgetAccess = 'use'): Promise<CollaboratorInfo | null> {
-    const target = this.source.sharing?.target ?? { kind: 'workspace' }
+    const target = this.#target()
     const person = await this.#require().addCollaborator(username, grantOf(target, access))
     if (person) await this.#reloadPeople()
     return person
@@ -335,6 +381,42 @@ export class SharingSession {
   }
 
   /**
+   * Lets in whoever asked for access to what is shared: invites them as the viewer, to edit the
+   * workspace, or to use the gadget or, for `access` "view", only to view it. `requestId` is the
+   * request as it was listed, which is refused once it is no longer pending. Resolves to who they
+   * are now; the people, and who asked, are read again before it does, and who asked even when it
+   * is refused, as the request it names may have changed or gone.
+   */
+  async approve(profileId: string, requestId: string, access: GadgetAccess = 'use'): Promise<CollaboratorInfo> {
+    const overseer = this.#require()
+    const run = this.#run
+    let person: CollaboratorInfo
+    try {
+      person = await overseer.approveAccessRequest(profileId, requestId, grantOf(this.#target(), access))
+    } catch (error) {
+      await this.#loadRequests(run, overseer)
+      throw error
+    }
+    await this.#reloadPeople()
+    return person
+  }
+
+  /**
+   * Turns down someone's request for access to what is shared (`requestId`, as it was listed), which
+   * they are not told: they may ask again. Resolves whether it was: not where that request is no
+   * longer pending, as when it was answered and they asked again, and nothing comes of it.
+   */
+  async deny(profileId: string, requestId: string): Promise<boolean> {
+    const overseer = this.#require()
+    const run = this.#run
+    try {
+      return await overseer.denyAccessRequest(profileId, requestId, serverTargetOf(this.#target()))
+    } finally {
+      await this.#loadRequests(run, overseer)
+    }
+  }
+
+  /**
    * Lists the chats that read data through any of `gatekeeperIds`, deduplicated by chat id.
    * The resource can't be removed while any remains: the user deletes them first.
    */
@@ -375,7 +457,7 @@ export class SharingSession {
     } finally {
       for (const stub of stubs) stub[Symbol.dispose]()
       if (touched && run === this.#run) {
-        const target = this.source.sharing?.target ?? { kind: 'workspace' }
+        const target = this.#target()
         await Promise.all([
           overseer.listObserverRequirements(grantOf(target)).then(
             (requirements) => { if (run === this.#run) this.#update({ requirements, requirementsSettled: true }) },
