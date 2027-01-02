@@ -3,7 +3,7 @@
 
 import { act, useEffect, type ComponentProps, type ReactElement, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import {
   SNAPSHOT_SHARING_ERROR_CODES,
   createSnapshotSharingError,
@@ -82,6 +82,7 @@ const mocks = vi.hoisted(() => {
     userMenu: null as null | { report?: unknown },
     // What useReportFeedback() hands the editor's own "Report feedback" item.
     openReport: vi.fn<(context: unknown, opener: HTMLElement | null) => void>(),
+    reportIssue: vi.fn<(site: string, error: unknown) => void>(),
     // The props the use-only view was last rendered with.
     useView: null as null | {
       gadget: unknown
@@ -170,7 +171,7 @@ vi.mock('./useWorkspaceOpen', () => ({
   observerOpenFailureMessage: () => null,
 }))
 vi.mock('./useActions', () => ({ useActions: () => ({ pending: [] }), useActionEntries: () => {} }))
-vi.mock('./errorReporting', () => ({ reportIssue: () => {} }))
+vi.mock('./errorReporting', () => ({ reportIssue: mocks.reportIssue }))
 // Feedback reports on, as the deployment and the user's flag say (see useFeedbackReportsShown()).
 vi.mock('./features/feedback-reports/useFeedbackReportsShown', () => ({ useFeedbackReportsShown: () => true }))
 vi.mock('./features/blueprint-updates/useBlueprintUpdateAvailable', () => ({
@@ -1129,5 +1130,28 @@ describe('GadgetEditor, reporting feedback', () => {
     const reported = mocks.openReport.mock.calls[0][0]
     expect(reported).toEqual(context)
     expect(Object.keys(reported as object)).toEqual(['workspace'])
+  })
+})
+
+async function openWithHooksFailing(error: Error) {
+  mocks.reportIssue.mockReset()
+  const listHooks = vi.spyOn(mocks.workspace.overseer.stub, 'listHooks').mockRejectedValue(error)
+  onTestFinished(() => listHooks.mockRestore())
+  await openEditor('desktop')
+  expect(listHooks).toHaveBeenCalled()
+}
+
+describe('GadgetEditor, failing to load which gadgets have hooks', () => {
+  it('does not report a dropped connection, which reopening the workspace cures', async () => {
+    await openWithHooksFailing(new Error('Peer closed WebSocket: 1006'))
+
+    expect(mocks.reportIssue).not.toHaveBeenCalled()
+  })
+
+  it('reports any other failure', async () => {
+    const error = new Error('boom')
+    await openWithHooksFailing(error)
+
+    expect(mocks.reportIssue).toHaveBeenCalledWith('gadget-hook-indicators.load', error)
   })
 })

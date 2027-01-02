@@ -943,7 +943,11 @@ export default function GadgetEditor() {
       .then(hooks => {
         if (!cancelled) setHookedGadgetIds(new Set(hooks.filter(h => h.enabled).map(h => h.gadgetId)))
       })
-      .catch(err => reportIssue('gadget-hook-indicators.load', err))
+      .catch(err => {
+        if (!logRpcFailure('Failed to load gadget hook indicators:', err)) {
+          reportIssue('gadget-hook-indicators.load', err)
+        }
+      })
     // Clear on teardown so a workspace switch never shows the previous workspace's indicators.
     return () => { cancelled = true; setHookedGadgetIds(NO_GADGETS) }
   }, [overseer, hookSignature, metadata !== null, isUseOnly])
