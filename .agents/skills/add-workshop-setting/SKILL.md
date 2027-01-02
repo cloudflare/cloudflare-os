@@ -1,6 +1,6 @@
 ---
 name: add-workshop-setting
-description: Use when adding, changing, or making live a user setting in the reworked Workshop app (packages/workshop-frontend-experimental): a row on the Settings page, or anything that should also be changeable from the ⌘K search palette. Covers the shared SettingDefinition, the page row and palette entry adapters, lazy server reads, connection handling, and tests.
+description: "Use when adding, changing, or making live a user setting in the reworked Workshop app (packages/workshop-frontend-experimental): a row on the Settings page, or anything that should also be changeable from the ⌘K search palette. Covers the shared SettingDefinition, the page row and palette entry adapters, lazy server reads, connection handling, and tests."
 ---
 
 # Adding a setting to workshop-frontend-experimental
