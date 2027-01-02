@@ -206,7 +206,8 @@ export class AdminAuditDurableObject extends DurableObject<Cloudflare.Env> {
 
   /** One page, newest first (see AdminApi.listAdminAudit()), each record rebuilt from its columns
    * and JSON; `limit` is validated by the caller. `requestIds`, which AdminApi.listAdminAudit()
-   * gives for `pending`, keeps only those requests' "requestContentAccess" records. Throws for a
+   * gives for `pending`, keeps only the records of those requests being made
+   * ("requestContentAccess" and "requestOwnershipTransfer"). Throws for a
    * malformed cursor or a filter over 1000 characters. */
   list(query: Omit<AdminAuditQuery, "limit" | "pending"> & { limit: number; requestIds?: string[] },
        retentionDays: number): AdminAuditPage {
@@ -247,7 +248,8 @@ export class AdminAuditDurableObject extends DurableObject<Cloudflare.Env> {
     }
     if (query.requestIds !== undefined) {
       // One JSON parameter, however many ids, so the bound-parameter limit never applies.
-      where.push(`kind = 'grant' AND ${METHOD} = 'requestContentAccess' AND
+      where.push(`kind = 'grant' AND
+          ${METHOD} IN ('requestContentAccess', 'requestOwnershipTransfer') AND
           json_extract(record, '$.requestId') IN (SELECT value FROM json_each(?))`);
       params.push(JSON.stringify(query.requestIds));
     }

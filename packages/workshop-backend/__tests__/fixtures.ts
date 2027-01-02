@@ -87,6 +87,10 @@ export async function openFakeOverseer(
     impl: {
       ownerId,
       assertGatekeeperUsable: () => {},
+      effect: (run: () => void) => run(),
+      refuseWhileHandedOver: () => {},
+      handoffs: 0,
+      refuseStaleSession: () => {},
       sessionWatchers: new SessionWatchers(),
       ensureAmbientCapsules: async () => {},
       resyncListingTo: () => {},

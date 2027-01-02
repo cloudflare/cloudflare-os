@@ -82,8 +82,18 @@ through logs and errors, then everything else.
   and is called only by `AdminApiImpl.writeWorkspace()`. It re-checks the admin and the writes
   switch in its own environment, and appends its record to the deployment-wide log before any
   effect, so that a write whose record cannot be written does not happen. Flag a path that changes
-  a workspace for an admin without these, and any code that reads `ADMIN_WORKSPACE_WRITES` other
-  than through `adminWorkspaceWritesEnabled()`.
+  a workspace for an admin without these, other than `transferOwnership()` below, and any code
+  that reads `ADMIN_WORKSPACE_WRITES` other than through `adminWorkspaceWritesEnabled()`.
+- `OverseerDurableObject.transferOwnership()` stays reachable only over the Durable Object binding
+  and is called only by `AdminApiImpl.approveOwnershipTransfer()` (through `#grantContent()`),
+  after `AdminSettings` has claimed a pending transfer request for a super admin. It checks
+  again, in its own environment, that the requester is an admin and the approver a super admin,
+  the writes switch and the owner, and appends its record before it holds the transfer. The
+  owner changes only in `OverseerImpl.completeTransfer()`, which only
+  `authorizeCollaborator()` calls, once the new owner has passed observer verification for the
+  whole workspace. Flag a path that changes `ownerId` otherwise, a new owner who is not verified
+  first, access given by a held transfer outside `authorizeCollaborator()` (the sharing graph
+  knows nothing of one), and a held transfer carried out while the writes switch is off.
 - `OverseerDurableObject.grantAdminContent()` stays reachable only over the Durable Object binding
   and is called only by `AdminApiImpl.approveContentAccess()`, after `AdminSettings` has claimed a
   pending content access request for a super admin (`isSuperAdmin()`). It checks again, in its own
@@ -91,7 +101,8 @@ through logs and errors, then everything else.
   owner, appends its record before it stores the grant, and enters nothing in the workspace's
   action log. Flag a super admin check other than through `isSuperAdmin()`, and any super admin
   list kept in `AdminConfig` rather than the environment; a content access request gated on
-  `ADMIN_WORKSPACE_WRITES`; a member-facing path that writes, deletes or returns a grant with
+  `ADMIN_WORKSPACE_WRITES` (a transfer request, in the same store, is gated on it and not on the
+  level); a member-facing path that writes, deletes or returns a grant with
   source `"admins"`, or that asks the owner's account for the account-wide grant; and an owner's
   grant call that appends to the admin audit log.
 - Three more entry points stay reachable only over the Durable Object binding, never through a

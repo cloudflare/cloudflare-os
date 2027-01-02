@@ -8,8 +8,9 @@ import { env, RpcStub, RpcTarget } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
 import { ActionJournal, type TaggedAction } from "@gadgets/gatekeeper-kit/actions";
 import {
-  ADMIN_ACCESS_ERROR_CODES, FEEDBACK_REPORT_ERROR_CODES, createAdminAccessError,
-  createFeedbackReportError, getFeedbackReportErrorCode,
+  ADMIN_ACCESS_ERROR_CODES, ADMIN_GRANT_ERROR_CODES, FEEDBACK_REPORT_ERROR_CODES,
+  createAdminAccessError, createAdminGrantError, createFeedbackReportError,
+  getFeedbackReportErrorCode,
 } from "@gadgets/workshop-shared/api";
 import type { ActionDescription, ApplyActionsResult } from "@gadgets/workshop-shared/gatekeeper";
 import {
@@ -256,6 +257,7 @@ describe("the action set", () => {
   it("counts as final the refusals the Admin API makes before it writes anything", () => {
     expect([...TERMINAL_REFUSALS].toSorted()).toEqual([
       ADMIN_ACCESS_ERROR_CODES.writesOff, ADMIN_ACCESS_ERROR_CODES.workspaceNotFound,
+      ADMIN_GRANT_ERROR_CODES.workspaceChanged,
       FEEDBACK_REPORT_ERROR_CODES.off, FEEDBACK_REPORT_ERROR_CODES.notFound,
       FEEDBACK_REPORT_ERROR_CODES.threadFull, FEEDBACK_REPORT_ERROR_CODES.assigned,
     ].toSorted());
@@ -265,6 +267,7 @@ describe("the action set", () => {
       code => withActions(async ({submit, apply, state, host}) => {
     let id = await submit("workspaceWriteRequest", WRITE);
     host.failWith = code.startsWith("FEEDBACK_REPORT_") ? createFeedbackReportError(code as never)
+        : code.startsWith("ADMIN_GRANT_") ? createAdminGrantError(code as never)
         : createAdminAccessError(code as never);
     let failed = {action: id, retryable: false, message: `${(host.failWith as Error).message} ` +
         "This action will not run again: reject it, and ask for a new one once nothing refuses it."};

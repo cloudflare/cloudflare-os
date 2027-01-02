@@ -1541,6 +1541,36 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   }
 
   /**
+   * Called by a workspace whose ownership changed hands (OverseerImpl.completeTransfer()), for
+   * the two users it changed between. With `owner` null this user now owns it: their listing of
+   * it becomes an owned one, and is created if they had none. With a profile, `owner` owns it
+   * now. A user who lists it as shared with them has that listing name its new owner, and one
+   * who lists none is given none. The user who owned it (`formerOwner`) has their listing become
+   * a shared one, as a "build" collaborator's, and is given one if their account never took the
+   * workspace's listing as its owner; whether they keep any access is the workspace's to say,
+   * and a removal follows as for any collaborator (forgetSharedWorkspace()). Either listing is one the user sees, even of a
+   * workspace nobody had used yet. Safe to repeat. Presentation only, like the rest of a listing:
+   * the workspace alone decides who owns it.
+   */
+  async setWorkspaceOwner(workspaceId: string, owner: AiChatAuthorInfo | null,
+      formerOwner = false): Promise<void> {
+    let record = this.storage.gadgets.get(workspaceId);
+    let now = new Date();
+    if (owner) {
+      if (formerOwner) record ??= {id: workspaceId, title: "", created: now};
+      if (record) {
+        this.storage.gadgets.put({...record, owner,
+            role: formerOwner || !record.owner ? "build" : record.role,
+            lastActive: record.lastActive ?? now});
+      }
+      return;
+    }
+    let {owner: _owner, role: _role, chatSeedPending: _seed, chatAccessRequired: _access, ...owned} =
+        record ?? {id: workspaceId, title: "", created: now};
+    this.storage.gadgets.put({...owned, lastActive: owned.lastActive ?? now});
+  }
+
+  /**
    * Forgets a workspace shared with this user: drops it from their workspace listing and its outputs
    * from their Outputs index. Called both when the user dismisses it and when their access is
    * revoked (Overseer.refreshAffectedCollaboratorListings()); it grants and revokes nothing.

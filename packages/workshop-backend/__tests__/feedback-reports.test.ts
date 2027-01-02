@@ -398,6 +398,10 @@ describe("who a feedback report keeps", () => {
     await run(reports => reports.noteGrant(one.id, ended));
     expect((await run(reports => reports.getOwn(one.id, first.id))).grant)
         .toStrictEqual(shown(ended));
+    // The end stays: a word that it is live, sent before the end and delivered after, clears nothing.
+    await run(reports => reports.noteGrant(one.id, grant));
+    expect((await run(reports => reports.getOwn(one.id, first.id))).grant)
+        .toStrictEqual(shown(ended));
   });
 });
 

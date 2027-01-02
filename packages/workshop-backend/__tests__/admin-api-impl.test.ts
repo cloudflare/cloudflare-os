@@ -1082,6 +1082,15 @@ describe("AdminApiImpl content access requests", () => {
     expect(calls).toEqual([]);
   });
 
+  it("refuses to approve a transfer while writes are off before touching anything", async () => {
+    const { mint, calls } = deployment({
+      ...CONTENT, vars: { ...CONTENT.vars, ADMIN_WORKSPACE_WRITES: "off" },
+    });
+    expect(getAdminAccessErrorCode(await rejection(mint().approveOwnershipTransfer(REQUEST_ID))))
+        .toBe(ADMIN_ACCESS_ERROR_CODES.writesOff);
+    expect(calls).toEqual([]);
+  });
+
   it("leaves the request of an admin who is not a super admin pending", async () => {
     const { mint, callsTo } = deployment({
       ...CONTENT, vars: { ...CONTENT.vars, SUPER_ADMINS: [] },
@@ -1158,7 +1167,7 @@ describe("AdminApiImpl content access requests", () => {
       "Workspace not found.", true],
     ["leaves a workspace that changed owner listed",
       () => createAdminGrantError(ADMIN_GRANT_ERROR_CODES.workspaceChanged),
-      "This workspace no longer belongs to the owner the request named, so no grant was given. " +
+      "This workspace no longer belongs to the owner the request named, so nothing was done. " +
           "Request it again.", false],
     ["takes a thrown value that is no Error as its text", () => "unreachable", "unreachable",
       false],

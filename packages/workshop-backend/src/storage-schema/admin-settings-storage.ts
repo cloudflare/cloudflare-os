@@ -255,6 +255,14 @@ export function makeAdminSettingsStorage(storage: DurableObjectStorage) {
       contentAccessRequests: collection<AdminContentRequest>()({
         primaryKey: 'id',
       }),
+
+      // The requests admins made to give a workspace a new owner (AdminContentRequest.transfer),
+      // kept as the content requests are and apart from them: a Worker from before transfers, run
+      // again after a rollback, reads only `contentAccessRequests`, and would approve a transfer
+      // it found there as a request to read content.
+      transferRequests: collection<AdminContentRequest>()({
+        primaryKey: 'id',
+      }),
     },
     singletons: {
       // Authoritative deployment admin config. Mirrored to BLUEPRINTS KV (ADMIN_CONFIG_KEY) so the
