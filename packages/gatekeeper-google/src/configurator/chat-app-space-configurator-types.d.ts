@@ -16,6 +16,10 @@ export type ChatAppSpaceConfiguratorValues = {
   askerMode?: string | null;
   /** The people chosen besides the person, as comma-separated bare Chat user IDs. */
   askers?: string | null;
+  /** `all` for a gadget prompted by every message in a room, rather than by @mentions alone. */
+  mode?: string | null;
+  /** Set where the deployment can't offer `all`. */
+  listenUnavailable?: string | null;
   /** The room `askers` were chosen in (no `spaces/`), kept while a search re-picks it. */
   askersSpaceId?: string | null;
   /** The rooms whose member lists Google Chat refused to show, comma-separated, where `askers` are kept as they are. */
@@ -59,6 +63,8 @@ export interface ChatAppSpaceConfiguratorRpc {
    * them apart from.
    */
   resolveChatSpaceMembers(spaceId: string, userIds: string[]): Promise<ChatSpaceMembersResult>;
+  /** Whether this deployment can offer a gadget every message in a room (Always listening). */
+  listenAvailable(): Promise<boolean>;
   /** This account's bare Chat user ID, always allowed to prompt, so never counted among those chosen. */
   connectedUserId(): Promise<string>;
 }

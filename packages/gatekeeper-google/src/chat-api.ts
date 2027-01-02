@@ -198,22 +198,34 @@ function isDeletedChatMessage(raw: ChatMessageRaw): boolean {
 export const isChatMessageGone = (error: unknown): boolean =>
   error instanceof DeletedChatMessageError || (error instanceof ChatApiError && error.status === 404);
 
+/** Google's refusal to open a conversation to the Chat app, which is therefore not in it. */
+export class ChatAppAbsentError extends ChatApiError {}
+
 /**
  * Whether `owner` has joined the conversation, asked with the Chat app's own access, `appApi`.
- * Google refuses the app that both where the conversation hides its member list and once the app
- * was removed from it. So the app must then still be able to open the conversation, or this throws,
- * and `ownerApi`, which acts as `owner`, answers by whether Google lists it among those they are
- * in. That they can open it would not do, as those invited, or who could join, may too.
+ * Google finds no such member, or refuses to say, once the app was removed from the conversation
+ * too, so a yes aside, the app must still be able to open it, or this throws a ChatAppAbsentError.
+ * Google also refuses to say where the conversation hides its member list; `ownerApi`, which acts
+ * as `owner`, then answers by whether Google lists it among those they are in. That they can open
+ * it would not do, as those invited, or who could join, may too.
  */
 export async function isJoinedOwner(
   appApi: ChatApi, ownerApi: ChatApi, spaceName: string, owner: string,
 ): Promise<boolean> {
+  let hidden = false;
   try {
-    return await appApi.isJoinedMember(spaceName, owner);
+    if (await appApi.isJoinedMember(spaceName, owner)) return true;
   } catch (error) {
     if (!(error instanceof ChatApiError && error.status === 403)) throw error;
+    hidden = true;
   }
-  await appApi.getRawSpace(spaceName);
+  try {
+    await appApi.getRawSpace(spaceName);
+  } catch (error) {
+    if (!(error instanceof ChatApiError && (error.status === 403 || error.status === 404))) throw error;
+    throw new ChatAppAbsentError(error.status, "spaces.get", error.rpcCode, error.reasons);
+  }
+  if (!hidden) return false;
   let pageToken: string | undefined;
   do {
     const page = await ownerApi.listSpaces({ spaceTypes: ["space", "groupChat"], pageSize: 1000, pageToken });
@@ -1310,6 +1322,20 @@ export class ChatApi {
    */
   async isJoinedMember(spaceName: string, user: string): Promise<boolean> {
     return (await this.#rawMembership(spaceName, user))?.state === "JOINED";
+  }
+
+  /**
+   * The membership of the Chat app this client's credentials belong to, which names the app's own
+   * user (`member.name`), or null where Google shows none: the app is not in the conversation, or
+   * it hides its member list. Answered only to a person's credentials, never to the app's own.
+   */
+  async getAppMembership(spaceName: string): Promise<ChatMembershipRaw | null> {
+    try {
+      return await this.#request<ChatMembershipRaw>("members.get", `/spaces/${chatSpaceId(spaceName)}/members/app`);
+    } catch (error) {
+      if (isChatNoAccessError(error)) return null;
+      throw error;
+    }
   }
 
   async #rawMembership(spaceName: string, user: string): Promise<ChatMembershipRaw | null> {

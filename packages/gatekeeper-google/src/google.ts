@@ -278,7 +278,7 @@ export { ChatHookController, ChatHookDriver } from "./chat-hooks";
 export { GmailHookController, GmailHookDriver } from "./gmail-hooks";
 export { GoogleSheetsGatekeeperImpl } from "./sheets";
 export { GoogleSlidesGatekeeperImpl } from "./slides";
-import { handlePubSubPush, type PushHooksEnv } from "./pubsub-push";
+import { chatHooksConfigured, handlePubSubPush, type PushHooksEnv } from "./pubsub-push";
 import { chatAppConfigured, chatAppTokens, handleChatAppEvent, type ChatAppEnv } from "./chat-app";
 
 // Vendor id = GATEKEEPER_<NAME> binding suffix (lowercased).
@@ -1739,6 +1739,7 @@ export class GatekeeperUserImpl extends WorkerEntrypoint<Env, GatekeeperUserImpl
           userObjectId, spaceId: target.spaceId, app: {
             displayName: target.displayName,
             ...(target.allowedAskers !== undefined ? { allowedAskers: target.allowedAskers } : {}),
+            ...(target.listenAll ? { listenAll: true } : {}),
           },
         };
         return { class: this.ctx.exports.GoogleChatGatekeeperImpl({ props }), resource };
@@ -1883,7 +1884,8 @@ export class GatekeeperUserImpl extends WorkerEntrypoint<Env, GatekeeperUserImpl
       return {
         iframeHtml: CHAT_APP_SPACE_CONFIGURATOR_HTML,
         ui: new RpcStub(new ChatAppSpaceConfiguratorUI(
-          getChatAppToken, signal => chatAppTokens(this.env, signal), getChatAppCredentialsId)),
+          getChatAppToken, signal => chatAppTokens(this.env, signal), getChatAppCredentialsId,
+          chatHooksConfigured(this.env))),
       };
     }
 

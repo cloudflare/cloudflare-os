@@ -13,7 +13,10 @@
 //
 // A Chat bot connection's hook (one whose registration carries `app`) has no subscription: the
 // driver queues for it the messages the Chat app's endpoint hands to ingestAppMessage() that are
-// addressed to its gadget, and never what Pub/Sub pushes.
+// addressed to its gadget, and never what Pub/Sub pushes. An Always-listening one (`listenAll`)
+// uses its owner's subscription too: Pub/Sub brings it what people write without @mentioning the
+// app, and the endpoint alone what does, so that a message addressed to one gadget, or asking for
+// help, reaches no other.
 
 import { DurableObject, RpcTarget, WorkerEntrypoint, type RpcStub } from "cloudflare:workers";
 import { validateRpc } from "capnweb-validate";
@@ -22,24 +25,28 @@ import { SingleFlight } from "@gadgets/gatekeeper-kit/single-flight";
 import type { HookController, HookInitiator, HookTargetMetadata } from "@gadgets/workshop-shared/gatekeeper";
 import { fetchWithAuthRetry, type AccessTokenProvider } from "./auth-retry";
 import {
-  ChatApi, ChatApiError, chatApiFailure, isChatMessageGone, isJoinedOwner, spaceSupportsThreads,
+  ChatApi, ChatApiError, ChatAppAbsentError, chatApiFailure, isChatMessageGone, isJoinedOwner, spaceSupportsThreads,
   type ChatMessageRaw, type ChatSpaceRaw, type ChatUserRaw,
 } from "./chat-api";
-import { resolveAddressee, type Addressee, type DenialScope } from "./chat-addressing";
+import {
+  appMentionedAlone, mentionsAppOrUnverifiedBot, routeMention, type DenialScope, type MentionRoute,
+} from "./chat-addressing";
 import { INTERACTION_DEADLINE_MS, chatAppConfigured, chatAppTokens, remaining, withDeadline, type ChatAppEnv } from "./chat-app";
 import {
-  MAX_PICKER_BUTTONS, accessDeniedCard, botStatusCard, connectSpaceCard, gadgetHelpCard, gadgetPickerCard,
-  gadgetPickerResolvedCard, workshopUrlFor, type ChatAppCard, type ChatCardV2,
+  MAX_PICKER_BUTTONS, accessDeniedCard, alwaysListeningCard, botStatusCard, connectSpaceCard, gadgetHelpCard,
+  gadgetPickerCard, gadgetPickerResolvedCard, workshopUrlFor, type ChatAppCard, type ChatCardV2,
 } from "./chat-app-cards";
 import type { ChatMessageHook, ChatMessageInfo } from "./chat-types";
 import { getBaseUrl, type GoogleOAuthEnv } from "./oauth";
 import { obsContext } from "./observability";
-import type { PushHooksEnv } from "./pubsub-push";
-import { GOOGLE_CHAT_APP_SPACE_RESOURCE } from "./resources";
+import { chatHooksConfigured, type PushHooksEnv } from "./pubsub-push";
+import {
+  GOOGLE_CHAT_APP_SPACE_RESOURCE, GOOGLE_CHAT_RESOURCE, GOOGLE_CHAT_SPACE_RESOURCE, GOOGLE_CHAT_THREAD_RESOURCE,
+} from "./resources";
 
 const logger = obsContext.createLogger({ component: "gatekeeper.google.chat-hooks", vendorId: "google" });
 
-type Env = Cloudflare.Env & PushHooksEnv & ChatAppEnv & GoogleOAuthEnv;
+type Env = Cloudflare.Env & PushHooksEnv & ChatAppEnv & GoogleOAuthEnv & { CLIENT_ID?: string };
 
 const MINUTE_MS = 60_000;
 const HOUR_MS = 60 * MINUTE_MS;
@@ -58,10 +65,21 @@ export type ChatHookParams = { spaceName: string; threadName?: string };
 export type ChatAppQuestion = { appGeneration: number; registration: string; appProject?: string; messageTime?: number };
 
 /**
- * A queued message, with the question it was addressed with when something addressed it to the
- * hook, and, for a Chat bot hook, what it was queued for.
+ * What an Always-listening hook's message was queued for, as a question is, with who wrote it, when
+ * it was queued, and whether it @mentioned the app (`mention`) or not (`ambient`).
  */
-export type ChatHookMessage = ChatMessageRaw & { prompt?: string; queuedFor?: ChatAppQuestion };
+export type ChatListenerDelivery = ChatAppQuestion & {
+  source: "ambient" | "mention"; asker: ChatUserRaw; enqueuedAt: number;
+};
+
+/**
+ * A queued message, with the question it was addressed with when something addressed it to the
+ * hook, and, for a Chat bot hook, what it was queued for: `listener` for an Always-listening one,
+ * which has no status message, and `queuedFor` for any other.
+ */
+export type ChatHookMessage = ChatMessageRaw & {
+  prompt?: string; queuedFor?: ChatAppQuestion; listener?: ChatListenerDelivery;
+};
 
 /** What a hook's delivery stub reaches: the connection's facet, narrowed to delivering. */
 export type ChatHookDelivery = HookDelivery<ChatMessageHookTarget, ChatHookMessage>;
@@ -79,8 +97,14 @@ export type ChatHookProps = ChatHookParams & {
    * what its gadget is addressed by and signs its replies with. `dm` when the conversation is its
    * owner's direct message with the app, which they never leave. `allowedAskers`, when set, are the
    * only people (`users/{id}`) besides its owner who may prompt it; anyone may otherwise.
+   * `listenAll` when every message they write prompts it, not just @mentions of the app, never in
+   * a DM; `threaded` then says whether the conversation's messages have threads, which what Pub/Sub
+   * pushes does not.
    */
-  app?: { connectionId: string; slug: string; displayName: string; dm?: boolean; allowedAskers?: readonly string[] };
+  app?: {
+    connectionId: string; slug: string; displayName: string; dm?: boolean; allowedAskers?: readonly string[];
+    listenAll?: true; threaded?: boolean;
+  };
   delivery: RpcStub<ChatHookDelivery>;
 };
 
@@ -126,9 +150,12 @@ type Registration = Omit<ChatHookProps, "key" | "delivery"> & {
    * under the same key, so this tells a check begun before that which registration it was about.
    */
   generation?: string;
+  /** When an Always-listening hook was registered: nothing written before reaches it. */
+  enabledAt?: number;
 };
 type Capabilities = HookCapabilities<ChatMessageHookTarget, ChatHookMessage>;
-type Subscription = { name: string; expireTime: number; renewAt: number };
+/** `topic` is what it publishes to, once known; absent from rows stored before it was. */
+type Subscription = { name: string; expireTime: number; renewAt: number; topic?: string };
 /** A Chat bot hook by key and generation, as listed before a check awaits. */
 type RegistrationRef = readonly [key: string, generation: string | undefined];
 
@@ -148,6 +175,7 @@ const NOT_GRANTED = "This Google account has not granted access to the requested
 const ALREADY_HOOKED = "This connection already has an active hook in this conversation. " +
   "Disable or delete the existing hook first, then enable this one.";
 const ANOTHER_ACCOUNT = "This Google Chat connection now belongs to a different Google account. Reconnect the original account.";
+export const HOOKS_NOT_CONFIGURED = "Google Chat hooks are not configured on this deployment.";
 export const ANOTHER_OWNER = "Someone else's gadget already answers as the Cloudflare OS app in this conversation. " +
   "Only one person's gadgets can answer in a conversation.";
 
@@ -164,7 +192,7 @@ const OWNER_CHECK_TTL_MS = 10_000;
 const MAX_STATUS_PLACEMENT_ATTEMPTS = 3;
 export const CREDENTIALS_CHANGED = "Google account credentials changed while verifying binding.";
 const MEMBERSHIP_CHECK_EXPIRED = "Chat membership check expired.";
-const OWNER_UNAVAILABLE = "The account of this gadget's owner can't say whether they are in this conversation.";
+const OWNER_UNAVAILABLE = "This gadget's hook can no longer read this conversation as the account it was enabled with.";
 /** An answer to a check begun before the owner's hooks here changed, or the app was removed. */
 const MEMBERSHIP_CHECK_RESET = "Chat membership check reset.";
 /**
@@ -178,6 +206,43 @@ const APP_GENERATION = "appGeneration";
 const APP_REMOVED_AT = "appRemovedAt";
 /** APP_GENERATION as the last removal Google reported without a time made it, which every pick from before it predates. */
 const APP_UNTIMED_REMOVAL_GENERATION = "appUntimedRemovalGeneration";
+/**
+ * When Google last reported the Chat app of a project gone from the conversation, and added to it,
+ * and when it was last seen in it, by a message it was sent or a check, in ms: by Google's own times,
+ * where it gives them, so that events it sends late or out of order are taken in order.
+ * `inferredResumeAt` is when it was first seen since it was gone, and `probeAbsentAt` when a check
+ * last found it gone.
+ */
+type AppPresence = { goneAt?: number; addedAt?: number; seenAt?: number; inferredResumeAt?: number; probeAbsentAt?: number };
+const appPresenceKey = (appProject: string) => `appPresence:${appProject}`;
+/** How long after a check found the app gone, with no removal reported, before another may find it back. */
+const APP_RECHECK_MS = 5 * MINUTE_MS;
+
+/**
+ * Until when Always-listening hooks are paused, for good (`Infinity`) once Google reported the app
+ * gone, or for APP_RECHECK_MS where only a check found so, and, once it is back, since when: as
+ * Google reported, or else as inferred. Never the latter where it was not known to have gone,
+ * whatever the app is sent, as Pub/Sub may push a message after the app is sent a later one.
+ */
+function appStanding({
+  goneAt = -Infinity, addedAt = -Infinity, seenAt = -Infinity, inferredResumeAt = -Infinity, probeAbsentAt = -Infinity,
+}: AppPresence): { pausedUntil: number; resumedAt: number } {
+  // Added back since a check found it gone, so its removal went unreported.
+  const removedAt = addedAt >= probeAbsentAt ? Math.max(goneAt, probeAbsentAt) : goneAt;
+  const pausedUntil = probeAbsentAt > addedAt && probeAbsentAt >= seenAt ? probeAbsentAt + APP_RECHECK_MS : -Infinity;
+  if (removedAt === -Infinity) return { pausedUntil, resumedAt: -Infinity };
+  if (addedAt >= removedAt) return { pausedUntil, resumedAt: addedAt };
+  return inferredResumeAt > removedAt ? { pausedUntil, resumedAt: inferredResumeAt } : { pausedUntil: Infinity, resumedAt: Infinity };
+}
+
+/** The user (`users/{id}`) the Chat app of a project is, once known, which its @mentions name. */
+const appUserKey = (appProject: string) => `appUser:${appProject}`;
+
+/**
+ * How old a message that did not @mention the app may be when an Always-listening hook is given it:
+ * one delayed or retried past this is dropped, since a late answer to passing chatter is only noise.
+ */
+const PASSIVE_MAX_AGE_MS = 5 * MINUTE_MS;
 
 /**
  * The gadget a thread's addressed messages last went to, which its bare mentions follow, and when
@@ -389,10 +454,12 @@ class StaleStatusError extends Error {
 /**
  * When a message the Chat app was sent was queued for a gadget, answered, or refused, so that a
  * resend of it is not routed again: its time, for a question queued or answered; for a refusal, whom
- * it refused until it is posted, so Google's resend posts the same one.
+ * it refused until it is posted, so Google's resend posts the same one; and, for one queued for
+ * every Always-listening gadget, `tip` until its asker is told so (see alwaysListeningCard()).
  */
 const seenKey = (messageName: string) => `seen:${messageName}`;
-type SeenEntry = number | { at: number; denied: DenialScope | true };
+type OwedAnswer = { denied: DenialScope | true } | { tip: true };
+type SeenEntry = number | ({ at: number } & OwedAnswer);
 const seenTime = (entry: SeenEntry | undefined): number | undefined => typeof entry === "number" ? entry : entry?.at;
 /** Post a card answering a message the Chat app was sent, answering the posted message's name. */
 type Answer = (card: ChatAppCard) => Promise<string | undefined>;
@@ -478,6 +545,14 @@ function mayAsk(registration: Registration, sender: ChatUserRaw): boolean {
   return allowed === undefined || sender.name === registration.authority || allowed.includes(sender.name);
 }
 
+/** Whether the hook of `registration` is told what its account's subscription here reports. */
+const usesSubscription = ({ app }: Registration) => !app || app.listenAll === true;
+
+/** The grants any of which lets the hook of `registration` read its conversation as its owner. */
+const readingGrants = ({ app }: Registration) =>
+  (app ? [GOOGLE_CHAT_APP_SPACE_RESOURCE] : [GOOGLE_CHAT_SPACE_RESOURCE, GOOGLE_CHAT_THREAD_RESOURCE, GOOGLE_CHAT_RESOURCE])
+    .map(({ urlPattern }) => urlPattern);
+
 export class ChatHookDriver extends DurableObject<Env> {
   /** Subscription creations in flight, by account, which concurrent enables and renewals join. */
   #subscribing = new SingleFlight();
@@ -489,7 +564,9 @@ export class ChatHookDriver extends DurableObject<Env> {
       logger.warn("dropped a Chat message after repeated delivery failures", { event: "chat.hooks.delivery.dropped" });
       this.#dropped(key, messageName);
     },
-    (registration, _capabilities, message) => this.#admits(registration, message.queuedFor, message.name),
+    (registration, _capabilities, { listener, queuedFor, name }) => listener
+      ? this.#mayDeliver(registration, () => this.#mayHear(registration, listener))
+      : this.#admits(registration, queuedFor, name),
   );
   /**
    * By account, the number of the latest membership check begun, and the latest answer to arrive
@@ -515,10 +592,7 @@ export class ChatHookDriver extends DurableObject<Env> {
   async register(key: string, registration: Registration, capabilities: Capabilities): Promise<void> {
     await this.#track(registration.userObjectId, registration.spaceName);
     const { app } = registration;
-    if (!app) {
-      const subscription = this.ctx.storage.kv.get<Subscription>(subscriptionKey(registration.authority));
-      if (!subscription || subscription.expireTime <= Date.now()) await this.#subscribe(registration);
-    } else {
+    if (app) {
       // Not for someone who has left the conversation, nor where the app is gone, as a DM is once
       // the app was removed from it.
       if ((!app.dm || this.#appCheckRequired()) && !await this.#ownerJoined(registration, true)) {
@@ -530,10 +604,17 @@ export class ChatHookDriver extends DurableObject<Env> {
       // again after reconnecting without Chat, nor for one reconnected as another Google account,
       // whose gadgets could not answer here (see #accountAuthorized()). Asked last, as its answer
       // also decides which of the account's own hooks are dropped below.
-      const subject = await this.#account(registration.userObjectId)
-        .getGrantedAccountSubject(GOOGLE_CHAT_APP_SPACE_RESOURCE.urlPattern);
-      if (subject === undefined) throw new Error(NOT_GRANTED);
-      if (`users/${subject}` !== registration.authority) throw new Error(ANOTHER_ACCOUNT);
+      await this.#requireGranted(registration);
+      if (app.listenAll) {
+        await this.#findAppUser(registration);
+        await this.#requireGranted(registration);
+      }
+    }
+    // Looked at last, and again once what follows awaited, as the alarm drops an expired subscription
+    // no hook uses.
+    while (usesSubscription(registration) && !this.#isSubscribed(registration.authority)) {
+      await this.#ensureSubscribed(registration);
+      if (app) await this.#requireGranted(registration);
     }
     // Disconnected meanwhile, when its hooks were dropped.
     if (this.ctx.storage.kv.get(forgottenKey(registration.userObjectId)) !== undefined) throw new Error(DISCONNECTED);
@@ -548,7 +629,9 @@ export class ChatHookDriver extends DurableObject<Env> {
     this.ctx.storage.transactionSync(() => {
       const appsBefore = this.#appHooks().length;
       if (app) this.#admitApp(key, registration.userObjectId, app);
-      this.#hooks.set(key, app ? { ...registration, generation: crypto.randomUUID() } : registration, capabilities);
+      this.#hooks.set(key, app ? {
+        ...registration, generation: crypto.randomUUID(), ...(app.listenAll ? { enabledAt: Date.now() } : {}),
+      } : registration, capabilities);
       // The first gadget to answer in a conversation, or DM, takes nothing as showing the app there
       // until a check with the app's own access finds it.
       if (app && appsBefore === 0) this.ctx.storage.kv.put(APP_CHECK_REQUIRED, true);
@@ -557,6 +640,13 @@ export class ChatHookDriver extends DurableObject<Env> {
     if (app) this.#resetOwnerChecks(registration.authority);
     // A reused subscription's renewal may have come due while no hook used it.
     await this.#reschedule();
+  }
+
+  /** Refuse a Chat bot hook whose account does not grant it as the Google account it was bound for. */
+  async #requireGranted({ userObjectId, authority }: Registration): Promise<void> {
+    const subject = await this.#account(userObjectId).getGrantedAccountSubject(GOOGLE_CHAT_APP_SPACE_RESOURCE.urlPattern);
+    if (subject === undefined) throw new Error(NOT_GRANTED);
+    if (`users/${subject}` !== authority) throw new Error(ANOTHER_ACCOUNT);
   }
 
   /**
@@ -631,18 +721,16 @@ export class ChatHookDriver extends DurableObject<Env> {
   }
 
   /**
-   * Whether a queued message may still be delivered to a Chat bot hook: not once the deployment's
-   * Chat app is switched off, nor, for a question, once the app was removed since it was asked (see
-   * #removedSince()) or another project's app switched in, or the hook it was queued for is gone,
-   * nor once its owner's account no longer authorizes it (see #accountAuthorized()), nor once its
-   * owner has left the conversation, when their hooks here are dropped, nor, in a DM, while the app
-   * removed from it is not found back there. A failed account or membership check is retried with
-   * the delivery.
+   * Whether a queued message may still be delivered to a Chat bot hook: not once it is no longer
+   * `current` (see #isCurrent() and #mayHear()), nor once its owner's account no longer authorizes
+   * it (see #accountAuthorized()), nor, in a DM, while the app removed from it is not found back
+   * there, nor once its owner has left the conversation. That last, found with the app still there to
+   * tell it, drops all their Chat bot hooks here, Always listening or not. A failed account or
+   * membership check, as of an app found gone, drops none, and is retried with the delivery.
    */
-  async #mayDeliver(registration: Registration, queuedFor?: ChatAppQuestion, messageName?: string): Promise<boolean> {
+  async #mayDeliver(registration: Registration, current: () => boolean): Promise<boolean> {
     const { app } = registration;
     if (!app) return true;
-    const current = () => this.#isCurrent(registration, queuedFor, messageName);
     const stillCurrent = async () => current() &&
       await this.#accountAuthorized(registration.userObjectId, registration.authority) && current();
     // Screened before the firing starts, so that a stale question records no observation; and
@@ -665,7 +753,12 @@ export class ChatHookDriver extends DurableObject<Env> {
     return false;
   }
 
-  /** What #mayDeliver() asks of the driver alone, awaiting nothing. */
+  /**
+   * Whether a message may still go to a Chat bot hook, as far as the driver alone can tell, awaiting
+   * nothing: not once the deployment's Chat app is switched off, nor, for a question, once the app
+   * was removed since it was asked (see #removedSince()) or another project's app switched in, or
+   * the hook it was queued for is gone.
+   */
   #isCurrent(registration: Registration, queuedFor?: ChatAppQuestion, messageName?: string): boolean {
     // A question queued before `queuedFor` named its project has it on its note, if any.
     const appProject = queuedFor?.appProject ??
@@ -678,7 +771,103 @@ export class ChatHookDriver extends DurableObject<Env> {
 
   /** #mayDeliver(), a question it skips having its note dropped (see #skip()). */
   async #admits(registration: Registration, queuedFor?: ChatAppQuestion, messageName?: string): Promise<boolean> {
-    return await this.#mayDeliver(registration, queuedFor, messageName) || this.#skip(messageName);
+    return await this.#mayDeliver(registration, () => this.#isCurrent(registration, queuedFor, messageName)) ||
+      this.#skip(messageName);
+  }
+
+  /**
+   * Since when, at `now`, what people write without @mentioning the app may reach Always-listening
+   * hooks here: since the app came back, and no more than PASSIVE_MAX_AGE_MS ago. Undefined while
+   * they are paused, or push delivery is switched off, when nothing reaches them.
+   */
+  #hearsSince(now: number): number | undefined {
+    const { pausedUntil, resumedAt } = appStanding(this.#appPresence());
+    return chatHooksConfigured(this.env) && now >= pausedUntil ? Math.max(resumedAt, now - PASSIVE_MAX_AGE_MS) : undefined;
+  }
+
+  /**
+   * As #isCurrent(), for a message queued for an Always-listening hook, whose asker must still be let
+   * prompt it: nor while such hooks are paused, nor, where it did not @mention the app, if it was
+   * written too long ago (see #hearsSince()). One that did, #removedSince() dates: that which adds
+   * the app back is written just before Google says it was added.
+   */
+  #mayHear(registration: Registration, delivery: ChatListenerDelivery): boolean {
+    const { source, asker, messageTime, enqueuedAt } = delivery;
+    const since = this.#hearsSince(Date.now());
+    return since !== undefined && this.#isCurrent(registration, delivery) && mayAsk(registration, asker) &&
+      (source === "mention" || (messageTime ?? enqueuedAt) >= since);
+  }
+
+  /**
+   * Whether a message queued for an Always-listening hook may still be handed over once the Workshop
+   * allowed its firing, asked again as before it started (see #mayDeliver(), which drops the hooks of
+   * an owner found gone), and once more after every check awaited, when its owner's account must
+   * still grant the hook; as for a question (see startQuestion()), one authorized under credentials
+   * other than `credentialsId` fails, to be retried.
+   *
+   * Unlike a question, it has no note, and touches none another gadget's question of the same message
+   * may have. By design an Always-listening gadget works in silence: no status message says that it
+   * is thinking, nor that its reply waits for its owner's approval. Should that be revisited, this is
+   * where its status would start.
+   */
+  async admitListenerDelivery(delivery: ChatListenerDelivery, credentialsId?: string): Promise<boolean> {
+    const registration = this.#hooks.entries().find(([, current]) => current.generation === delivery.registration)?.[1];
+    if (!registration) return false;
+    const current = () => this.#mayHear(registration, delivery);
+    if (!await this.#mayDeliver(registration, current)) return false;
+    const granted = await this.#account(registration.userObjectId)
+      .getGrantedCredentialsId(GOOGLE_CHAT_APP_SPACE_RESOURCE.urlPattern);
+    if (granted === undefined) return false;
+    if (granted !== credentialsId) throw new Error(CREDENTIALS_CHANGED);
+    return current();
+  }
+
+  #appGeneration(): number {
+    return this.ctx.storage.kv.get<number>(APP_GENERATION) ?? 0;
+  }
+
+  /** When, and of which app, a message written at `messageTime`, if Google said, is asked now. */
+  #askedAt(messageTime: number, appGeneration = this.#appGeneration()): Omit<ChatAppQuestion, "registration"> {
+    return {
+      appGeneration, appProject: this.env.CHAT_APP_PROJECT_NUMBER,
+      ...(Number.isFinite(messageTime) ? { messageTime } : {}),
+    };
+  }
+
+  #appPresence(): AppPresence {
+    return this.ctx.storage.kv.get<AppPresence>(appPresenceKey(this.env.CHAT_APP_PROJECT_NUMBER!)) ?? {};
+  }
+
+  /** Record that the Chat app was gone from the conversation, added to it, seen in it, or found gone, at `at`. */
+  #notePresence(event: Exclude<keyof AppPresence, "inferredResumeAt">, at: number): void {
+    const last = this.#appPresence();
+    const next: AppPresence = { ...last, [event]: Math.max(last[event] ?? at, at) };
+    // The first seen since it was gone stands; until a removal is reported, there is no telling which that is.
+    if ((next.inferredResumeAt ?? -Infinity) <= (next.goneAt ?? Infinity)) next.inferredResumeAt = next.seenAt;
+    this.ctx.storage.kv.put<AppPresence>(appPresenceKey(this.env.CHAT_APP_PROJECT_NUMBER!), next);
+  }
+
+  #appUser(): string | undefined {
+    return this.ctx.storage.kv.get<string>(appUserKey(this.env.CHAT_APP_PROJECT_NUMBER!));
+  }
+
+  /**
+   * Find which user the Chat app is, unless known, from its membership here or, where the
+   * conversation hides that, in its direct message with the hook's owner. Left unknown where neither
+   * shows it, or where the owner's credentials are of an OAuth client in another Cloud project, whose
+   * own Chat app Google would answer for: a message @mentioning any app is then taken for one to it
+   * (see ingest()).
+   */
+  async #findAppUser(owner: Registration): Promise<void> {
+    if (this.#appUser() !== undefined || !this.env.CLIENT_ID?.startsWith(`${this.env.CHAT_APP_PROJECT_NUMBER}-`)) return;
+    const name = await withDeadline(INTERACTION_DEADLINE_MS, async signal => {
+      const ownerApi = this.#ownerApi(owner, signal);
+      const here = await ownerApi.getAppMembership(owner.spaceName);
+      if (here) return here.member?.name;
+      const dm = await this.#appApi(signal).findDirectMessage(owner.authority);
+      return dm ? (await ownerApi.getAppMembership(dm.id))?.member?.name : undefined;
+    });
+    if (name !== undefined) this.ctx.storage.kv.put(appUserKey(this.env.CHAT_APP_PROJECT_NUMBER!), name);
   }
 
   /** Drop the note of a question its gadget will never get, answering that it is not handed over. */
@@ -801,12 +990,24 @@ export class ChatHookDriver extends DurableObject<Env> {
       .find(([, subscription]) => subscription.name === subscriptionName)?.[0].slice(SUB.length);
     if (authority === undefined) return;
     const now = Date.now();
-    for (const [key, registration] of this.#hooks.entries()) {
-      // A Chat bot hook is told only what is addressed to its gadget (see ingestAppMessage()).
-      if (registration.app || registration.authority !== authority) continue;
-      for (const message of messages) {
-        // Omit app-private messages as every other Chat read does.
-        if (!message.name || message.privateMessageViewer) continue;
+    // Any other Chat bot hook is told only what is addressed to its gadget (see ingestAppMessage()).
+    const subscribers = this.#subscribers(authority);
+    // Omit app-private messages as every other Chat read does.
+    const readable = messages.filter(message => message.name && !message.privateMessageViewer);
+    const overheard = subscribers.some(([, { app }]) => app) ? this.#overheard(readable, now) : [];
+    for (const [key, registration] of subscribers) {
+      const { app, generation, enabledAt } = registration;
+      if (app) {
+        for (const { message, heard } of overheard) {
+          // Nor what was written before it was turned on.
+          if ((heard.messageTime ?? Infinity) < enabledAt! || !mayAsk(registration, heard.asker)) continue;
+          this.#hooks.enqueue(key, message.name!, {
+            ...message, ...(app.threaded ? {} : { thread: undefined }), listener: { ...heard, registration: generation! },
+          }, now);
+        }
+        continue;
+      }
+      for (const message of readable) {
         // Deliver the account's own messages only to hooks that ask for them, and even then never
         // what it posts through a connection, such as hooks' replies: every send gives its message
         // a client-assigned name (see clientMessageId() in chat.ts), and nothing written in Google
@@ -814,21 +1015,49 @@ export class ChatHookDriver extends DurableObject<Env> {
         if (message.sender?.name === authority &&
             (!registration.includeOwnMessages || message.clientAssignedMessageId !== undefined)) continue;
         if (registration.threadName !== undefined && message.thread?.name !== registration.threadName) continue;
-        this.#hooks.enqueue(key, message.name, message, now);
+        this.#hooks.enqueue(key, message.name!, message, now);
       }
     }
     await this.#wakeBy(now);
   }
 
   /**
+   * What of `messages`, which Pub/Sub pushed, any Always-listening hook here may be told, with what
+   * each is queued for: what people wrote lately enough (see #hearsSince()) that does not @mention
+   * the app, or may, which its endpoint is sent too, nor was posted by a gadget as its owner through
+   * a connection, which gives every message it sends a client-assigned name (chat.ts).
+   */
+  #overheard(messages: ChatMessageRaw[], now: number) {
+    const since = this.#hearsSince(now);
+    if (since === undefined) return [];
+    const appGeneration = this.#appGeneration();
+    const appUser = this.#appUser();
+    return messages.flatMap(message => {
+      const { sender, clientAssignedMessageId } = message;
+      const messageTime = Date.parse(message.createTime ?? "");
+      if (messageTime < since || sender?.type !== "HUMAN" || clientAssignedMessageId !== undefined ||
+          mentionsAppOrUnverifiedBot(message, appUser)) return [];
+      return [{ message, heard: {
+        ...this.#askedAt(messageTime, appGeneration), source: "ambient" as const, asker: sender, enqueuedAt: now,
+      } }];
+    });
+  }
+
+  /**
    * The Chat app was added to this conversation by `user`, at `eventTime` as the event reports
    * it. Tells them alone, where Chat can show a message to one person, how to connect a gadget,
-   * unless a gadget already answers here, as when the app is added back. Throws when that could not
-   * be posted, so that Google sends the event again, unless the event has no time to make its
-   * request ID of, without which it might be posted twice.
+   * unless a gadget already answers here, as when the app is added back, or they added it
+   * `byMention`, which Google also sends, to be answered itself. Throws when that could not be
+   * posted, so that Google sends the event again, unless the event has no time to make its request
+   * ID of, without which it might be posted twice.
    */
-  async greet(space: ChatSpaceRaw, eventTime?: string, user?: ChatUserRaw): Promise<void> {
-    if (this.#appHooks().length > 0) return;
+  async appAdded(space: ChatSpaceRaw, eventTime?: string, user?: ChatUserRaw, byMention = false): Promise<void> {
+    if (this.#appHooks().length > 0) {
+      const addedAt = Date.parse(eventTime ?? "");
+      this.#notePresence("addedAt", Number.isFinite(addedAt) ? addedAt : Date.now());
+      return;
+    }
+    if (byMention) return;
     const viewer = space.spaceType !== "DIRECT_MESSAGE" && user?.type === "HUMAN" && user.name?.startsWith("users/")
       ? user.name : undefined;
     const requestId = eventTime ? await requestIdFor(`hello:${space.name}:${eventTime}`) : undefined;
@@ -839,9 +1068,10 @@ export class ChatHookDriver extends DurableObject<Env> {
 
   /**
    * A message that mentions the Chat app, or is sent to it directly, in this conversation: queue it
-   * for the one gadget it is addressed to, ask the asker alone which gadget it is for, or tell them
-   * alone that they may not prompt it. Anyone can add the app to any conversation, so one with
-   * nothing connected stores only that the message was answered. All it awaits shares one
+   * for the one gadget it is addressed to, or, where all its asker may prompt are Always listening,
+   * for each (see routeMention()), ask the asker alone which gadget it is for, or tell them alone
+   * that they may not prompt it. Anyone can add the app to any conversation, so one with nothing
+   * connected stores only that the message was answered. All it awaits shares one
    * INTERACTION_DEADLINE_MS from its start.
    */
   async ingestAppMessage({ space, message, user }: {
@@ -899,6 +1129,10 @@ export class ChatHookDriver extends DurableObject<Env> {
     };
     const apps = this.#appHooks();
     if (apps.length === 0) return sayNotConnected();
+    // Google sends the app a message only while it is in the conversation.
+    if (Number.isFinite(messageTime)) this.#notePresence("seenAt", messageTime);
+    const appUser = dm || this.#appUser() !== undefined ? undefined : appMentionedAlone(message);
+    if (appUser !== undefined) kv.put(appUserKey(this.env.CHAT_APP_PROJECT_NUMBER!), appUser);
     // Every gadget here is one person's (see #admitApp()), who must still be in the conversation;
     // a DM with the app is theirs (see GoogleChatGatekeeperImpl's #requireAppSpace()). Checked
     // whoever asks, so that their gadgets stop once they have left, though the asker may prompt none.
@@ -945,7 +1179,7 @@ export class ChatHookDriver extends DurableObject<Env> {
       registration.app && registration.authority === owner.authority && mayAsk(registration, user) ? [key] : []));
     const askable = askableNow();
     const canAsk = (candidate: { key: string }) => askable.has(candidate.key);
-    const permitted = candidates.filter(canAsk);
+    const permitted = candidates.filter(candidate => !candidate.listenAll && canAsk(candidate));
     // Nor is a card saying which they may prompt sent, or retried, once that changed while its token
     // loaded or an attempt failed: the event then fails, and Google sends the message again, to be
     // answered for the gadgets here by then, or not at all once the app was removed.
@@ -954,7 +1188,7 @@ export class ChatHookDriver extends DurableObject<Env> {
       // Another person's gadgets may answer here by now, which `askableNow()` leaves out.
       if (this.#appHooks()[0]?.[1].authority !== owner.authority) throw new Error("The gadgets here are no longer the same person's.");
       const current = askableNow();
-      if (current.size !== permitted.length || !permitted.every(({ key }) => current.has(key))) {
+      if (current.size !== askable.size || ![...askable].every(key => current.has(key))) {
         throw new Error("Which gadgets the asker may prompt has changed.");
       }
     };
@@ -970,26 +1204,42 @@ export class ChatHookDriver extends DurableObject<Env> {
     // request ID it was posted with, it is that same message, and a click checks again (see
     // handleButtonClick()). Where they may prompt none of its gadgets, a refusal is said in its
     // place instead (see #refuseOpenPick()).
-    const resolved: Addressee<(typeof candidates)[number]> = openPick
+    const resolved: MentionRoute<(typeof candidates)[number]> = openPick
       ? { kind: "ambiguous" }
-      : resolveAddressee(text, candidates, routedLater ? undefined : existing?.connectionId, canAsk);
+      : routeMention(text, candidates, routedLater ? undefined : existing?.connectionId, canAsk);
     const addressee: typeof resolved = routedLater && resolved.kind === "to" && !resolved.bySlug
       ? { kind: "ambiguous" } : resolved;
     if (addressee.kind === "denied") {
       // Terminal: a resend after its thread has moved on to a gadget the asker may prompt does not
       // reach that gadget, but tells the asker until told once. Only here, where a gadget answers,
       // is anything stored.
-      this.ctx.storage.transactionSync(() => this.#markSeen(message.name!, now, addressee.scope));
+      this.ctx.storage.transactionSync(() => this.#markSeen(message.name!, now, { denied: addressee.scope }));
       await this.#wakeBy(now + SEEN_TTL_MS);
       return this.#tellDenied(message.name!, now, addressee.scope, answer);
     }
     if (addressee.kind === "help") {
       // Marked only once posted, so that a resend after a failure is answered for the gadgets and
       // people here by then, under the request ID every answer shares.
-      await answer(permitted.length > 0 ? gadgetHelpCard(permitted) : accessDeniedCard("none"), stillTrue);
+      const listening = candidates.filter(candidate => candidate.listenAll && canAsk(candidate));
+      await answer(askable.size > 0 ? gadgetHelpCard(permitted, undefined, listening) : accessDeniedCard("none"), stillTrue);
       // Unless a resend meanwhile was marked first.
       if (kv.get(seen) === undefined) this.ctx.storage.transactionSync(() => this.#markSeen(message.name!, now));
       await this.#wakeBy(now + SEEN_TTL_MS);
+      return;
+    }
+    if (addressee.kind === "listeners") {
+      const { targets, prompt, named } = addressee;
+      this.ctx.storage.transactionSync(() => {
+        this.#markSeen(message.name!, now, named ? undefined : { tip: true });
+        for (const { key, generation } of targets) {
+          this.#hooks.enqueue(key, message.name!, {
+            ...message, ...(threadName === undefined ? { thread: undefined } : {}), prompt,
+            listener: { ...this.#askedAt(messageTime), registration: generation, source: "mention", asker: user, enqueuedAt: now },
+          }, now);
+        }
+      });
+      await this.#wakeBy(now);
+      if (!named) await this.#tellListening(message.name!, now, answer);
       return;
     }
     const question = { spaceName, dm, ...(threadName !== undefined ? { threadName } : {}), message };
@@ -1055,11 +1305,7 @@ export class ChatHookDriver extends DurableObject<Env> {
     // conversation without threads delivers no thread, so that the gadget answers in it.
     const queued = this.#hooks.enqueue(key, messageName, {
       ...message, ...(threadName === undefined ? { thread: undefined } : {}),
-      prompt, queuedFor: {
-        appGeneration: kv.get<number>(APP_GENERATION) ?? 0, registration: generation,
-        ...(Number.isFinite(messageTime) ? { messageTime } : {}),
-        appProject: this.env.CHAT_APP_PROJECT_NUMBER,
-      },
+      prompt, queuedFor: { ...this.#askedAt(messageTime), registration: generation },
     }, now);
     if (queued) {
       kv.put<Note>(noteKey(messageName), {
@@ -1087,7 +1333,7 @@ export class ChatHookDriver extends DurableObject<Env> {
     const now = Date.now();
     this.ctx.storage.transactionSync(() => {
       this.#deletePick(pickId, pick);
-      this.#markSeen(messageName, now, true);
+      this.#markSeen(messageName, now, { denied: true });
     });
     await this.#wakeBy(now + SEEN_TTL_MS);
   }
@@ -1247,7 +1493,8 @@ export class ChatHookDriver extends DurableObject<Env> {
       return current;
     }
     const candidates = this.#hooks.entries().flatMap(([, registration]) =>
-      registration.app && registration.authority === owner.authority && mayAsk(registration, user) ? [registration.app] : []);
+      registration.app && !registration.app.listenAll && registration.authority === owner.authority &&
+        mayAsk(registration, user) ? [registration.app] : []);
     if (candidates.length === 0) return gadgetPickerResolvedCard(PICK_GONE);
     const { cardsV2 } = candidates.length > MAX_PICKER_BUTTONS ? gadgetHelpCard(candidates, PICK_ANOTHER)
       : gadgetPickerCard({ pickId, candidates, actionUrl: this.#actionUrl(), question: current.prompt, title: PICK_ANOTHER });
@@ -1288,22 +1535,29 @@ export class ChatHookDriver extends DurableObject<Env> {
     return connectSpaceCard({ context, workshopUrl: workshopUrlFor(this.env.WORKSHOP_URL, getBaseUrl(this.env)) });
   }
 
-  #markSeen(messageName: string, at: number, denied?: DenialScope | true): void {
-    this.ctx.storage.kv.put<SeenEntry>(seenKey(messageName), denied === undefined ? at : { at, denied });
+  #markSeen(messageName: string, at: number, owed?: OwedAnswer): void {
+    this.ctx.storage.kv.put<SeenEntry>(seenKey(messageName), owed === undefined ? at : { at, ...owed });
     this.ctx.storage.kv.put(indexKey(SEEN_AT, at, messageName), true);
   }
 
   /**
    * The message `messageName`, handled once as `entry` says, sent again: wakes for what it may have
    * queued, and to forget it, in case the object was reset before the first handling woke the alarm
-   * itself; and posts a pending refusal, if it was not posted then.
+   * itself; and posts a pending refusal or tip, if it was not posted then.
    */
   async #handledAgain(messageName: string, entry: SeenEntry, answer: Answer): Promise<void> {
     const at = seenTime(entry)!;
     await this.#wakeBy(at + SEEN_TTL_MS);
     await this.#wakeForQueue();
     if (typeof entry === "number") return;
-    if (entry.denied !== true) await this.#tellDenied(messageName, at, entry.denied, answer);
+    if ("tip" in entry) await this.#tellListening(messageName, at, answer);
+    else if (entry.denied !== true) await this.#tellDenied(messageName, at, entry.denied, answer);
+  }
+
+  /** Tell the asker of `messageName`, queued for every listener here at `at`, so, as #tellDenied() does. */
+  async #tellListening(messageName: string, at: number, answer: Answer): Promise<void> {
+    await answer(alwaysListeningCard());
+    this.ctx.storage.kv.put<SeenEntry>(seenKey(messageName), at);
   }
 
   /**
@@ -1324,16 +1578,16 @@ export class ChatHookDriver extends DurableObject<Env> {
   /**
    * Whether this message, the owner's own and written within OWNER_CHECK_TTL_MS, shows them still
    * in the conversation, as Google sends a person's message only while they are in it. Not while a
-   * check is in flight, nor once one found them gone at or after it was written, nor while a check
-   * with the app's own access is owed (APP_CHECK_REQUIRED). Trusted then as a check answering yes
-   * would be.
+   * check is in flight, nor once one found them, or the app, gone at or after it was written, nor
+   * while a check with the app's own access is owed (APP_CHECK_REQUIRED). Trusted then as a check
+   * answering yes would be.
    */
   #ownerAsked(owner: string, asker: string, messageTime: number): boolean {
     const now = Date.now();
     const latest = this.#ownerProbeResult.get(owner);
     if (asker !== owner || !Number.isFinite(messageTime) || now - messageTime >= OWNER_CHECK_TTL_MS ||
         this.#ownerProbes.pending(owner) || (latest && !latest.joined && latest.at >= messageTime) ||
-        this.#appCheckRequired()) {
+        messageTime <= (this.#appPresence().probeAbsentAt ?? -Infinity) || this.#appCheckRequired()) {
       return false;
     }
     // A clock ahead of ours earns no longer trust than a message written now.
@@ -1395,6 +1649,15 @@ export class ChatHookDriver extends DurableObject<Env> {
       // Raced as well as aborted, so that the token, retries and response are bounded too.
       joined = await raceAbort(isJoinedOwner(this.#appApi(timeout.signal), this.#ownerApi(owner, timeout.signal),
         spaceName, authority), timeout.signal);
+    } catch (error) {
+      // As when Google's report of the removal was lost: the hooks stay, to go on once it is back. It is
+      // gone as of now, unless added since the check began, which then found it gone before that; or not
+      // at all, once a check answered meanwhile found it there.
+      const answered = this.#ownerProbeResult.get(authority);
+      if (error instanceof ChatAppAbsentError && !(answered?.joined && answered.at >= startedAt)) {
+        this.#notePresence("probeAbsentAt", (this.#appPresence().addedAt ?? -Infinity) >= startedAt ? startedAt : Date.now());
+      }
+      throw error;
     } finally {
       timeout.dispose();
     }
@@ -1413,6 +1676,8 @@ export class ChatHookDriver extends DurableObject<Env> {
     if (Date.now() >= expiresAt) throw new Error(MEMBERSHIP_CHECK_EXPIRED);
     // Asked with the app's own access, a yes shows the app is in the conversation.
     if (this.#appCheckRequired()) this.ctx.storage.kv.delete(APP_CHECK_REQUIRED);
+    // Once reported gone, it may have come back only as the check ran; otherwise, it may since have gone.
+    this.#notePresence("seenAt", appStanding(this.#appPresence()).pausedUntil === Infinity ? Date.now() : startedAt);
     // Trusted only when no later check is in flight, whose answer may yet be no.
     if (seq === this.#ownerProbeSeq.get(authority)) {
       this.#ownersJoined.set(authority, Math.max(this.#ownersJoined.get(authority) ?? 0, expiresAt));
@@ -1461,6 +1726,7 @@ export class ChatHookDriver extends DurableObject<Env> {
       if (removedAt <= (kv.get<number>(APP_REMOVED_AT) ?? -Infinity)) return;
       kv.put(APP_REMOVED_AT, removedAt);
     }
+    this.#notePresence("goneAt", Number.isFinite(removedAt) ? removedAt : Date.now());
     for (const [, registration] of apps) this.#resetOwnerChecks(registration.authority);
     kv.put(APP_CHECK_REQUIRED, true);
     const generation = (kv.get<number>(APP_GENERATION) ?? 0) + 1;
@@ -2370,19 +2636,20 @@ export class ChatHookDriver extends DurableObject<Env> {
       const subscription = this.ctx.storage.kv.get<Subscription>(key);
       if (!subscription) continue;
       const authority = key.slice(SUB.length);
-      // A Chat bot hook uses no subscription.
-      const registration = this.#hooks.entries()
-        .find(([, candidate]) => !candidate.app && candidate.authority === authority)?.[1];
-      if (!registration) {
+      if (this.#subscribers(authority).length === 0) {
         // Unused subscriptions simply lapse.
         if (subscription.expireTime <= now) this.ctx.storage.kv.delete(key);
       } else if (subscription.renewAt <= now) {
-        await this.#renew(registration, subscription).catch(error => {
+        const renewed = await this.#renew(authority, subscription).catch(error => {
           logger.warn("failed to renew a Chat subscription", { event: "chat.hooks.renew.failed", error });
-          // An enable may have replaced the subscription meanwhile, which this must not overwrite.
-          if (this.ctx.storage.kv.get<Subscription>(key)?.name !== subscription.name) return;
-          this.ctx.storage.kv.put(key, { ...subscription, renewAt: now + RENEW_RETRY_MS });
+          return false;
         });
+        // An enable may have replaced or renewed the subscription meanwhile, which this must not overwrite.
+        const current = this.ctx.storage.kv.get<Subscription>(key);
+        if (!renewed && current?.name === subscription.name && current.expireTime === subscription.expireTime &&
+            current.topic === subscription.topic) {
+          this.ctx.storage.kv.put(key, { ...subscription, renewAt: now + RENEW_RETRY_MS });
+        }
       }
     }
     await this.#reschedule();
@@ -2446,13 +2713,41 @@ export class ChatHookDriver extends DurableObject<Env> {
     return (this.ctx.storage.kv.get<number>(trackedKey(userObjectId)) ?? 0) + TRACKING_RECHECK_MS;
   }
 
+  /** The hooks told what `authority`'s subscription here reports. */
+  #subscribers(authority: string) {
+    return this.#hooks.entries().filter(([, registration]) =>
+      registration.authority === authority && usesSubscription(registration));
+  }
+
+  /** Whether `authority` has a live subscription to this space that publishes to the deployment's topic. */
+  #isSubscribed(authority: string): boolean {
+    const stored = this.ctx.storage.kv.get<Subscription>(subscriptionKey(authority));
+    return chatHooksConfigured(this.env) && stored !== undefined && stored.expireTime > Date.now() &&
+      stored.topic === this.env.PUBSUB_CHAT_TOPIC;
+  }
+
   /**
-   * Create the account's subscription to this space, joining any creation already in flight.
-   * Refuses, and deletes, a subscription Google attributes to anyone else.
+   * Subscribe the account to this space, where it is not (see #isSubscribed()). One stored as
+   * publishing elsewhere, or not said where, is looked up first, even past its time, as Google holds
+   * one per account and space, which may have been renewed since.
    */
-  #subscribe({ spaceName, authority, userObjectId }: Registration): Promise<void> {
+  async #ensureSubscribed(registration: Registration): Promise<void> {
+    if (!chatHooksConfigured(this.env)) throw new Error(HOOKS_NOT_CONFIGURED);
+    const stored = this.ctx.storage.kv.get<Subscription>(subscriptionKey(registration.authority));
+    if (stored && stored.topic !== this.env.PUBSUB_CHAT_TOPIC) await this.#renewAs(registration, stored);
+    else await this.#subscribe(registration);
+  }
+
+  /**
+   * Create the account's subscription to this space, joining any creation already in flight, in place
+   * of its subscription `replaced`, whose topic can't be changed. Refuses, and deletes, a
+   * subscription Google attributes to anyone else.
+   */
+  #subscribe(registration: Registration, replaced?: string): Promise<void> {
+    const { spaceName, authority } = registration;
     return this.#subscribing.run(authority, async () => {
-      const api = new WorkspaceEventsApi(this.#tokens(userObjectId));
+      const api = new WorkspaceEventsApi(this.#ownerTokens(registration));
+      if (replaced !== undefined) await api.delete(replaced);
       const created = await api.create(spaceName, this.env.PUBSUB_CHAT_TOPIC!);
       if (created.authority !== authority) {
         await api.delete(created.name);
@@ -2462,13 +2757,55 @@ export class ChatHookDriver extends DurableObject<Env> {
     });
   }
 
-  async #renew(registration: Registration, subscription: Subscription): Promise<void> {
-    const api = new WorkspaceEventsApi(this.#tokens(registration.userObjectId));
-    const current = await api.get(subscription.name);
-    if (!current || current.state === "DELETED" || Date.parse(current.expireTime) <= Date.now()) {
-      return this.#subscribe(registration);
+  /**
+   * Renew `authority`'s subscription as the first of its hooks here whose account may still read by
+   * it, going on to the next where one loses that meanwhile, so that it neither keeps the
+   * subscription alive nor costs the others theirs. Answers false when none may, or the deployment
+   * has switched push delivery off, asking Google for nothing.
+   */
+  async #renew(authority: string, subscription: Subscription): Promise<boolean> {
+    if (!chatHooksConfigured(this.env)) return false;
+    for (const [, registration] of this.#subscribers(authority)) {
+      if (!await this.#mayRead(registration)) continue;
+      try {
+        await this.#renewAs(registration, subscription);
+        return true;
+      } catch (error) {
+        if (await this.#mayRead(registration)) throw error;
+      }
     }
-    this.#putSubscription(registration.authority, await api.renew(current));
+    return false;
+  }
+
+  /** Renew the account's subscription, or replace one Google no longer has, or that publishes elsewhere. */
+  async #renewAs(registration: Registration, subscription: Subscription): Promise<void> {
+    const api = new WorkspaceEventsApi(this.#ownerTokens(registration));
+    const current = await api.get(subscription.name);
+    const live = current && current.state !== "DELETED" && Date.parse(current.expireTime) > Date.now() ? current : undefined;
+    if (live?.notificationEndpoint?.pubsubTopic === this.env.PUBSUB_CHAT_TOPIC) {
+      this.#putSubscription(registration.authority, await api.renew(live!));
+    } else {
+      await this.#subscribe(registration, live?.name);
+    }
+  }
+
+  /** Whether the hook's account is still the Google account it was enabled as, and grants what it reads by. */
+  async #mayRead(registration: Registration): Promise<boolean> {
+    try {
+      return await this.#readingGrant(registration) !== undefined;
+    } catch (error) {
+      logger.warn("failed to check a Chat hook's account before a renewal", { event: "chat.hooks.renew.account.failed", error });
+      return false;
+    }
+  }
+
+  /** What the hook's account grants that the hook reads by, while it is still the Google account it was enabled as. */
+  async #readingGrant(registration: Registration): Promise<string | undefined> {
+    for (const grant of readingGrants(registration)) {
+      const subject = await this.#account(registration.userObjectId).getGrantedAccountSubject(grant);
+      if (subject !== undefined) return `users/${subject}` === registration.authority ? grant : undefined;
+    }
+    return undefined;
   }
 
   #putSubscription(authority: string, subscription: SubscriptionRaw): void {
@@ -2476,12 +2813,23 @@ export class ChatHookDriver extends DurableObject<Env> {
       name: subscription.name,
       expireTime: Date.parse(subscription.expireTime),
       renewAt: Date.now() + RENEW_INTERVAL_MS,
+      topic: this.env.PUBSUB_CHAT_TOPIC,
     });
   }
 
-  #tokens(userObjectId: string): AccessTokenProvider {
-    const account = this.#account(userObjectId);
-    return async opts => (await account.getAccessToken(opts)).token;
+  /**
+   * The access tokens of a hook's owner, refusing unless their account still grants what the hook
+   * reads by, and is still the Google account it was enabled as, so that it never acts for anyone else.
+   */
+  #ownerTokens(registration: Registration): AccessTokenProvider {
+    const account = this.#account(registration.userObjectId);
+    return async opts => {
+      const { token, credentialsId } = await account.getGrantedCredentialSnapshot(readingGrants(registration), opts);
+      const grant = await this.#readingGrant(registration);
+      // Whose the token is only while no reconnect came between the two, nor was the grant lost since.
+      if (grant === undefined || await account.getGrantedCredentialsId(grant) !== credentialsId) throw new Error(OWNER_UNAVAILABLE);
+      return token.token;
+    };
   }
 
   #account(userObjectId: string) {
@@ -2497,9 +2845,9 @@ export class ChatHookDriver extends DurableObject<Env> {
     const kv = this.ctx.storage.kv;
     let next = this.#hooks.nextDue() ?? Infinity;
     const authorities = new Set<string>();
-    for (const [, { app, authority, userObjectId }] of this.#hooks.entries()) {
-      next = Math.min(next, this.#trackDueAt(userObjectId));
-      if (!app) authorities.add(authority);
+    for (const [, registration] of this.#hooks.entries()) {
+      next = Math.min(next, this.#trackDueAt(registration.userObjectId));
+      if (usesSubscription(registration)) authorities.add(registration.authority);
     }
     for (const [key, subscription] of kv.list<Subscription>({ prefix: SUB })) {
       next = Math.min(next, authorities.has(key.slice(SUB.length)) ? subscription.renewAt : subscription.expireTime);
@@ -2518,22 +2866,9 @@ export class ChatHookDriver extends DurableObject<Env> {
     if (next !== Infinity) await this.ctx.storage.setAlarm(next);
   }
 
-  /**
-   * Chat with the access of a Chat bot hook's owner, refusing unless their account is still the
-   * Google account the hook was enabled as, so that it never answers for anyone else.
-   */
-  #ownerApi({ userObjectId, authority }: Registration, signal: AbortSignal): ChatApi {
-    const account = this.#account(userObjectId);
-    const { urlPattern } = GOOGLE_CHAT_APP_SPACE_RESOURCE;
-    return new ChatApi(async opts => {
-      const { token, credentialsId } = await account.getGrantedCredentialSnapshot([urlPattern], opts);
-      const subject = await account.getGrantedAccountSubject(urlPattern);
-      // Whose the token is only while no reconnect came between the two.
-      if (`users/${subject}` !== authority || await account.getCredentialsId() !== credentialsId) {
-        throw new Error(OWNER_UNAVAILABLE);
-      }
-      return token.token;
-    }, signal);
+  /** Chat with the access of a hook's owner (see #ownerTokens()). */
+  #ownerApi(owner: Registration, signal: AbortSignal): ChatApi {
+    return new ChatApi(this.#ownerTokens(owner), signal);
   }
 
   /** The app's client, `signal` aborting its requests and the token exchanges they start. */
@@ -2638,7 +2973,8 @@ class WorkspaceEventsApi {
     } catch (error) {
       // Google holds one subscription per app, account and space, so a create that outlived our
       // wait, or whose response was lost, refuses the next. It is ours if it publishes to our
-      // topic, and is renewed, since it may be in its last minutes.
+      // topic, and is renewed, since it may be in its last minutes; one that doesn't may be another
+      // deployment's that shares the app.
       if (!(error instanceof ChatApiError && error.rpcCode === "ALREADY_EXISTS")) throw error;
       const filter = `event_types:"${MESSAGE_CREATED}" AND target_resource="${targetResource}"`;
       const { subscriptions = [] } = await this.#request<{ subscriptions?: SubscriptionRaw[] }>(
@@ -2665,23 +3001,32 @@ class WorkspaceEventsApi {
     return this.#operation("subscriptions.patch", `/${name}?updateMask=ttl`, "PATCH", { ttl: "0s" });
   }
 
-  /** Delete the subscription; Google finishes the operation without us. */
+  /** Delete the subscription, if Google still has it, so that another may take its place. */
   async delete(name: string): Promise<void> {
-    await this.#request("subscriptions.delete", `/${name}`, { method: "DELETE" });
+    try {
+      await this.#finished("subscriptions.delete", `/${name}`, { method: "DELETE" });
+    } catch (error) {
+      if (!(error instanceof ChatApiError && error.status === 404)) throw error;
+    }
+  }
+
+  /** Make a subscription write that answers with the subscription. */
+  async #operation(operation: string, path: string, method: string, body: object): Promise<SubscriptionRaw> {
+    const result = await this.#finished(operation, path, { method, body: JSON.stringify(body) });
+    if (!result.response) throw new Error(`Google Workspace Events ${operation} answered with no subscription.`);
+    return result.response;
   }
 
   /** Subscription writes are long-running operations; wait briefly for one to finish. */
-  async #operation(operation: string, path: string, method: string, body: object): Promise<SubscriptionRaw> {
-    let result = await this.#request<OperationRaw>(operation, path, { method, body: JSON.stringify(body) });
+  async #finished(operation: string, path: string, init: RequestInit): Promise<OperationRaw> {
+    let result = await this.#request<OperationRaw>(operation, path, init);
     for (let attempt = 0; !result.done; attempt++) {
       if (attempt === 5) throw new Error(`Google Workspace Events ${operation} did not finish in time.`);
       await new Promise(resolve => setTimeout(resolve, 500 * 2 ** attempt));
       result = await this.#request<OperationRaw>(operation, `/${result.name}`);
     }
-    if (!result.response) {
-      throw new Error(`Google Workspace Events ${operation} failed [code=${result.error?.code ?? "unknown"}]`);
-    }
-    return result.response;
+    if (result.error) throw new Error(`Google Workspace Events ${operation} failed [code=${result.error.code ?? "unknown"}]`);
+    return result;
   }
 
   async #request<T>(operation: string, path: string, init: RequestInit = {}): Promise<T> {

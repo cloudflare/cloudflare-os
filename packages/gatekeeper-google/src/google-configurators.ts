@@ -951,18 +951,27 @@ export class ChatAppSpaceConfiguratorUI extends RpcTarget implements ChatAppSpac
   #getCredentialsId?: () => Promise<string | undefined>;
   /** The credentials the caches above were filled with. */
   #credentialsId?: string;
+  #listenAvailable: boolean;
 
   /**
    * `getToken` loads the person's token only while their account grants a Chat bot connection;
    * `appTokens` makes a provider of the app's, whose exchanges end once its signal aborts;
-   * `getCredentialsId` finds none once that grant is lost or Google refuses the credentials.
+   * `getCredentialsId` finds none once that grant is lost or Google refuses the credentials;
+   * `listenAvailable` says whether the deployment is pushed Chat events (see chatHooksConfigured()).
    */
   constructor(getToken: (opts?: AccessTokenRequest) => Promise<GoogleAccessToken>,
-    appTokens: (signal: AbortSignal) => AccessTokenProvider, getCredentialsId?: () => Promise<string | undefined>) {
+    appTokens: (signal: AbortSignal) => AccessTokenProvider, getCredentialsId?: () => Promise<string | undefined>,
+    listenAvailable = false) {
     super();
     googleTokenGetters.set(this, getToken);
     this.#appTokens = appTokens;
     this.#getCredentialsId = getCredentialsId;
+    this.#listenAvailable = listenAvailable;
+  }
+
+  /** Whether this deployment can offer Always listening. */
+  async listenAvailable(): Promise<boolean> {
+    return this.#listenAvailable;
   }
 
   /**

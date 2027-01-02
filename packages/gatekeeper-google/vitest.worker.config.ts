@@ -43,7 +43,8 @@ export default defineConfig({
           AI: { name: kCurrentWorker, entrypoint: "FakeAi" },
         },
         bindings: {
-          CLIENT_ID: "test-client", CLIENT_SECRET: "test-secret",
+          // Of the Chat app's own Cloud project, whose number starts an OAuth client's ID.
+          CLIENT_ID: "1234567890-test.apps.googleusercontent.com", CLIENT_SECRET: "test-secret",
           PUBSUB_CHAT_TOPIC: "projects/test/topics/chat", PUBSUB_GMAIL_TOPIC: "projects/test/topics/gmail",
           PUBSUB_PUSH_SERVICE_ACCOUNT: "push@test.iam.gserviceaccount.com",
           CHAT_APP_PROJECT_NUMBER: "1234567890",

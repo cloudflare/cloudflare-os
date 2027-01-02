@@ -324,7 +324,8 @@ export type ChatMessageInfo = {
   text: string;
   /**
    * The question in a hook delivery addressed to this gadget, with the app mention and the
-   * gadget's `slug:` prefix removed if present. Absent from regular message reads.
+   * gadget's `slug:` prefix removed if present. Absent from regular message reads, and from an
+   * Always-listening Chat bot connection's deliveries of messages that did not @mention the app.
    */
   prompt?: string;
   /**
@@ -584,6 +585,10 @@ export interface ChatSession extends RpcTarget {
  * `conversation.post()` otherwise (such as in 1:1 app DMs). The gatekeeper automatically shows and
  * updates a "Thinking..." / waiting status card while your gadget works, so do not post your own
  * placeholder reply. Reads use the connecting person's own access.
+ *
+ * When the user chose **Always listening** on the connect screen, `subscribeNewMessages()` instead
+ * delivers every message those same people write in the conversation, not just @mentions, and no
+ * status card is shown; see `ChatMessageHook` for how to handle that volume.
  */
 export interface ChatSpace extends RpcTarget {
   /**
@@ -678,7 +683,8 @@ export interface ChatSpace extends RpcTarget {
    * `options.includeOwnMessages` adds the connected user's own messages. On a Chat bot connection,
    * only messages addressed to this gadget (via @mention of the app or a direct message to it) by
    * people the connection allows to prompt it are delivered (including the connected user's own),
-   * and passing `options.includeOwnMessages` throws. The hook starts disabled, and nothing is
+   * or, when it is Always listening, every message those people write, and passing
+   * `options.includeOwnMessages` throws. The hook starts disabled, and nothing is
    * delivered until the user enables it. Every call creates a distinct hook, so subscribe once per
    * conversation or thread to watch.
    * `hook` must be a persistent stub that restores through a Gadget's `[restore]()` method: inside
@@ -929,6 +935,19 @@ export interface ChatMessageHook {
    * gadget's own `GOOGLE_CHAT_BOT` binding) and pass those plain IDs alongside it. Do not expose
    * raw caught `error.message` in Chat replies; send a brief generic failure message and log
    * diagnostics with `console.error` (omitting chat text and secrets).
+   *
+   * On an **Always listening** Chat bot connection this is called for every message people write in
+   * the conversation, and most are not meant for the gadget:
+   * - Return without posting to ignore a message. That is the normal outcome, and nobody is told.
+   * - Filter cheaply first: check keywords, a pattern, or a small classifier on `info.text` before
+   *   any slower or costlier work. A busy room can mean hundreds of calls a day, so never start an
+   *   agent or a large model for each one.
+   * - `info.prompt` is set only when someone addressed the gadget through an @mention of the app.
+   *   Always answer those; treat any other message as overheard, and when unsure, stay silent.
+   * - `info.isReply` and `info.threadId` tell a thread's follow-up from a new topic. Answer in the
+   *   thread with `message.reply()` when `info.threadId` is set.
+   * - No status card is shown, so nobody sees that the gadget is working on an answer. Messages
+   *   from Chat apps are never delivered, and one that waited too long to be delivered is dropped.
    */
   receiveMessage(entry: ChatNewMessageEntry): Promise<void>;
 }

@@ -42,7 +42,7 @@ import type {
 } from "@gadgets/workshop-shared/gatekeeper";
 import {
   ChatApi, ChatApiError, ChatPage, DeletedChatMessageError, MAX_CHAT_ATTACHMENT_BYTES, MAX_CHAT_MESSAGE_BYTES,
-  isChatMessageGone, isJoinedOwner,
+  isChatMessageGone, isJoinedOwner, spaceSupportsThreads,
   isChatNoAccessError, chatAttachmentInfoFromRaw, chatAttachmentMediaName, chatMessageInfoFromRaw, chatMessageParts,
   chatSpaceInfoFromRaw, chatMessagesSearchFilter, normalizeChatAttachments,
   chatSpaceId, chatSpaceNameFromIdOrUrl, chatThreadParts, chatUserName, validateChatEmoji,
@@ -66,7 +66,8 @@ import type {
 } from "./chat-types";
 import type { ChatAttachmentDataRef } from "./chat-api";
 import {
-  ANOTHER_OWNER, CREDENTIALS_CHANGED, type ChatAppQuestion, type ChatHookDelivery, type ChatHookMessage, type ChatHookParams,
+  ANOTHER_OWNER, CREDENTIALS_CHANGED, HOOKS_NOT_CONFIGURED, type ChatAppQuestion, type ChatHookDelivery,
+  type ChatHookMessage, type ChatHookParams, type ChatListenerDelivery,
   type ChatHookDriver, type ChatMessageHookTarget,
 } from "./chat-hooks";
 import { chatHooksConfigured, type PushHooksEnv } from "./pubsub-push";
@@ -93,9 +94,11 @@ export type GoogleChatGatekeeperImplProps = {
    * Present for a Chat app binding, always with `spaceId`: the conversation's messages to the app
    * that address this gadget reach its hook, and its posts are the app's, signed `displayName`.
    * `allowedAskers` (`users/{id}`), when set, are the only people besides the connected user whose
-   * messages reach it; it has no effect in the user's direct message with the app.
+   * messages reach it; it has no effect in the user's direct message with the app. With `listenAll`,
+   * which a direct message refuses, every message those people write reaches it, not just those to
+   * the app.
    */
-  app?: { displayName: string; allowedAskers?: readonly string[] };
+  app?: { displayName: string; allowedAskers?: readonly string[]; listenAll?: true };
 };
 
 /** The namespace of the subresource IDs Chat reads report. */
@@ -1862,6 +1865,8 @@ class ChatHookDeliveryImpl extends RpcTarget implements ChatHookDelivery {
     private readonly startQuestion: (queuedFor: ChatAppQuestion, messageName: string, credentialsId?: string) => Promise<boolean>,
     /** Drop a Chat bot question's status message if its hook is gone (see ChatHookDriver.dropIfSuperseded()). */
     private readonly dropIfSuperseded: (queuedFor: ChatAppQuestion, messageName?: string) => Promise<void>,
+    /** Whether an Always-listening hook may still be given its message (see ChatHookDriver.admitListenerDelivery()). */
+    private readonly admitListenerDelivery: (delivery: ChatListenerDelivery, credentialsId?: string) => Promise<boolean>,
   ) {
     super();
   }
@@ -1891,6 +1896,7 @@ class ChatHookDeliveryImpl extends RpcTarget implements ChatHookDelivery {
       // Not a Chat bot question asked before the app was removed from the conversation, nor one
       // whose hook was dropped or whose owner left while the firing was authorized.
       if (raw.queuedFor && !await this.startQuestion(raw.queuedFor, info.id, ctx.app?.credentialsId)) return;
+      if (raw.listener && !await this.admitListenerDelivery(raw.listener, ctx.app?.credentialsId)) return;
       handedOver = true;
     } catch (error) {
       // Not retried once its hook was replaced meanwhile (see HookRegistry.remove()).
@@ -2048,6 +2054,10 @@ export class GoogleChatGatekeeperImpl
       throw error;
     }
     if (space.spaceType === "DIRECT_MESSAGE") {
+      if (this.ctx.props.app!.listenAll) {
+        throw new Error("Always listening applies only to rooms: your direct message with the Cloudflare OS app already " +
+          "gives a gadget every message. Connect it again without Always listening.");
+      }
       if ((await appApi.findDirectMessage(self.id))?.id !== boundSpace) {
         throw new Error("This is not your direct message with the Cloudflare OS app.");
       }
@@ -2128,12 +2138,18 @@ export class GoogleChatGatekeeperImpl
           this.#api(), chatSpaceInfoFromRaw(space), self.id)).name || "Google Chat conversation";
       // The Workshop keeps the connection once this answers: not one disconnected meanwhile.
       await this.#checkCredentials();
+      let prompting = "";
+      if (app.listenAll) {
+        const who = app.allowedAskers === undefined ? "anyone in the conversation" : appAskers(app.allowedAskers, self.id);
+        prompting = ` Always listening: its hook receives every message from ${who}, not just @mentions, and posts no ` +
+          "automatic status messages. Replies follow the workspace's approval policy and may post without review.";
+      } else if (space.spaceType !== "DIRECT_MESSAGE" && app.allowedAskers !== undefined) {
+        prompting = ` Hooks on this connection can be prompted only by ${appAskers(app.allowedAskers, self.id)}.`;
+      }
       return {
         url: space.spaceUri ?? `https://chat.google.com/room/${chatSpaceId(boundSpace)}`,
         title: `${spaceTitle} (bot: ${app.displayName})`,
-        snippet: `Answers in Google Chat as the Cloudflare OS app, signed "${app.displayName}".` +
-          (space.spaceType === "DIRECT_MESSAGE" || app.allowedAskers === undefined
-            ? "" : ` Hooks on this connection can be prompted only by ${appAskers(app.allowedAskers, self.id)}.`),
+        snippet: `Answers in Google Chat as the Cloudflare OS app, signed "${app.displayName}".${prompting}`,
         suggestedBindingName: "GOOGLE_CHAT_BOT",
         tsType: "ChatSpace",
         hookTsType: "ChatMessageHook",
@@ -2234,7 +2250,9 @@ export class GoogleChatGatekeeperImpl
       (queuedFor, messageName, credentialsId) =>
         this.ctx.exports.ChatHookDriver.getByName(params.spaceName).startQuestion(queuedFor, messageName, credentialsId),
       (queuedFor, messageName) =>
-        this.ctx.exports.ChatHookDriver.getByName(params.spaceName).dropIfSuperseded(queuedFor, messageName));
+        this.ctx.exports.ChatHookDriver.getByName(params.spaceName).dropIfSuperseded(queuedFor, messageName),
+      (delivery, credentialsId) =>
+        this.ctx.exports.ChatHookDriver.getByName(params.spaceName).admitListenerDelivery(delivery, credentialsId));
   }
 
   /** What every capability of this connection shares, over one approval queue. */
@@ -2278,9 +2296,8 @@ export class GoogleChatGatekeeperImpl
       if (threadName !== undefined) throw new Error("A Chat bot connection subscribes to its whole conversation.");
       if (options.includeOwnMessages) throw new Error("includeOwnMessages is not available on a Chat bot connection.");
       appSpace = (await this.#requireAppSpace()).space;
-    } else if (!chatHooksConfigured(this.env)) {
-      throw new Error("Google Chat hooks are not configured on this deployment.");
     }
+    if ((!app || app.listenAll) && !chatHooksConfigured(this.env)) throw new Error(HOOKS_NOT_CONFIGURED);
     const params: ChatHookParams = { spaceName, ...(threadName !== undefined ? { threadName } : {}) };
     using delivery: RpcStub<ChatHookDelivery> = await this.ctx.restore(params);
     // Its owner's direct message with the app has no one else to allow.
@@ -2296,10 +2313,22 @@ export class GoogleChatGatekeeperImpl
           connectionId: this.#connectionId(), slug: chatBotSlug(app.displayName), displayName: app.displayName,
           ...(appSpace?.spaceType === "DIRECT_MESSAGE" ? { dm: true } : {}),
           ...(allowedAskers !== undefined ? { allowedAskers } : {}),
+          ...(app.listenAll ? { listenAll: true, threaded: spaceSupportsThreads(appSpace!) } : {}),
         },
       } : {}),
       delivery,
     } });
+    if (app?.listenAll) {
+      const who = allowedAskers === undefined ? "anyone in that conversation" : appAskers(allowedAskers, self.id);
+      await queue.bindHook(controller, hook, {
+        title: "Listen to every message in a Google Chat conversation",
+        description: `Call this hook with every new message in ${spaceName} from ${who}, not just those that @mention ` +
+          "the Cloudflare OS app. It can read that conversation as you and reply as the app, signed " +
+          `"${app.displayName}". Replies follow this workspace's approval policy, so they may post without your ` +
+          "review. The app posts no automatic status messages for it, even while a reply waits for your approval.",
+      });
+      return;
+    }
     if (app) {
       await queue.bindHook(controller, hook, {
         title: "Answer in Google Chat as the Cloudflare OS app",

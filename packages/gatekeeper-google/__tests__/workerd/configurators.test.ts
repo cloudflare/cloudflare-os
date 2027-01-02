@@ -846,6 +846,17 @@ describe("Chat bot picker", () => {
     (frame.ui as unknown as Disposable)[Symbol.dispose]();
   });
 
+  it.each([
+    [{}, false],
+    [{ PUBSUB_CHAT_TOPIC: "projects/test/topics/chat" }, false],
+    [{ PUBSUB_CHAT_TOPIC: "projects/test/topics/chat", PUBSUB_PUSH_SERVICE_ACCOUNT: "push@test.iam.gserviceaccount.com" }, true],
+  ])("offers Always listening only on a deployment pushed Chat events: with %j, %s", async (push, available) => {
+    const user = new GatekeeperUserImpl(ctx as never,
+      { CHAT_APP_SERVICE_ACCOUNT_JSON: "{}", CHAT_APP_PROJECT_NUMBER: "1234567890", ...push } as never);
+    using ui = (await user.startResourceConfigurator("chat-app-space")).ui as unknown as ChatAppSpaceConfiguratorUI & Disposable;
+    await expect(Promise.resolve(ui.listenAvailable())).resolves.toBe(available);
+  });
+
   it("binds a Chat bot connection only for an account that grants it, limited to who its URL allows", async () => {
     const user = (grants: boolean) => new GatekeeperUserImpl({
       ...ctx,
@@ -865,6 +876,7 @@ describe("Chat bot picker", () => {
       ["", { displayName: "Ping Bot" }],
       ["?askers=", { displayName: "Ping Bot", allowedAskers: [] }],
       ["?askers=222,111", { displayName: "Ping Bot", allowedAskers: ["users/111", "users/222"] }],
+      ["?mode=all", { displayName: "Ping Bot", listenAll: true }],
     ] as const) {
       await expect(user(true).getGatekeeperClassFor(`${url}${query}`)).resolves.toEqual(expect.objectContaining({
         class: { userObjectId: "account-id", spaceId: "AAAAAAAAAAA", app },

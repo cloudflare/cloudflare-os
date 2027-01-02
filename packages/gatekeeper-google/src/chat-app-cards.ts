@@ -431,33 +431,57 @@ export function accessDeniedCard(scope: DenialScope): ChatAppCard {
   };
 }
 
+/**
+ * Tell whoever @mentioned the app where every gadget they may prompt is Always listening that
+ * those needed no @mention, and how to ask one alone.
+ */
+export function alwaysListeningCard(): ChatAppCard {
+  const text = "No @mention gadgets are available to you here. Always-listening gadgets already see messages automatically, " +
+    "without an @mention. To address one directly, mention me and start your message with its `slug:`.";
+  return {
+    cardsV2: [{ cardId: "always-listening", card: { sections: [{ widgets: [
+      { textParagraph: { text, textSyntax: "MARKDOWN" } },
+    ] }] } }],
+    fallbackText: text,
+  };
+}
+
 const ADDRESSEE_FOOTER = "Mention me and start your message with one of these.";
+const LISTENER_FOOTER = "These see messages here without an @mention, and may not reply. To address one directly, " +
+  "mention me and start your message with one of these.";
 
 /**
- * The gadgets answering here, each by the `slug:` that addresses it, under `title`: as many as
- * fit in one message, then how many more there are.
+ * The gadgets answering here, each by the `slug:` that addresses it, under `title`, those that are
+ * Always listening, `listeners`, apart: as many as fit in one message, then how many more there are.
  */
-export function gadgetHelpCard(candidates: readonly Addressable[], title = "Gadgets in this conversation"): ChatAppCard {
-  const lines = candidates.map(candidate => `\`${candidate.slug}:\` ${candidate.displayName}`);
+export function gadgetHelpCard(candidates: readonly Addressable[], title = "Gadgets in this conversation",
+                               listeners: readonly Addressable[] = []): ChatAppCard {
+  const groups = [
+    { header: listeners.length > 0 ? "When @mentioned" : undefined, gadgets: candidates, footer: ADDRESSEE_FOOTER },
+    { header: "Always listening", gadgets: listeners, footer: LISTENER_FOOTER },
+  ].filter(({ gadgets }) => gadgets.length > 0).map(({ gadgets, ...group }) =>
+    ({ ...group, lines: gadgets.map(gadget => `\`${gadget.slug}:\` ${gadget.displayName}`) }));
+  const fallbackText = truncate([`${title}:`, ...groups.flatMap(({ header, lines, footer }) =>
+    [...(header ? [`${header}:`] : []), ...lines, footer])].join("\n"), MAX_FALLBACK_CHARS);
   const card = (shown: number): ChatAppCard => {
-    const entries = lines.slice(0, shown).map(entry => `- ${entry}`);
-    if (shown < lines.length) entries.push(`...and ${lines.length - shown} more.`);
-    return {
-      cardsV2: [{ cardId: "gadget-help", card: {
-        header: { title },
-        sections: [{ widgets: [
-          { textParagraph: { text: entries.join("\n"), textSyntax: "MARKDOWN" } },
-          { textParagraph: { text: ADDRESSEE_FOOTER } },
-        ] }],
-      } }],
-      fallbackText: truncate([`${title}:`, ...lines, ADDRESSEE_FOOTER].join("\n"), MAX_FALLBACK_CHARS),
-    };
+    let left = shown;
+    const sections = groups.map(({ header, lines, footer }): ChatCardSection => {
+      const entries = lines.slice(0, left).map(entry => `- ${entry}`);
+      left -= entries.length;
+      if (entries.length < lines.length) entries.push(`...and ${lines.length - entries.length} more.`);
+      return { ...(header ? { header } : {}), widgets: [
+        { textParagraph: { text: entries.join("\n"), textSyntax: "MARKDOWN" } },
+        { textParagraph: { text: footer } },
+      ] };
+    });
+    return { cardsV2: [{ cardId: "gadget-help", card: { header: { title }, sections } }], fallbackText };
   };
-  const all = card(lines.length);
+  const total = candidates.length + listeners.length;
+  const all = card(total);
   if (cardFits(all)) return all;
   // Otherwise the most lines that fit, found by halving.
   let low = 0;
-  let high = lines.length - 1;
+  let high = total - 1;
   while (low < high) {
     const mid = Math.ceil((low + high) / 2);
     if (cardFits(card(mid))) low = mid;
