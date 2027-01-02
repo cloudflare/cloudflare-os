@@ -6,6 +6,9 @@ import {
 } from "@gadgets/workshop-shared/feature-flags";
 import { resolveUiFeatureFlags } from "../src/feature-flags.js";
 
+const { warn } = vi.hoisted(() => ({ warn: vi.fn() }));
+vi.mock("../src/observability", () => ({ createWorkshopLogger: () => ({ warn }) }));
+
 const TEST_USER_ID = "test-user";
 
 describe("resolveUiFeatureFlags", () => {
@@ -36,6 +39,24 @@ describe("resolveUiFeatureFlags", () => {
         { userId: TEST_USER_ID },
       );
     }
+  });
+
+  it("logs the missing Flagship binding once per isolate", async () => {
+    vi.resetModules();
+    const freshWarn = vi.fn();
+    vi.doMock("../src/observability", () => ({ createWorkshopLogger: () => ({ warn: freshWarn }) }));
+
+    const { resolveUiFeatureFlags: resolveFresh } = await import("../src/feature-flags.js");
+    await resolveFresh({}, TEST_USER_ID);
+    await resolveFresh({}, TEST_USER_ID);
+    await resolveFresh({}, "another-user");
+
+    expect(freshWarn).toHaveBeenCalledTimes(1);
+    expect(freshWarn).toHaveBeenCalledWith(
+      "Flagship binding missing; using default values",
+      expect.objectContaining({ event: "feature-flags.binding.missing" }),
+    );
+    vi.doUnmock("../src/observability");
   });
 
   it("uses a flag default when evaluation throws", async () => {
