@@ -2,7 +2,8 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { RpcCompatible, RpcStub } from "capnweb";
 import type { AgentTurnResult, WorkshopAgentSession } from "@gadgets/integration-tests/agent-session";
 import type {
-  ActionLogEntry, AiChatMessage, ChatEmbeds, GadgetClient, WorkpieceId, WorkpieceSummary,
+  ActionLogEntry, AiChatMessage, AiChatMetadata, ChatEmbeds, GadgetClient, WorkpieceId,
+  WorkpieceSummary,
 } from "@gadgets/workshop-shared/api";
 import type { EvalCheck, EvalCheckOutcome } from "./task.js";
 import { RenderedView, ViewHostError } from "./view-host.js";
@@ -10,8 +11,22 @@ import { RenderedView, ViewHostError } from "./view-host.js";
 const EVIDENCE_LIMIT = 2_000;
 const VERIFIER_THREW = "verifier.threw";
 
-export type VerifierSession =
-  Pick<WorkshopAgentSession, "openGadget" | "connectionDrops" | "readBlobText" | "listActions">;
+/**
+ * Infrastructure error thrown when required subagent chat/observation reads fail during
+ * verification or snapshot capture, so the trial is never cached as a valid model failure.
+ */
+export class SubagentSnapshotError extends Error {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = "SubagentSnapshotError";
+  }
+}
+
+export type VerifierSession = Pick<
+  WorkshopAgentSession,
+  "openGadget" | "connectionDrops" | "readBlobText" | "listActions" | "listChats" |
+  "getChatHistory" | "readGadgetFiles"
+>;
 
 /** The chat as the Workshop recorded it when the turn ended. */
 export type VerifierChat = Pick<AgentTurnResult, "history" | "compactions" | "usage">;
@@ -57,7 +72,7 @@ export class EvalVerifier {
   readonly #session: VerifierSession;
   readonly #checks: EvalCheck[] = [];
   readonly #pending: Promise<void>[] = [];
-  #hostFailure: ViewHostError | undefined;
+  #hostFailure: ViewHostError | SubagentSnapshotError | undefined;
 
   constructor(
       session: VerifierSession, workpieces: readonly WorkpieceSummary[],
@@ -102,6 +117,50 @@ export class EvalVerifier {
   reads() {
     return this.#logged("observation");
   }
+
+  /** All observation entries logged in this workspace, paging through `nextBeforeId` (bounded at 20 pages). */
+  async allReads(): Promise<Extract<ActionLogEntry, { type: "observation" }>[]> {
+    const entries: Extract<ActionLogEntry, { type: "observation" }>[] = [];
+    let beforeId: number | undefined;
+    for (let pageIndex = 0; pageIndex < 20; pageIndex++) {
+      const page = await this.#session.listActions({
+        filter: "observation",
+        ...(beforeId !== undefined ? { beforeId } : {}),
+      });
+      for (const entry of page.entries) {
+        if (entry.type === "observation") entries.push(entry);
+      }
+      if (page.nextBeforeId === undefined) break;
+      beforeId = page.nextBeforeId;
+    }
+    return entries;
+  }
+
+
+  /** Every chat thread in the workspace (main chat plus any spawned subagent runs). */
+  chats(): Promise<AiChatMetadata[]> {
+    return this.#session.listChats();
+  }
+
+  /** Full canonical message history of any chat in the workspace. */
+  chatHistory(chatId: number): Promise<AiChatMessage[]> {
+    return this.#session.getChatHistory(chatId);
+  }
+
+  /** Current UTF-8 text files of the Gadget titled `gadgetTitle` (including uncommitted branch edits). */
+  async gadgetFiles(gadgetTitle: string): Promise<Record<string, string>> {
+    const gadgetId = resolveGadget(this.workpieces, gadgetTitle);
+    try {
+      return await this.#session.readGadgetFiles(gadgetId);
+    } catch (error) {
+      throw error instanceof SubagentSnapshotError
+        ? error
+        : new SubagentSnapshotError(
+            `Failed to read files for Gadget ${JSON.stringify(gadgetTitle)}: ${error instanceof Error ? error.message : String(error)}`,
+            { cause: error });
+    }
+  }
+
 
   async #logged<Type extends ActionLogEntry["type"]>(
       type: Type): Promise<Extract<ActionLogEntry, { type: Type }>[]> {
@@ -157,6 +216,8 @@ export class EvalVerifier {
   }
 
   #noteHostFailure(error: unknown): void {
-    if (error instanceof ViewHostError) this.#hostFailure ??= error;
+    if (error instanceof ViewHostError || error instanceof SubagentSnapshotError) {
+      this.#hostFailure ??= error;
+    }
   }
 }

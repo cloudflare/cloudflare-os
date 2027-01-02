@@ -1,11 +1,14 @@
 import type { RpcPromise, RpcStub } from "capnweb";
-import type {
-  ActionHistoryFilter, ActionHistoryPage, AiChatAuthorInfo, AiChatHistoryPage, AiChatMessage,
-  AiChatMetadata, AiChatStreamEvent, AiChatSubscriber, AiModelConfig, AuthenticatedApi,
-  CapsuleSpecifier, ChatMessageOptions, ChatMode, GadgetClient, Overseer, PublicApi, WorkpieceId,
-  WorkpieceSummary, WorkpiecesSubscriber,
+import {
+  MAX_READ_FILES_PER_CALL, type ActionHistoryFilter, type ActionHistoryPage, type AiChatAuthorInfo,
+  type AiChatHistoryPage, type AiChatMessage, type AiChatMetadata, type AiChatStreamEvent,
+  type AiChatSubscriber, type AiModelConfig, type AuthenticatedApi, type CapsuleSpecifier,
+  type ChatMessageOptions, type ChatMode, type GadgetClient, type Overseer, type PublicApi,
+  type TreeNode, type WorkpieceId, type WorkpieceSummary, type WorkpiecesSubscriber,
 } from "@gadgets/workshop-shared/api";
-import type { CodeChange } from "@gadgets/workshop-shared/code-change";
+import {
+  applyCodeChange, diffFiles, type CodeChange, type FileContent,
+} from "@gadgets/workshop-shared/code-change";
 import type { GatekeeperUiFrame } from "@gadgets/workshop-shared/gatekeeper";
 import {
   type ConnectedAccount, connect, listConnectedAccounts, logIn, nextUsernames, signUp, stubFor,
@@ -119,6 +122,29 @@ export interface WorkshopAgentSession extends AsyncDisposable {
   /** Deny a web fetch request; the turn it paused stays ended. */
   denyWebFetchRequest(requestId: string): Promise<void>;
   listActions(options?: ActionListOptions): Promise<ActionHistoryPage>;
+  listChats(): Promise<AiChatMetadata[]>;
+  getChatHistory(chatId: number): Promise<AiChatMessage[]>;
+  /**
+   * Wait (bounded) for `chatId` to settle through any active turn or callback drain via
+   * `Overseer.waitForAgent()`, optionally calling `stopAgent(chatId)` first.
+   */
+  settleChat(chatId: number, options: { stop?: boolean; timeoutMs: number }): Promise<void>;
+  /**
+   * Wait (bounded) for Gateway cost-accounting updates to catch up with `modelSteps` recorded
+   * agent turns on `chatId`, returning `{ settled: false }` if charges are still pending.
+   */
+  waitForChatCostAccounting(
+      chatId: number, modelSteps: number): Promise<{ metadata: AiChatMetadata | undefined; settled: boolean }>;
+  /** Re-snapshot history, workpieces, compactions, usage, and outcome after a continuation settles. */
+  refreshTurnSnapshot(
+      startSequence: number, timeoutMs: number,
+      observedOutcome?: AgentTurnOutcome): Promise<AgentTurnResult>;
+  /** Create a committed Gadget on mainline with initial files (without leaving an extra chat). */
+  seedGadget(
+      title: string, files: Readonly<Record<string, string>>,
+      bindingName?: string): Promise<WorkpieceId>;
+  /** Read all current UTF-8 text files of `id` (including provisional edits on the active chat branch). */
+  readGadgetFiles(id: WorkpieceId): Promise<Record<string, string>>;
   connectedAccount(vendorId: string): ConnectedAccount;
   /** Connect `resourceUrl` in the workspace through the `vendorId` account, as pasting its link does. */
   connect(vendorId: string, resourceUrl: string): Promise<Connection>;
@@ -342,11 +368,11 @@ class ChatSubscriber extends RpcTarget implements AiChatSubscriber {
   // Per chat: the newest agent message, and how many arrived since the last recorded step.
   readonly #agentMessages = new Map<number, { sequence: number; unrecorded: number }>();
   readonly #steps = new Map<number, StepUsage[]>();
-  #costWaiter: {
+  readonly #costWaiters = new Set<{
     chatId: number;
     minimumUpdates: number;
     resolve: (metadata: AiChatMetadata | undefined) => void;
-  } | undefined;
+  }>();
 
   streamGeneration(_generation: number): void {}
   metadata(chat: AiChatMetadata): void {
@@ -358,10 +384,11 @@ class ChatSubscriber extends RpcTarget implements AiChatSubscriber {
       this.#costUpdates.set(chat.id, this.costUpdateCount(chat.id) + 1);
     }
     this.observer?.metadata(chat, this.latestSequence(chat.id));
-    const waiter = this.#costWaiter;
-    if (waiter !== undefined && waiter.chatId === chat.id &&
-        this.costUpdateCount(chat.id) >= waiter.minimumUpdates) {
-      waiter.resolve(chat);
+    for (const waiter of Array.from(this.#costWaiters)) {
+      if (waiter.chatId === chat.id && this.costUpdateCount(chat.id) >= waiter.minimumUpdates) {
+        this.#costWaiters.delete(waiter);
+        waiter.resolve(chat);
+      }
     }
   }
   deleted(_chatId: number): void {}
@@ -425,15 +452,20 @@ class ChatSubscriber extends RpcTarget implements AiChatSubscriber {
     const current = this.#metadata.get(chatId);
     if (this.costUpdateCount(chatId) >= minimumUpdates) return current;
     const settled = Promise.withResolvers<AiChatMetadata | undefined>();
-    this.#costWaiter = { chatId, minimumUpdates, resolve: settled.resolve };
-    const timer = setTimeout(() => settled.resolve(this.#metadata.get(chatId)), timeoutMs);
+    const waiter = { chatId, minimumUpdates, resolve: settled.resolve };
+    this.#costWaiters.add(waiter);
+    const timer = setTimeout(() => {
+      this.#costWaiters.delete(waiter);
+      settled.resolve(this.#metadata.get(chatId));
+    }, timeoutMs);
     try {
       return await settled.promise;
     } finally {
       clearTimeout(timer);
-      if (this.#costWaiter?.resolve === settled.resolve) this.#costWaiter = undefined;
+      this.#costWaiters.delete(waiter);
     }
   }
+
 }
 
 class WorkpieceSubscriber extends RpcTarget implements WorkpiecesSubscriber {
@@ -719,7 +751,172 @@ class WorkshopAgentSessionImpl implements WorkshopAgentSession {
     return this.#workspace.listActions(options);
   }
 
+  async listChats(): Promise<AiChatMetadata[]> {
+    await this.#readyForRead();
+    return this.#workspace.listChats();
+  }
+
+  async getChatHistory(chatId: number): Promise<AiChatMessage[]> {
+    await this.#readyForRead();
+    return loadAllChatHistory(before => this.#workspace.getChatHistory(chatId, before));
+  }
+
+  async settleChat(
+      chatId: number, options: { stop?: boolean; timeoutMs: number }): Promise<void> {
+    const deadline = Date.now() + options.timeoutMs;
+    const message = `Waiting for chat #${chatId} to settle timed out`;
+    await this.#beforeCancellationDeadline(async () => {
+      await this.#readyForRead();
+      if (options.stop) {
+        await this.#workspace.stopAgent(chatId);
+      }
+      await this.#workspace.waitForAgent(chatId);
+    }, deadline, message);
+  }
+
+
+
+  async refreshTurnSnapshot(
+      startSequence: number, timeoutMs: number,
+      observedOutcome: AgentTurnOutcome = { status: "completed" }): Promise<AgentTurnResult> {
+    const deadline = Date.now() + Math.max(1, timeoutMs);
+    await this.#beforeCancellationDeadline(
+        () => this.#readyForRead(), deadline, "Refreshing turn snapshot timed out");
+    return await this.#snapshot(observedOutcome, startSequence, undefined, deadline, true);
+  }
+
+  async waitForChatCostAccounting(
+      chatId: number,
+      modelSteps: number): Promise<{ metadata: AiChatMetadata | undefined; settled: boolean }> {
+    await this.#readyForRead();
+    if (modelSteps <= 0 || this.#costAccountingTimeoutMs <= 0) {
+      return { metadata: this.#chatSubscriber.latestMetadata(chatId), settled: true };
+    }
+    const minimumUpdates = this.#reconnectedDuringTurn
+      ? this.#chatSubscriber.costUpdateCount(chatId) + 1
+      : modelSteps;
+    const metadata = await this.#chatSubscriber.waitForCostUpdates(
+        chatId, minimumUpdates, this.#costAccountingTimeoutMs);
+    const settled = this.#chatSubscriber.costUpdateCount(chatId) >= minimumUpdates;
+    return { metadata, settled };
+  }
+
+
+  async seedGadget(
+      title: string, files: Readonly<Record<string, string>>,
+      bindingName?: string): Promise<WorkpieceId> {
+    await this.#ready();
+    using gadget = await this.#workspace.createGadget(title, undefined, bindingName);
+    const gadgetId = await gadget.getId();
+    const workpieces = await this.#loadWorkpieces();
+    const summary = workpieces.find(
+        workpiece => workpiece.type === "gadget" && workpiece.id === gadgetId);
+    if (summary?.type !== "gadget" || summary.commitId === undefined) {
+      throw new Error(`Seeded gadget ${JSON.stringify(title)} (${gadgetId}) has no initial commit`);
+    }
+    const entries = Object.entries(files);
+    if (entries.length === 0) return gadgetId;
+    const seedChatId = await this.#workspace.newChat(`Seed ${title}`, null, "review");
+    try {
+      await this.#workspace.submitCodeChange(seedChatId, {
+        generation: 0,
+        revision: 0,
+        clientId: "eval-seed",
+        seq: 1,
+        pins: [{ gadgetId, baseCommit: summary.commitId }],
+        change: diffFiles(
+            new Map([[gadgetId, new Map()]]),
+            new Map([[gadgetId, new Map(entries)]])),
+      });
+      const merged = await this.#workspace.mergeChanges(seedChatId);
+      if (merged.outcome !== "merged") {
+        throw new Error(
+            `Failed to merge seeded gadget ${JSON.stringify(title)}: ${merged.outcome}`);
+      }
+    } finally {
+      await this.#workspace.deleteChat(seedChatId);
+    }
+    return gadgetId;
+  }
+
+  async readGadgetFiles(id: WorkpieceId): Promise<Record<string, string>> {
+    await this.#ready();
+    const workpieces = await this.#loadWorkpieces();
+    const summary = workpieces.find(workpiece => workpiece.id === id);
+    if (summary === undefined) throw new Error(`Workpiece ${id} not found`);
+
+    const history = this.#chatId === undefined ? [] : await this.getChatHistory(this.#chatId);
+    const lastMergeIdx = history.findLastIndex(message => message.type === "merge");
+    const epochMessages = history.slice(lastMergeIdx + 1);
+    let surviving: Extract<AiChatMessage, { type: "changes" }>[] = [];
+    for (const message of epochMessages) {
+      if (message.type === "changes") {
+        surviving.push(message);
+      } else if (message.type === "revert") {
+        surviving = surviving.filter(entry => entry.sequence < message.revertFrom);
+      }
+    }
+
+    let pinIdx = -1;
+    let pinnedCommit: string | undefined;
+    for (let i = 0; i < surviving.length; i++) {
+      const pin = surviving[i]?.pins?.find(entry => entry.gadgetId === id);
+      if (pin !== undefined) {
+        pinIdx = i;
+        pinnedCommit = pin.baseCommit;
+      }
+    }
+
+    const baseCommit = pinnedCommit ?? (summary.type === "gadget" ? summary.commitId : undefined);
+    let files: Map<string, FileContent> = baseCommit === undefined
+      ? new Map()
+      : await this.#readCommitTextFiles(baseCommit);
+
+    const startIdx = pinIdx >= 0 ? pinIdx : 0;
+    for (let i = startIdx; i < surviving.length; i++) {
+      const gadgetChange = surviving[i]?.change?.[id];
+      if (gadgetChange === undefined) continue;
+      const updated = applyCodeChange(new Map([[id, files]]), { [id]: gadgetChange });
+      files = updated.get(id) ?? new Map();
+    }
+
+    const textFiles: Record<string, string> = {};
+    for (const [path, content] of files) {
+      if (typeof content === "string") textFiles[path] = content;
+    }
+    return textFiles;
+  }
+
+  async #readCommitTextFiles(commitId: string): Promise<Map<string, FileContent>> {
+    const collectPaths = (nodes: readonly TreeNode[], prefix = ""): string[] => {
+      const out: string[] = [];
+      for (const node of nodes) {
+        const path = prefix === "" ? node.name : `${prefix}/${node.name}`;
+        if (node.kind === "dir") out.push(...collectPaths(node.children, path));
+        else if (node.kind === "file" || node.kind === "executable") out.push(path);
+      }
+      return out;
+    };
+    const remaining = collectPaths(await this.#workspace.listTree(commitId));
+    const files = new Map<string, FileContent>();
+    while (remaining.length > 0) {
+      const batch = remaining.splice(0, MAX_READ_FILES_PER_CALL);
+      const entries = await this.#workspace.readFilesAtCommit(commitId, batch);
+      const answered = new Set<string>();
+      for (const [path, file] of entries) {
+        answered.add(path);
+        if (file.kind === "text") files.set(path, file.text);
+      }
+      // Re-queue any paths omitted when the response byte budget filled.
+      const unanswered = batch.filter(path => !answered.has(path));
+      if (unanswered.length === batch.length) break;
+      remaining.unshift(...unanswered);
+    }
+    return files;
+  }
+
   connectedAccount(vendorId: string): ConnectedAccount {
+
     this.#assertOpen();
     const account = this.#accounts.get(vendorId);
     if (account === undefined) throw new Error(`No connected account for vendor "${vendorId}"`);
@@ -928,7 +1125,8 @@ class WorkshopAgentSessionImpl implements WorkshopAgentSession {
 
   async #snapshot(
       observedOutcome: AgentTurnOutcome, startSequence: number,
-      endSequence: number | undefined, cancellationDeadline?: number): Promise<AgentTurnResult> {
+      endSequence: number | undefined, cancellationDeadline?: number,
+      skipCostWait = false): Promise<AgentTurnResult> {
     const chatId = this.#chatId;
     if (chatId === undefined) {
       return { outcome: observedOutcome, history: [], compactions: [], workpieces: [], usage: {} };
@@ -967,7 +1165,8 @@ class WorkshopAgentSessionImpl implements WorkshopAgentSession {
     if (metadata === undefined) throw new Error(`Chat ${chatId} disappeared`);
     const modelSteps = history.filter(
         message => message.type === "message" && message.author.type === "agent").length;
-    if (outcome.status === "completed" && this.#costAccountingTimeoutMs > 0 && modelSteps > 0) {
+    if (!skipCostWait && outcome.status === "completed" &&
+        this.#costAccountingTimeoutMs > 0 && modelSteps > 0) {
       // A catch-up after a reconnect delivers the chat's metadata once for every step it
       // replayed, so one update per step is no longer the right count. A Gateway cost lookup may
       // still be in flight, though, so wait (bounded) for one further update rather than none.
@@ -1088,12 +1287,22 @@ class WorkshopAgentSessionImpl implements WorkshopAgentSession {
 
   /** Public operations wait out a reconnection in progress rather than using the dead stubs. */
   async #ready(): Promise<void> {
-    this.#assertNotClosed();
-    if (this.#reconnection !== undefined) await this.#reconnection.then(() => {}, () => {});
+    await this.#readyForRead();
     this.#assertOpen();
   }
 
+  /**
+   * Read-only inspection waits out a reconnection without rejecting a timed-out/cancelled session
+   * so post-turn snapshotting still captures child chat trajectories after `AgentTimeout`.
+   */
+  async #readyForRead(): Promise<void> {
+    this.#assertNotClosed();
+    if (this.#reconnection !== undefined) await this.#reconnection.then(() => {}, () => {});
+    this.#assertNotClosed();
+  }
+
   #assertNotClosed(): void {
+
     if (this.#closed) throw new Error("WorkshopAgentSession is closed");
   }
 }

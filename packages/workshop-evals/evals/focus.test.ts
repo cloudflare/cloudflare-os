@@ -19,6 +19,10 @@ async function passes(
         : written().map(resourceUrl => (
           { type: "action", resourceUrl, description: { title: "Set the test value to 17" } }) as ActionLogEntry),
     }),
+    listChats: async () => [],
+    getChatHistory: async () => [],
+    readGadgetFiles: async () => ({}),
+
     connectionDrops: 0,
   };
   const messages = [{
