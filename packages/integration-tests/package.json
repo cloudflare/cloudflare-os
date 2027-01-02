@@ -14,6 +14,7 @@
     "build": "tsc --noEmit",
     "test:prebuild": "node ../api-schema/scripts/generate.ts --if-stale && vp run -F @gadgets/integration-tests build:test-gatekeeper && vp run -F @gadgets/github-gatekeeper build:integration-worker && vp run -F @gadgets/google-gatekeeper build:integration-worker && vp run -F @gadgets/gatekeeper-context build:integration-worker && vp run -F @gadgets/integration-tests build:upgrade-base",
     "test:run": "pnpm run test:prebuild && vitest run",
+    "test:emdash": "vp run -F @gadgets/integration-tests build:test-gatekeeper && vp run -F @gadgets/emdash-gatekeeper build:configurator && pnpm --filter @gadgets/emdash-gatekeeper exec capnweb-validate build --out .wrangler/validate && node scripts/test-emdash-live.ts",
     "test:watch": "pnpm run test:prebuild && vitest"
   },
   "dependencies": {

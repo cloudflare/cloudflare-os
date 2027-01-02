@@ -25,6 +25,18 @@ export type ConnectionEnv = InsecureEnv & {
   MCP_CLIENT_NAME?: string;
 };
 
+/** A refused credential that no longer represents the current grant or access token. */
+export type CredentialChange = "superseded" | "replaced";
+
+/** Only a rotation within the same grant permits retrying on the same resource. */
+export class McpCredentialChangedError extends McpCallNotDispatchedError {
+  constructor(readonly change: CredentialChange) {
+    super(change === "replaced"
+      ? "The MCP connection was replaced. Reopen the resource with the current connection."
+      : "The MCP access token changed during this request. Retry with the current connection.");
+  }
+}
+
 export type WithClientOptions = {
   /** False for a call that may have taken effect, so a dropped session is not retried. See above. */
   retryOnExpiry?: boolean;
@@ -47,6 +59,8 @@ export type McpConnection = {
    * work started before a reconnect cannot overwrite the new connection's tokens or session.
    */
   generation: number;
+  /** Account-local version of the OAuth credential used by this request, independent of reconnects. */
+  credentialRevision?: number;
 };
 
 /**
@@ -67,7 +81,10 @@ export type ConnectionAccount = {
     previousSessionId: string | null,
     sessionId: string | null,
   ): Promise<boolean>;
-  noteCredentialsExpired(endpoint: string, generation: number): Promise<void>;
+  /** Report a current rejection, or identify a rotated token or replaced grant. */
+  noteCredentialsExpired(
+    endpoint: string, generation: number, credentialRevision?: number,
+  ): Promise<CredentialChange | void>;
 };
 
 /** The name this deployment gives when introducing itself to an MCP server. */
@@ -91,8 +108,8 @@ export async function withClient<T>(
   fn: (client: McpClient) => Promise<T>,
   options: WithClientOptions = {},
 ): Promise<T> {
-  // Read once for the whole operation. The account refreshes a token a minute before expiry, so one
-  // valid here stays valid for the handful of requests a single `withClient` makes.
+  // Capture one credential for the operation. Another request can refresh and retire it
+  // before the server responds to one of the requests this `withClient` makes.
   let connection: McpConnection;
   try {
     connection = await account.getConnection(endpoint);
@@ -134,14 +151,18 @@ export async function withClient<T>(
       "The MCP server rejected this connection's credentials. Please reconnect the account.",
       { cause: err });
     let cause: unknown = rejected;
+    let change: CredentialChange | void = undefined;
     try {
-      await account.noteCredentialsExpired(endpoint, generation);
+      change = await account.noteCredentialsExpired(
+        endpoint, generation, connection.credentialRevision,
+      );
     } catch (notificationError) {
       cause = new AggregateError(
         [rejected, notificationError],
         "The credentials were rejected and their expiry notification failed.",
       );
     }
+    if (change) throw new McpCredentialChangedError(change);
     throw new McpCallNotDispatchedError(rejected.message, cause);
   };
 

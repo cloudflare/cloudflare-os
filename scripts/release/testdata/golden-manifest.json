@@ -243,6 +243,48 @@
         "BASE_URL": "$PUBLIC_BASE_URL/gatekeeper/email"
       }
     },
+    "gatekeeper-emdash": {
+      "bindings": [],
+      "compatibilityDate": "2026-09-04",
+      "compatibilityFlags": [
+        "allow_irrevocable_stub_storage",
+        "global_fetch_strictly_public"
+      ],
+      "inputs": [],
+      "installable": true,
+      "kind": "gatekeeper",
+      "mainModule": "emdash.js",
+      "migrations": [
+        {
+          "new_sqlite_classes": [
+            "EmDashAccount",
+            "EmDashGatekeeper"
+          ],
+          "tag": "v0"
+        }
+      ],
+      "modules": [
+        {
+          "name": "emdash.js",
+          "r2Key": "blobs/modules/db02ace2b3101264c03124b6fc62447fed2cd71bcbf1dace90c2d271fb83911a",
+          "sha256": "db02ace2b3101264c03124b6fc62447fed2cd71bcbf1dace90c2d271fb83911a",
+          "size": 59,
+          "type": "esm"
+        }
+      ],
+      "observability": {
+        "enabled": true,
+        "head_sampling_rate": 1,
+        "logs": {
+          "invocation_logs": false
+        }
+      },
+      "shortName": "emdash",
+      "singleton": true,
+      "vars": {
+        "BASE_URL": "$PUBLIC_BASE_URL/gatekeeper/emdash"
+      }
+    },
     "gatekeeper-github": {
       "bindings": [
         {

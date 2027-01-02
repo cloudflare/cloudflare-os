@@ -17,6 +17,7 @@ import {
   guardedFetch,
   FetchNotStartedError,
   MAX_RESPONSE_BYTES,
+  ResponseLimitError,
   readTextCapped,
   type FetchOptions,
 } from "./fetch.js";
@@ -190,11 +191,24 @@ export class McpProtocolError extends Error {
    * retry rather than silently assumed harmless.
    */
   readonly outcome: CallOutcome;
-  constructor(message: string, code?: number, outcome: CallOutcome = "unknown") {
+  constructor(
+    message: string,
+    code?: number,
+    outcome: CallOutcome = "unknown",
+    /** HTTP failure status, distinct from a JSON-RPC error code. */
+    readonly httpStatus?: number,
+  ) {
     super(message);
     this.name = "McpProtocolError";
     this.code = code;
     this.outcome = outcome;
+  }
+}
+
+/** A response crossed the transport cap before the client could parse the result. */
+export class McpResponseLimitError extends McpProtocolError {
+  constructor(readonly method: string, message: string) {
+    super(message);
   }
 }
 
@@ -249,6 +263,7 @@ function extractResponse(bodyText: string, id: number | string): JsonRpcResponse
 // keep the stream open after responding, so waiting for EOF would hang an otherwise-complete call.
 async function readSseResponse(
   response: Response,
+  method: string,
   id: number | string,
 ): Promise<{ parsed: JsonRpcResponse; bytes: number }> {
   if (!response.body) {
@@ -292,7 +307,7 @@ async function readSseResponse(
       total += value.byteLength;
       if (total > MAX_RESPONSE_BYTES) {
         await reader.cancel().catch(() => undefined);
-        throw new McpProtocolError(
+        throw new McpResponseLimitError(method,
           `MCP server's event stream exceeded ${MAX_RESPONSE_BYTES} bytes.`);
       }
       buffered += decoder.decode(value, { stream: true });
@@ -476,7 +491,7 @@ export class McpClient {
     if (!response.ok) {
       await response.body?.cancel().catch(() => undefined);
       throw new McpProtocolError(
-        `MCP server returned HTTP ${response.status} for "${method}".`);
+        `MCP server returned HTTP ${response.status} for "${method}".`, undefined, "unknown", response.status);
     }
 
     const sessionId = response.headers.get("Mcp-Session-Id");
@@ -486,7 +501,7 @@ export class McpClient {
     let parsed: JsonRpcResponse;
     let responseBytes: number;
     if (contentType.includes("text/event-stream")) {
-      const measured = await readSseResponse(response, id);
+      const measured = await readSseResponse(response, method, id);
       parsed = measured.parsed;
       responseBytes = measured.bytes;
     } else {
@@ -496,9 +511,11 @@ export class McpClient {
       try {
         bodyText = await readTextCapped(response);
       } catch (err) {
-        throw new McpProtocolError(
-          `MCP server's response to "${method}" was too large to read: ` +
-          `${err instanceof Error ? err.message : String(err)}`);
+        if (err instanceof ResponseLimitError) {
+          throw new McpResponseLimitError(method,
+            `MCP server's response to "${method}" was too large to read: ${err.message}`);
+        }
+        throw new McpProtocolError(`Could not read the MCP server's response to "${method}".`);
       }
       responseBytes = encoder.encode(bodyText).byteLength;
       parsed = extractResponse(bodyText, id);
@@ -640,6 +657,14 @@ export class McpClient {
       const body = measured.result;
       scannedBytes += measured.responseBytes;
       if (scannedBytes > MAX_SCANNED_TOOL_BYTES) return scanLimit();
+      // A server with nothing to list may answer without a `tools` array at all. Accept that only
+      // as a whole first answer: a continuation page without the array is a malformed page, and
+      // reading it as the end would report a partial catalog as complete.
+      const emptyCatalog = cursor === undefined && body != null && body.tools == null
+        && body.nextCursor === undefined;
+      if (!emptyCatalog && !Array.isArray(body?.tools)) {
+        throw new McpProtocolError('MCP server returned an invalid "tools/list" result.');
+      }
       const pageTools = body.tools ?? [];
       const remainingTools = Math.max(0, MAX_SCANNED_TOOLS - scannedTools);
       const scanCount = Math.min(pageTools.length, remainingTools);

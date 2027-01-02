@@ -4,6 +4,7 @@ import {
   callMayHaveTakenEffect,
   MAX_TOOL_NAME_CHARS,
   McpClient,
+  McpResponseLimitError,
 } from "../src/client.js";
 import { MAX_RESPONSE_BYTES } from "../src/fetch.js";
 import { describeCall } from "../src/tools.js";
@@ -80,6 +81,41 @@ describe("McpClient.listTools", () => {
     const { tools, truncated } = await client.listTools(100);
     expect(tools.map(tool => tool.name)).toEqual(["a", "b"]);
     expect(truncated).toBe(false);
+  });
+
+  it("keeps a missing endpoint distinct from a transient catalog outage", async () => {
+    const client = new McpClient("https://mcp.example.com/mcp", async () => null);
+    for (const status of [404, 405, 503]) {
+      vi.stubGlobal("fetch", async () => new Response(null, { status }));
+      await expect(client.listToolIndex(1)).rejects.toMatchObject({
+        httpStatus: status, code: undefined, outcome: "unknown",
+      });
+    }
+  });
+
+  it("does not report a malformed page as a complete tool list", async () => {
+    stubPages([{ tools: [], nextCursor: "more" }, {}]);
+    const client = new McpClient("https://mcp.example.com/mcp", async () => null);
+    await expect(client.listToolIndex(1)).rejects.toThrow('invalid "tools/list" result');
+  });
+
+  it("reads a first answer with no tools array as an empty catalog", async () => {
+    // `null` is not a page the helper's type admits. Servers send it all the same.
+    for (const result of [{}, { tools: null }]) {
+      stubPages([result as never]);
+      const client = new McpClient("https://mcp.example.com/mcp", async () => null);
+      const { tools, truncated } = await client.listTools(100);
+      expect(tools).toEqual([]);
+      expect(truncated).toBe(false);
+    }
+  });
+
+  it("rejects a first answer whose tools are not a list or that continues without one", async () => {
+    for (const result of [{ tools: "none" }, { nextCursor: "more" }]) {
+      stubPages([result as never, { tools: [] }]);
+      const client = new McpClient("https://mcp.example.com/mcp", async () => null);
+      await expect(client.listTools(100)).rejects.toThrow('invalid "tools/list" result');
+    }
   });
 
   it("treats an empty cursor as an opaque continuation token", async () => {
@@ -520,15 +556,21 @@ describe("McpClient.listTools", () => {
       status: 200, headers: { "Content-Type": "application/json" },
     }));
     const client = new McpClient("https://mcp.example.com/mcp", async () => null);
-    await expect(client.callTool("anything", {})).rejects.toThrow(/too large/);
+    const failure = await client.callTool("anything", {}).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(McpResponseLimitError);
+    expect(failure).toMatchObject({ method: "tools/call", message: expect.stringContaining("too large") });
+    expect(callMayHaveTakenEffect(failure)).toBe(true);
   });
 
   it("refuses a tools/list event stream larger than MAX_RESPONSE_BYTES", async () => {
     const cancelled = stubToolListPage(MAX_RESPONSE_BYTES);
     const client = new McpClient("https://mcp.example.com/mcp", async () => null);
 
-    await expect(client.listTools(10))
-      .rejects.toThrow(`MCP server's event stream exceeded ${MAX_RESPONSE_BYTES} bytes.`);
+    const failure = await client.listTools(10).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(McpResponseLimitError);
+    expect(failure).toMatchObject({
+      method: "tools/list", message: `MCP server's event stream exceeded ${MAX_RESPONSE_BYTES} bytes.`,
+    });
     expect(cancelled()).toBe(true);
   });
 
