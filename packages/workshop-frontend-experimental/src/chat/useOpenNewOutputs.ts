@@ -9,13 +9,16 @@ import { NewToShow } from './NewOutputs'
  * on a connection does, where the connection draws that (`preview`, nothing where it does not), on
  * the same terms: by itself, once for each, however the chat's changes are kept, and the later of
  * two. Not where the user has switched that off on this device (`LayoutPrefs.opensNewOutputs`),
- * nor on a narrow screen, where it would cover the chat it was made in. Give it the feed once the
- * chat is ready.
+ * nor on a narrow screen, where it would cover the chat it was made in, nor while something is
+ * shown beside the chat already (`besideTaken`, asked as it would open): what the viewer has open
+ * there is never taken from them by what the agent does, and what was made is on its card and in
+ * the library to show. Give it the feed once the chat is ready.
  */
 export const useOpenNewOutputs = (
   feed: Pick<ChatFeed, 'items' | 'pinned'> | undefined,
   onOpen: ((output: OutputItem) => void) | undefined,
   preview: (action: ActionItem) => (() => void) | undefined,
+  besideTaken?: () => boolean,
 ) => {
   const [arrivals] = useState(() => new NewToShow())
   const opening = useRef<ReturnType<typeof setTimeout>>(undefined)
@@ -31,8 +34,12 @@ export const useOpenNewOutputs = (
     // and starts what it shows, which is one thing after another, not both at once. One that
     // comes meanwhile is shown in its place.
     clearTimeout(opening.current)
-    opening.current = setTimeout(() => (latest.kind === 'output' ? onOpen?.(latest) : preview(latest)?.()), AFTER_ARRIVAL)
-  }, [arrivals, items, pinned, onOpen, preview])
+    opening.current = setTimeout(() => {
+      if (besideTaken?.()) return
+      if (latest.kind === 'output') onOpen?.(latest)
+      else preview(latest)?.()
+    }, AFTER_ARRIVAL)
+  }, [arrivals, items, pinned, onOpen, preview, besideTaken])
   useEffect(() => () => clearTimeout(opening.current), [])
 }
 

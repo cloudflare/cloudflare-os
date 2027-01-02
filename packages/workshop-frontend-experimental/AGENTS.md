@@ -425,7 +425,9 @@ at the place it waited; the two change places in one frame, with nothing leaving
 lands, such as a new gadget's, slides down past the reply's steps on the row's own clock. The card is
 the conversation's width whatever its badge says (`ActionCard`), so "Waiting" becoming "Approved by
 …" does not resize it, and what a new gadget or a new change opens beside the chat opens once the
-card has arrived (`useOpenNewOutputs`' `AFTER_ARRIVAL`), not across its arrival; new changes are
+card has arrived (`useOpenNewOutputs`' `AFTER_ARRIVAL`), not across its arrival, and only while
+nothing is shown beside the chat (`ChatPane`'s `besideTaken`): what the viewer has open there is
+never replaced by what the agent does, and what was made is on its card and in the library; new changes are
 looked for through the whole conversation (`NewChanges`). Whoever answers one, or the Keep question, goes on
 in the draft: what they answered with goes away, and the focus would go with it, so the cursor is
 put in the message (`ChatPane`'s `answering`), except on a touch screen, where that would bring up the
@@ -2424,7 +2426,9 @@ pane's header while the pane is open, beside a chat as much as anywhere, and at 
 workspace too (`ChatLibraryPicker`, `StartLayout`'s `headerEnd`), before its first message, so what the
 chat will have to hand is seen before it starts; one opened from it while that message is sent is
 what the chat opens with beside it (`NewChatPane` calls the `onStarted` it was last given), where the
-page is still that chat's workspace's. It slides from the one to
+page is still that chat's workspace's. Before it in the chat's header, once the pane has been put
+away, a button has it back in one click: it shows what was last beside that page again
+(`lastShownOf`), named in its label, for as long as the library has it. The picker slides from the one to
 the other as the pane opens and is put away (`LIBRARY_PICKER`, a `HeaderBubble` name, which carries on from
 one still on its way out with its pane too). With nothing in the library, once it is read, the button is drawn disabled
 but stays focusable, and pointing at it, focusing it or clicking it says so in a tooltip, opening no menu. The way to its code is always in more ("Show the code", or "Show the gadget" back), never in the

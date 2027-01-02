@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { UserPreferencesSubscriber } from '@gadgets/workshop-shared/api'
 import { encodePreferences, MAX_ASIDE_SHOWN } from '@/prefs/preferenceFields'
 import { UserPreferences, type PreferencesBackend } from '@/prefs/UserPreferences'
-import { lastShown, rememberShown } from './lastShown'
+import { lastShown, lastShownOf, rememberShown } from './lastShown'
 
 /** The store, subscribed, with the listener it gave the server; every change lands. */
 const started = () => {
@@ -29,5 +29,21 @@ describe('lastShown', () => {
     expect(kept).toHaveLength(MAX_ASIDE_SHOWN)
     expect(kept.at(-1)).toBe('w1')
     expect(kept).not.toContain('w0')
+  })
+})
+
+describe('lastShownOf', () => {
+  it('is what the pane was put away on, for as long as it is there to show, and a chat\'s apart from its workspace\'s', async () => {
+    const { store, server } = started()
+    await server().updated(encodePreferences({ asideShown: {} }))
+    const items = [{ key: '41', title: 'Review' }, { key: '42', title: 'Inbox' }]
+    expect(lastShownOf(store.getSnapshot(), items, 'w', 7)).toBeUndefined()
+
+    rememberShown(store, 'w', 7, '42')
+    expect(lastShownOf(store.getSnapshot(), items, 'w', 7)).toBe(items[1])
+    expect(lastShownOf(store.getSnapshot(), items, 'w', undefined)).toBeUndefined()
+    expect(lastShownOf(store.getSnapshot(), items, 'w', 8)).toBeUndefined()
+    // Deleted since, or a file, which the library does not list.
+    expect(lastShownOf(store.getSnapshot(), items.slice(0, 1), 'w', 7)).toBeUndefined()
   })
 })

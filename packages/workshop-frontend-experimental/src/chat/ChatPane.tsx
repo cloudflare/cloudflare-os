@@ -94,6 +94,11 @@ export type ChatPaneProps = {
    */
   onOpenAttachment?: ChatItemHandlers['onOpenAttachment']
   onOpenOutput?: ChatItemHandlers['onOpenOutput']
+  /**
+   * Whether something is shown beside the chat already, asked as what the chat makes would open
+   * there by itself (`useOpenNewOutputs`), which it then does not. Keep it stable.
+   */
+  besideTaken?: () => boolean
   /** Shows what a connection reaches beside the chat, or the one item of it, as its service draws it. */
   onOpenConnection?: (connection: { gatekeeperId: number; item?: string }) => void
   /** Shows the gadget a sent message says its sender was looking at, at the spot in it. Left out, a message's focus only says so. */
@@ -150,7 +155,7 @@ const keptOutput = (items: readonly ChatItem[], changes: ProposedChanges, gadget
   outputOf(items, gadgetId)
     ?? { kind: 'output', id: 0, key: `keep-${gadgetId}`, workpieceId: gadgetId, title: title ?? 'Untitled', type: 'gadget', draft: changes.created.some((made) => made.gadgetId === gadgetId) }
 
-export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, onOpenAgent, onOpenSettings, headerEnd, onOpenAttachment, onOpenOutput, onOpenConnection, onOpenFocus, outputHref, onSetUpConnection, onAlwaysApprove, onApproveCreation, onDeleted }: ChatPaneProps) => {
+export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, onOpenAgent, onOpenSettings, headerEnd, onOpenAttachment, onOpenOutput, besideTaken, onOpenConnection, onOpenFocus, outputHref, onSetUpConnection, onAlwaysApprove, onApproveCreation, onDeleted }: ChatPaneProps) => {
   const { chat, actions } = useChatSession(workspaceId, chatId)
   // What the viewer is looking at in the gadget beside the chat, which the next message can say.
   const viewing = useViewing(workspaceId, chatId)
@@ -681,7 +686,7 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
   }, [actions, builds, latestRow])
   const commands = useChatCommands(workspaceId, actions.listCommands, chat.status === 'ready')
   // What it makes, and what a change it queues does, beside it as each comes.
-  useOpenNewOutputs(chat.status === 'ready' ? chat : undefined, onOpenOutput, previewOf)
+  useOpenNewOutputs(chat.status === 'ready' ? chat : undefined, onOpenOutput, previewOf, besideTaken)
 
   // What a view in an answer suggested, once the viewer clicked Send under it: a message of their
   // own, as from the composer, leaving the draft as it is.
