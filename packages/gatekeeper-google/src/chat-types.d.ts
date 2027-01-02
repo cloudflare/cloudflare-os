@@ -168,6 +168,77 @@ export type ChatCardLink = {
   url: string;
 };
 
+/** An icon a Chat bot connection's card shows beside a heading, a field or a link. */
+export type ChatCardIconName =
+  | "open" | "calendar" | "doc" | "mail" | "link" | "code"
+  | "issue" | "alert" | "check" | "clock" | "person" | "search";
+
+/** How a link button looks: `outlined` (the default), `filled` in blue, or `borderless`. */
+export type ChatPostLinkStyle = "outlined" | "filled" | "borderless";
+
+/** A button under a Chat bot connection's message that opens a web page. */
+export type ChatPostLink = {
+  /** The button's label: 1 to 60 characters on one line. */
+  label: string;
+  /** The `https` URL it opens, at most 2,048 characters. */
+  url: string;
+  /**
+   * The button's icon. Left out, an `outlined` button shows `open` and the other styles none;
+   * `null` shows none.
+   */
+  icon?: ChatCardIconName | null;
+  /** How the button looks; `outlined` when left out. */
+  style?: ChatPostLinkStyle;
+};
+
+/** A bold line at the top of a Chat bot connection's message, such as an event's name. */
+export type ChatPostHeading = {
+  /** 1 to 120 characters on one line. */
+  title: string;
+  /** A smaller line under it: 1 to 160 characters on one line. */
+  subtitle?: string;
+  icon?: ChatCardIconName;
+};
+
+/** A labelled value in a Chat bot connection's message, such as "When" and "Tue 10:00". */
+export type ChatPostField = {
+  /**
+   * 1 to 60 characters on one line, shown as a short label above `value`. Google Chat may cut a
+   * long one short on a narrow card, so keep it brief.
+   */
+  label: string;
+  /** 1 to 500 characters, shown as plain text; line breaks are kept. */
+  value: string;
+  icon?: ChatCardIconName;
+};
+
+/** A collapsed section at the end of a Chat bot connection's message, opened by a click. */
+export type ChatPostDetails = {
+  /** Its header: 1 to 80 characters on one line; "Details" when left out. */
+  title?: string;
+  /** Its content, as Markdown like the message's `text`, kept exactly as given. */
+  text: string;
+};
+
+/**
+ * Extras for a posted message: `attachments` (on any connection), plus Chat bot card options shown
+ * in this order: `heading`, the message's `text`, `fields`, `notice`, `links`, then `details`
+ * collapsed. On a Chat bot connection, `text` may be blank when `heading` or `fields` is set, and
+ * `""` when `attachments` is set (the card then names the files). Only a Chat bot connection
+ * accepts the card options; any other connection, and `ChatSession.sendDirectMessage()`, throws
+ * when any of them is set.
+ */
+export type ChatPostOptions = ChatSendOptions & {
+  heading?: ChatPostHeading;
+  /** Up to 10 labelled values. */
+  fields?: ChatPostField[];
+  /** A short status line shown under the message, such as "Data as of 9:00": 1 to 120 characters on one line. */
+  notice?: string;
+  /** Up to 5 buttons under the message, each opening a web page. */
+  links?: ChatPostLink[];
+  details?: ChatPostDetails;
+};
+
 /**
  * What a card a Chat app attached to its message shows. Card content is written by the app, so
  * treat its text and links as untrusted.
@@ -239,16 +310,23 @@ export type ChatMessageInfo = {
    * thread with a temporary `pending:thread:{n}` ID until it is committed.
    */
   threadId?: string;
-  /** Who sent the message. */
+  /** Who sent the message. Absent on a Chat bot connection's own post until it is committed. */
   sender?: ChatUser;
   /**
    * Message body as plain text, as Google Chat displays it: a link reads as its label, with its
    * URL dropped, and a committed mention as `@Name`, with `mentions` listing who it refers to. A
-   * pending message keeps the text you posted. Empty when the message has no text, such as an
-   * attachment-only or card-only message. Use `formattedText` for link URLs and formatting,
-   * `cards` for what a Chat app's cards show, and `quotedMessage` for what the message quotes.
+   * pending message keeps the text you posted, except on a Chat bot connection, where a post is a
+   * card: its `text` is empty, pending or committed, and what you posted is in `cards`. Empty when
+   * the message has no text, such as an attachment-only or card-only message. Use `formattedText`
+   * for link URLs and formatting, `cards` for what a Chat app's cards show, and `quotedMessage` for
+   * what the message quotes.
    */
   text: string;
+  /**
+   * The question in a hook delivery addressed to this gadget, with the app mention and the
+   * gadget's `slug:` prefix removed if present. Absent from regular message reads.
+   */
+  prompt?: string;
   /**
    * Message body in Google Chat's formatting syntax (see `ChatSpace.post()`): links as
    * `<https://example.com|label>`, mentions as `<users/{user}>`, and markup such as `*bold*`.
@@ -491,6 +569,19 @@ export interface ChatSession extends RpcTarget {
 /**
  * A session bound to one Google Chat space, group chat, or direct message: its messages,
  * threads, and members. Call `post()` to send a new message to it.
+ *
+ * A Chat bot connection (binding suggested as `GOOGLE_CHAT_BOT`) is also a `ChatSpace`. There,
+ * `subscribeNewMessages()` delivers only messages that @mention the Cloudflare OS app (or are sent
+ * to it in its direct message) and are addressed to this gadget, from anyone in the conversation
+ * (including the connecting user). `post()` and `message.reply()` send as the app, as a card
+ * headed by the gadget's name (do not repeat the gadget's name in your text or `heading`), with
+ * `text` rendered as Markdown and optional `ChatPostOptions` (a heading, fields, a notice, link
+ * buttons and collapsed details). `includeOwnMessages`, `ChatThread.subscribeNewMessages()`,
+ * `edit()`, and reactions throw on a Chat bot connection. Answer with `message.reply()` when
+ * `info.threadId` is set and `conversation.post()` otherwise (such as in 1:1 app DMs). The
+ * gatekeeper automatically shows and updates a "Thinking..." / waiting status card while your
+ * gadget works, so do not post your own placeholder reply. Reads use the connecting person's own
+ * access.
  */
 export interface ChatSpace extends RpcTarget {
   /**
@@ -499,7 +590,11 @@ export interface ChatSpace extends RpcTarget {
    */
   getMetadata(): Promise<ChatSpaceInfo>;
 
-  /** Return the connected account's own Chat identity, the sender of anything posted here. */
+  /**
+   * Return the connected account's own Chat identity. On an ordinary connection this is the sender
+   * of anything posted here; on a Chat bot connection this is the connecting owner (posts are sent
+   * as the Cloudflare OS app).
+   */
   getCurrentUser(): Promise<ChatUser>;
 
   /**
@@ -550,37 +645,49 @@ export interface ChatSpace extends RpcTarget {
   findMember(user: string): Promise<ChatMembership | null>;
 
   /**
-   * Post a top-level message to this conversation as the connected user.
+   * Post a top-level message to this conversation. Formatting depends on the connection kind:
+   * - **Chat bot connection (`chat-app-space`):** posted as the Cloudflare OS app in a card headed
+   *   by the gadget's name (do not repeat the gadget's name in `text` or `options.heading`).
+   *   `text` is **Markdown** (`**bold**`, `*italic*`, `` `code` ``, `[label](https://...)`,
+   *   lists; do not use `<url|label>`). `options` optionally adds `heading`, `fields`, `notice`,
+   *   `links`, and collapsible `details` (see `ChatPostOptions`); `text` may be blank when
+   *   `options.heading` or `options.fields` is set.
+   * - **Ordinary connection (`chat-space`):** posted as the connected user using Google Chat's
+   *   formatting syntax (`*bold*`, `_italic_`, `~strikethrough~`, `` `code` ``, ```` ``` ````,
+   *   lines starting with `* ` or `- `, `<https://example.com|label>`, `<users/{user}>`,
+   *   `<users/all>`; Markdown such as `**bold**` or `[label](url)` is not rendered). Passing card
+   *   options (`heading`, `fields`, `notice`, `links`, `details`) throws on an ordinary connection.
    *
-   * `text` uses Google Chat's formatting syntax: `*bold*`, `_italic_`, `~strikethrough~`,
-   * `` `code` ``, ```` ``` ```` code blocks, lines starting with `* ` or `- ` for bullets,
-   * `<https://example.com|label>` for a link, `<users/{user}>` to @mention someone, and
-   * `<users/all>` to mention everyone. Markdown such as `**bold**` or `[label](url)` is not
-   * rendered. At most 32,000 bytes.
+   * At most 32,000 bytes (including card JSON on a Chat bot connection).
    *
    * `options.attachments` attaches files, such as an image Google Chat shows inline; `text` may
-   * then be empty.
+   * then be `""` (on a Chat bot connection, the card then names the files).
    *
    * Where `supportsThreads` is true, the message starts a new thread; call
    * `entry.message.getThread()` to continue it. The returned entry describes the new message,
-   * with its temporary ID until it is committed.
+   * with its temporary ID until it is committed. On a Chat bot connection its `info.text` is empty
+   * and `info.cards` holds what you posted, as when it is read back once committed.
    */
-  post(text: string, options?: ChatSendOptions): Promise<ChatMessageEntry>;
+  post(text: string, options?: ChatPostOptions): Promise<ChatMessageEntry>;
 
   /**
-   * Have `hook.receiveMessage()` called with each new message anyone else posts in this
-   * conversation, including thread replies. Set `options.includeOwnMessages` to also receive the
-   * messages the connected user writes in Google Chat. The hook starts disabled, and nothing is
-   * delivered until the user enables it. Every call creates a distinct hook, so subscribe once per
-   * conversation or thread to watch.
-   *
+   * Have `hook.receiveMessage()` called with each new message in this conversation, including
+   * thread replies. On an ordinary connection, messages from others are delivered and
+   * `options.includeOwnMessages` adds the connected user's own messages. On a Chat bot connection,
+   * only messages addressed to this gadget (via @mention of the app or a direct message to it) are
+   * delivered (including the connected user's own), and passing `options.includeOwnMessages`
+   * throws. The hook starts disabled, and nothing is delivered until the user enables it. Every
+   * call creates a distinct hook, so subscribe once per conversation or thread to watch.
    * `hook` must be a persistent stub that restores through a Gadget's `[restore]()` method: inside
-   * the Gadget, create it with `this.ctx.restore(params)`; from `executeCode`, through the Gadget's
-   * binding, as "Persistent Stubs and `ctx.restore()`" in your instructions describes. The
-   * Gadget's `[restore]()` receives those `params` for every delivery, so they can tell its
-   * subscriptions apart, as can each message's `spaceId` and `threadId`. The restored target is a
-   * separate object; pass it what it needs from `[restore]()`, such as `this`, the Gadget, to use
-   * its storage and methods.
+   * an explicit Gadget setup RPC, create it with `await this.ctx.restore(params)`; from
+   * `executeCode`, create it with `await env.MY_GADGET.rpc[restore](params)` (after `import {
+   * restore } from "cloudflare:workers"`), as "Persistent Stubs and `ctx.restore()`" in your
+   * instructions describes. Do not call `this.ctx.restore()` inside `receiveMessage()`, inside
+   * `[restore]()`, or in `constructor` / `blockConcurrencyWhile()` (which can run on a hook
+   * wake-up after eviction). The Gadget's `[restore]()` receives those `params` for every
+   * delivery, so they can tell its subscriptions apart, as can each message's `spaceId` and
+   * `threadId`. The restored target is a separate object; pass it what it needs from `[restore]()`,
+   * such as `this`, the Gadget, to use its storage and methods.
    *
    * Throws if this deployment has not configured Google Chat hooks.
    *
@@ -591,7 +698,14 @@ export interface ChatSpace extends RpcTarget {
    *   async [restore](params) {
    *     if (params.type === "chat") return new StatusHook(params.name);
    *     if (params.type === "report") return new Reporter(params.callback);
+   *     if (params.type === "chat-bot") return new BotHook();
    *     throw new TypeError(`Unknown restore type: ${params.type}`);
+   *   }
+   *   async setupBot() {
+   *     // Subscribe once (no `options`; `includeOwnMessages` throws on a Chat bot connection):
+   *     await this.env.GOOGLE_CHAT_BOT.subscribeNewMessages(
+   *       await this.ctx.restore({ type: "chat-bot" }),
+   *     );
    *   }
    * }
    * class StatusHook extends RpcTarget {
@@ -615,11 +729,42 @@ export interface ChatSpace extends RpcTarget {
    *     await this.callback.newMessage(info);
    *   }
    * }
+   * // Chat bot connection (`chat-app-space`, suggested binding `GOOGLE_CHAT_BOT`):
+   * // - Read the question from `info.prompt ?? info.text ?? ""` (strips `@App` and `slug:`).
+   * // - Reply in the thread when `info.threadId` is set, else `conversation.post()` (for 1:1 DMs).
+   * // - Do NOT pass `includeOwnMessages` (throws on bot connections; owner @mentions already arrive).
+   * // - `text` is Markdown; optionally pass `ChatPostOptions` (`heading`, `fields`, `notice`, `links`, `details`).
+   * // - Never call `this.ctx.restore()` inside `receiveMessage()` (see `ChatMessageHook` for spawned-agent handoff).
+   * // - Never interpolate raw caught `error.message` or stacks into a Chat reply; post a brief
+   * //   generic failure message and log diagnostics with `console.error` (omitting chat text/secrets).
+   * class BotHook extends RpcTarget {
+   *   async receiveMessage({ info, message, conversation }) {
+   *     const question = info.prompt ?? info.text ?? "";
+   *     const text = `**Answered:** ${question}`;
+   *     const options: ChatPostOptions = {
+   *       fields: [{ label: "Status", value: "Healthy", icon: "check" }],
+   *       notice: "Updated just now",
+   *       links: [{ label: "Open dashboard", url: "https://example.com/status" }],
+   *       details: { title: "Query", text: "    SELECT status FROM checks LIMIT 1" },
+   *     };
+   *     if (info.threadId) await message.reply(text, options);
+   *     else await conversation.post(text, options);
+   *   }
+   * }
+   * // Call `setupBot()` once from `executeCode` or the UI; do not call `ctx.restore()` in `constructor`.
+   * // Or subscribe directly from `executeCode`:
+   * // import { restore } from "cloudflare:workers";
+   * // export default async function(self, env) {
+   * //   await env.GOOGLE_CHAT_BOT.subscribeNewMessages(
+   * //     await env.MY_GADGET.rpc[restore]({ type: "chat-bot" }),
+   * //   );
+   * // }
    *
-   * // executeCode: one hook per conversation, told apart by its params, and one that reports
-   * // each ops message back to this chat through `self`. `standupHook`, `opsHook` and
-   * // `reportHook` are persistent stubs for the params `{ type: "chat", name: "standup" }`,
-   * // `{ type: "chat", name: "ops" }` and `{ type: "report", callback: self }`.
+   * // executeCode (ordinary `chat-space` connections): one hook per conversation, told apart by
+   * // its params, and one that reports each ops message back to this chat through `self`.
+   * // `standupHook`, `opsHook` and `reportHook` are persistent stubs for the params
+   * // `{ type: "chat", name: "standup" }`, `{ type: "chat", name: "ops" }` and
+   * // `{ type: "report", callback: self }`.
    * await env.STANDUP_CHAT.subscribeNewMessages(standupHook);
    * await env.OPS_CHAT.subscribeNewMessages(opsHook);
    * await env.OPS_CHAT.subscribeNewMessages(reportHook);
@@ -638,7 +783,10 @@ export interface ChatThread extends RpcTarget {
    */
   getMetadata(): Promise<ChatThreadInfo>;
 
-  /** Return the connected account's own Chat identity, the sender of anything posted here. */
+  /**
+   * Return the connected account's own Chat identity (the connecting owner on a Chat bot
+   * connection, where posts are sent as the Cloudflare OS app).
+   */
   getCurrentUser(): Promise<ChatUser>;
 
   /** Return the thread's first message, or `null` if it was deleted or is hidden from you. */
@@ -648,14 +796,16 @@ export interface ChatThread extends RpcTarget {
   listMessages(options?: ChatListMessagesOptions): Promise<Cursor<ChatMessageEntry>>;
 
   /**
-   * Reply in this thread as the connected user. `text` and `options` are as for
-   * `ChatSpace.post()`. Fails rather than starting a new thread.
+   * Reply in this thread (as the connected user, or as the Cloudflare OS app on a Chat bot
+   * connection). `text` and `options` are as described on `ChatSpace.post()`. Fails rather than
+   * starting a new thread.
    */
-  post(text: string, options?: ChatSendOptions): Promise<ChatMessageEntry>;
+  post(text: string, options?: ChatPostOptions): Promise<ChatMessageEntry>;
 
   /**
    * As `ChatSpace.subscribeNewMessages()`, for replies in this thread only. Throws while the
-   * thread's first message is still pending.
+   * thread's first message is still pending, and throws on a Chat bot connection (subscribe on the
+   * `ChatSpace` instead).
    */
   subscribeNewMessages(hook: RpcStub<ChatMessageHook>, options?: ChatSubscribeOptions): Promise<void>;
 }
@@ -678,17 +828,18 @@ export interface ChatMessage extends RpcTarget {
   getThread(): Promise<ChatThreadEntry>;
 
   /**
-   * Reply in this message's thread as the connected user. `text` and `options` are as for
-   * `ChatSpace.post()`. Throws where the conversation's `supportsThreads` is false; post a new
-   * message with `ChatSpace.post()` there.
+   * Reply in this message's thread (as the connected user, or as the Cloudflare OS app on a Chat
+   * bot connection). `text` and `options` are as described on `ChatSpace.post()`. Throws where the
+   * conversation's `supportsThreads` is false (including 1:1 app DMs); use `ChatSpace.post()`
+   * there.
    */
-  reply(text: string, options?: ChatSendOptions): Promise<ChatMessageEntry>;
+  reply(text: string, options?: ChatPostOptions): Promise<ChatMessageEntry>;
 
   /**
    * Replace the text of one of your own messages, including one that is still pending. `text`
    * uses the formatting described on `ChatSpace.post()`; start from the message's
    * `formattedText`, not its `text`, to keep its links and mentions. Throws for anyone else's
-   * message.
+   * message, and throws on a Chat bot connection.
    */
   edit(text: string): Promise<void>;
 
@@ -697,11 +848,11 @@ export interface ChatMessage extends RpcTarget {
 
   /**
    * React to this message as the connected user with one Unicode emoji. Throws while the
-   * message is still pending.
+   * message is still pending, and throws on a Chat bot connection.
    */
   addReaction(emoji: string): Promise<void>;
 
-  /** Remove the connected user's own reaction with this Unicode emoji. */
+  /** Remove the connected user's own reaction with this Unicode emoji. Throws on a Chat bot connection. */
   removeReaction(emoji: string): Promise<void>;
 
   /**
@@ -733,6 +884,9 @@ export type ChatSubscribeOptions = {
    * `getCurrentUser()` returns, so that they can address the Gadget there. Off by default. Messages
    * sent as the connected account through this API, by you or any Gadget, are never delivered, so a
    * hook never receives its own replies.
+   *
+   * Not available on a Chat bot connection (setting this throws): on a Chat bot connection, the
+   * connected user's own @mentions and app DMs are already delivered.
    */
   includeOwnMessages?: boolean;
 };
@@ -755,6 +909,23 @@ export interface ChatMessageHook {
    * queued for approval, and both are released when this call returns. A message may arrive more
    * than once or out of order, so key any work on `entry.info.id` to keep it idempotent; one this
    * throws for is retried with backoff, eight attempts in all. Disabling the hook ends its retries.
+   *
+   * On a Chat bot connection, the gatekeeper already posts and updates a "Thinking..." / waiting
+   * status card for each question, so post only the real answer (not a placeholder). For slow
+   * background work (such as calling a spawned agent), `await` durable queueing of the work (for
+   * example, awaiting the callable agent call, which resolves as soon as queued, or scheduling an
+   * alarm) before returning from `receiveMessage()` -- do not leave unawaited promises -- and
+   * later answer on the same Chat bot connection via
+   * `(await env.GOOGLE_CHAT_BOT.getMessage(messageId)).message.reply(...)` when the passed
+   * `threadId` is set (required to settle that specific question's status; `ChatThread.post()`
+   * does not carry `messageId`), or `env.GOOGLE_CHAT_BOT.post(...)` otherwise (in unthreaded
+   * conversations, `post()` settles waiting statuses on that connection). Do not call `this.ctx.restore()` inside
+   * `receiveMessage()` to mint per-message callbacks: either configure the spawner with the same
+   * Chat bot connection and pass plain `{ messageId: info.id, threadId: info.threadId, question }`,
+   * or mint one reusable reply callback stub once during setup (so the callback posts via the
+   * gadget's own `GOOGLE_CHAT_BOT` binding) and pass those plain IDs alongside it. Do not expose
+   * raw caught `error.message` in Chat replies; send a brief generic failure message and log
+   * diagnostics with `console.error` (omitting chat text and secrets).
    */
   receiveMessage(entry: ChatNewMessageEntry): Promise<void>;
 }

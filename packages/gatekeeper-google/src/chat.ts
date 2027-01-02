@@ -19,8 +19,10 @@
 // reported as its conversation. addObserver() keeps the checks above for the reads made before
 // reads reported subresources.
 //
-// Everything reachable here is a user-authenticated call. There is no Chat app identity, no
-// `chat.bot` scope, no administrator access, and no import mode; see chat-api.ts.
+// Everything reachable here is a user-authenticated call, except on a Chat bot connection (props
+// `app`), whose writes post as the deployment's Chat app with its own credentials (see chat-app.ts)
+// while its reads still use the connected user's token. There is no `chat.bot` scope on the
+// user's grant, no administrator access, and no import mode; see chat-api.ts.
 //
 // Every read authorizes an observation before returning anything, and every write is queued as
 // an action and only reaches Google from applyAction(). Reads meanwhile answer as though the
@@ -40,39 +42,46 @@ import type {
 } from "@gadgets/workshop-shared/gatekeeper";
 import {
   ChatApi, ChatApiError, ChatPage, DeletedChatMessageError, MAX_CHAT_ATTACHMENT_BYTES, MAX_CHAT_MESSAGE_BYTES,
+  isChatMessageGone, isJoinedOwner,
   isChatNoAccessError, chatAttachmentInfoFromRaw, chatAttachmentMediaName, chatMessageInfoFromRaw, chatMessageParts,
-  chatMessagesSearchFilter, normalizeChatAttachments,
+  chatSpaceInfoFromRaw, chatMessagesSearchFilter, normalizeChatAttachments,
   chatSpaceId, chatSpaceNameFromIdOrUrl, chatThreadParts, chatUserName, validateChatEmoji,
-  validateChatSpaceId, validateChatThreadId, validateChatWindow,
+  validateChatSpaceId, validateChatThreadId, validateChatWindow, type ChatSpaceRaw,
 } from "./chat-api";
+import { botReplyCard, requireCardFits, validatePostOptions } from "./chat-app-cards";
+import { chatAppConfigured, chatAppTokens, type ChatAppEnv } from "./chat-app";
+import { GOOGLE_CHAT_APP_SPACE_RESOURCE } from "./resources";
 import {
   ChatAction, ChatNewConversation, ChatQueuedAttachment, ChatSendMessageAction, PendingChatAction, chatActionSpaceName,
   overlayMessage, overlayMessageList, overlayReactions, pendingMessageActionId,
-  pendingMessageInfo, pendingSpaceName, pendingSpaceRequestId, pendingThreadActionId,
+  pendingMessageInfo, pendingSpaceName, pendingSpaceRequestId, pendingThreadActionId, sendCard,
 } from "./chat-state";
 import type {
   Cursor, ChatAttachment, ChatAttachmentInfo, ChatAttachmentInput,
   ChatListMessagesOptions, ChatListSpacesOptions,
   ChatMembership, ChatMessage, ChatMessageEntry, ChatMessageInfo,
-  ChatMessageSearch, ChatPerson, ChatReaction, ChatSession, ChatSpaceMessageSearch,
-  ChatSendOptions, ChatSpace, ChatSpaceEntry, ChatSpaceInfo, ChatSubscribeOptions, ChatUser, ChatThread,
-  ChatThreadEntry, ChatThreadInfo, ChatWindow,
+  ChatMessageSearch, ChatPerson, ChatPostOptions, ChatReaction, ChatSendOptions, ChatSession,
+  ChatSpaceMessageSearch, ChatSpace, ChatSpaceEntry, ChatSpaceInfo, ChatSubscribeOptions, ChatUser,
+  ChatThread, ChatThreadEntry, ChatThreadInfo, ChatWindow,
 } from "./chat-types";
-import type { ChatAttachmentDataRef, ChatMessageRaw } from "./chat-api";
-import type { ChatHookDelivery, ChatHookParams, ChatMessageHookTarget } from "./chat-hooks";
+import type { ChatAttachmentDataRef } from "./chat-api";
+import {
+  ANOTHER_OWNER, CREDENTIALS_CHANGED, type ChatAppQuestion, type ChatHookDelivery, type ChatHookMessage, type ChatHookParams,
+  type ChatHookDriver, type ChatMessageHookTarget,
+} from "./chat-hooks";
 import { chatHooksConfigured, type PushHooksEnv } from "./pubsub-push";
 import { getGoogleAccountProfile } from "./google-api";
-import { AccessTokenCache } from "./auth-retry";
+import { AccessTokenCache, type AccessTokenRequest, untilAborted } from "./auth-retry";
 import { CursorPager, CursorPagerOptions } from "./cursor";
 import { ApprovalQueueRpcTarget, RpcCursor, SharedApprovalQueue } from "./shared-approval-queue";
 import { verifyGoogleSubresourceAccess, type GoogleVerifierApi } from "./google-verifier-types";
 import CHAT_TYPES_CODE from "./chat-types.txt";
-import { describeConversation, needsDescription, participantNames } from "./chat-names";
+import { chatBotSlug, describeConversation, needsDescription, participantNames } from "./chat-names";
 import { obsContext } from "./observability";
 
 const logger = obsContext.createLogger({ component: "gatekeeper.google.chat", vendorId: "google" });
 
-type Env = Cloudflare.Env & PushHooksEnv;
+type Env = Cloudflare.Env & PushHooksEnv & ChatAppEnv;
 
 export type GoogleChatGatekeeperImplProps = {
   userObjectId: string;
@@ -80,6 +89,11 @@ export type GoogleChatGatekeeperImplProps = {
   spaceId?: string;
   /** Present, with `spaceId`, for a single-thread binding. */
   threadId?: string;
+  /**
+   * Present for a Chat app binding, always with `spaceId`: the conversation's messages to the app
+   * that address this gadget reach its hook, and its posts are the app's, signed `displayName`.
+   */
+  app?: { displayName: string };
 };
 
 /** The namespace of the subresource IDs Chat reads report. */
@@ -127,6 +141,18 @@ const START_CONVERSATION_ACTION: ActionKind = {
 };
 const EDIT_MESSAGE_ACTION: ActionKind = { tag: "chatEditMessage", label: "Edit Chat messages" };
 const REACTION_ACTION: ActionKind = { tag: "chatReaction", label: "Chat reactions" };
+/**
+ * A Chat bot connection's sends, as the Chat app. Replies are their own kind, so trusting a
+ * gadget's answers does not also trust it to start new top-level posts.
+ */
+const APP_REPLY_ACTION: ActionKind = { tag: "chatAppReply", label: "Reply in Chat as the Cloudflare OS app" };
+const APP_POST_ACTION: ActionKind = { tag: "chatAppPost", label: "Post in Chat as the Cloudflare OS app" };
+const GRANT_LOST = "Google no longer lets this connection act for the person who connected this gadget.";
+/**
+ * How long loading a token waits for its credentials and for Google to name their account, and how
+ * long Google is asked whether that account is in a conversation.
+ */
+const PROFILE_TIMEOUT_MS = 10_000;
 
 /**
  * The kinds a user may opt into auto-approving. Starting a conversation is its own kind, so
@@ -492,6 +518,19 @@ type ChatContext = {
   /** Bind a hook on new messages in a conversation, or in one of its threads. */
   subscribe(spaceName: string, threadName: string | undefined, hook: RpcStub<ChatMessageHookTarget>,
             options: ChatSubscribeOptions): Promise<void>;
+  /**
+   * Set on a Chat bot connection, whose writes go through `api` as the Chat app, each message a
+   * card headed by `displayName` and, when known, `ownerName`. Reads still use the connected user's
+   * `ChatContext.api`. `queued` tells the conversation's driver, best effort, that the post
+   * `actionId` was queued for approval (see ChatHookDriver.queued()).
+   */
+  readonly app?: {
+    api: ChatApi; displayName: string; ownerName?: string; connectionId: string; credentialsId?: string;
+    /** Refuses once the connected user's credentials were replaced, or no longer grant the connection. */
+    checkAccess(): Promise<void>;
+    queued(spaceName: string, threadName: string | undefined, queuedAt: number, messageId: string | undefined,
+           actionId: number): Promise<void>;
+  };
 };
 
 type ChatScope = Pick<ChatContext, "store" | "boundSpace" | "boundThread">;
@@ -524,6 +563,9 @@ async function observe(
   ctx: ChatContext, title: string, description: string, subresources: string[],
 ): Promise<void> {
   await ctx.queue.authorizeObservation({ title, description, subresources });
+  // A Chat bot connection's read is handed over only while its grant still holds, after however
+  // long authorization took.
+  await ctx.app?.checkAccess();
 }
 
 /**
@@ -799,29 +841,33 @@ async function fetchThreadRoot(
   return first && !first.isReply ? overlayMessage(first, pending) : undefined;
 }
 
-const isChatMessageGone = (error: unknown): boolean =>
-  error instanceof DeletedChatMessageError || (error instanceof ChatApiError && error.status === 404);
-
-/** Undo a send, counting a message already removed in Google Chat as success. */
-async function deleteMessageIfPresent(api: ChatApi, pacer: SpaceWritePacer, messageName: string): Promise<void> {
+/**
+ * Undo a send, counting a message already removed in Google Chat as success. `beforeSend` runs
+ * before each attempt at the delete, which it refuses by throwing.
+ */
+async function deleteMessageIfPresent(api: ChatApi, pacer: SpaceWritePacer, messageName: string,
+  beforeSend?: () => Promise<void>): Promise<void> {
   try {
     await api.getMessage(messageName);
-    await pacer.note(spaceOf(messageName), () => api.deleteMessage(messageName));
+    await pacer.note(spaceOf(messageName), () => api.deleteMessage(messageName, beforeSend && { beforeSend }));
   } catch (error) {
     if (!isChatMessageGone(error)) throw error;
   }
 }
 
-/** Undo one applied change. A target deleted in Google Chat throws, leaving nothing to undo. */
+/**
+ * Undo one applied change. A target deleted in Google Chat throws, leaving nothing to undo.
+ * `beforeDelete` checks before each attempt at un-sending a message that it may go ahead.
+ */
 async function undo(
-  api: ChatApi, pacer: SpaceWritePacer, self: ChatUser, info: ChatRevertInfo,
+  api: ChatApi, pacer: SpaceWritePacer, self: ChatUser, info: ChatRevertInfo, beforeDelete?: () => Promise<void>,
 ): Promise<RevertResult> {
   switch (info.type) {
     case "none":
       return;
     case "sentMessage":
       try {
-        await deleteMessageIfPresent(api, pacer, info.messageName);
+        await deleteMessageIfPresent(api, pacer, info.messageName, beforeDelete);
       } catch (error) {
         // Chat refuses a non-force delete of a message with threaded replies, and force would
         // cascade into deleting other people's replies. Leave the revert record so a retry
@@ -864,8 +910,9 @@ async function undo(
 
 // ── Outgoing messages ───────────────────────────────────────────────
 
-function validateMessageText(text: string, { attaches = false } = {}): string {
-  if (text.trim().length === 0 && !(attaches && text === "")) {
+/** `text` if it fits in one message and, unless `allowBlank` or an attachment-only empty string, says something. */
+function validateMessageText(text: string, { attaches = false, allowBlank = false } = {}): string {
+  if (!allowBlank && text.trim().length === 0 && !(attaches && text === "")) {
     throw new Error(attaches ? "Pass an empty string for a message with only attachments." : "A message needs some text.");
   }
   if (new TextEncoder().encode(text).byteLength > MAX_CHAT_MESSAGE_BYTES) {
@@ -880,19 +927,36 @@ function attachedFiles(files: readonly ChatQueuedAttachment[]): string {
   return files.length === 1 ? " with an attached file" : ` with ${files.length} attached files`;
 }
 
+/** Throw if `options` sets anything only a Chat bot connection's card shows, an empty list included. */
+function rejectCardOptions(options?: ChatPostOptions): void {
+  if (typeof options !== "object" || options === null) return;
+  const { heading, fields, notice, links, details } = options;
+  if ([heading, fields, notice, links, details].some(value => value !== undefined)) {
+    throw new Error("Card options (heading, fields, notice, links, details) are only available on a Chat bot connection.");
+  }
+}
+
 /**
- * Add a send's files and text to its approval. The approver sees each file's name, type, size and
- * digest, not its content, so a send that attaches any is not shown in full. The files go first:
- * their fields are small and bounded, while the text can fill the description's budget.
+ * Add a send's files to its approval. The approver sees each file's name, type, size and digest,
+ * not its content, so a send that attaches any is not shown in full. The files go first: their
+ * fields are small and bounded, while the text can fill the description's budget.
  */
-function describeMessage(
-  builder: ActionDescriptionBuilder, text: string, files: readonly ChatQueuedAttachment[],
+function describeAttachments(
+  builder: ActionDescriptionBuilder, files: readonly ChatQueuedAttachment[],
 ): ActionDescriptionBuilder {
   for (const [index, { filename, mimeType, file }] of files.entries()) {
     builder.file(files.length === 1 ? "Attachment" : `Attachment ${index + 1}`, {
       name: filename, mediaType: mimeType, size: file.size, sha256: file.digest, origin: "agent",
     });
   }
+  return builder;
+}
+
+/** Add a send's files and text to its approval. */
+function describeMessage(
+  builder: ActionDescriptionBuilder, text: string, files: readonly ChatQueuedAttachment[],
+): ActionDescriptionBuilder {
+  describeAttachments(builder, files);
   if (text !== "") builder.verbatim("Message", text);
   return builder;
 }
@@ -906,16 +970,31 @@ function sendAttachments(options: ChatSendOptions | undefined): ChatAttachmentIn
  * Queue one outgoing message for approval and return how it reads while pending.
  *
  * Shared by space sends, thread/message replies, which name a thread, and sends to exactly some
- * people in their existing group chat, which name those people.
+ * people in their existing group chat, which name those people. On a Chat bot connection the
+ * message is a card (see botReplyCard()), which `options` may add a heading, fields, a notice,
+ * links and details to; its `text` may then be blank where a heading or fields say something, or
+ * empty where it attaches files, as any post's may.
  */
 async function queueChatMessage(
   ctx: ChatContext,
   spaceName: string,
   text: string,
-  { threadName, recipients, attachments = [] }:
-    { threadName?: string; recipients?: string[]; attachments?: readonly ChatAttachmentInput[] } = {},
+  { threadName, recipients, attachments = [], replyToMessage, options }:
+    { threadName?: string; recipients?: string[]; attachments?: readonly ChatAttachmentInput[]; replyToMessage?: string; options?: ChatPostOptions } = {},
 ): Promise<ChatMessageInfo> {
-  const body = validateMessageText(text, { attaches: attachments.length > 0 });
+  let body: string;
+  let card: ChatSendMessageAction["card"];
+  if (ctx.app) {
+    const extras = validatePostOptions(options);
+    body = validateMessageText(text,
+      { attaches: attachments.length > 0, allowBlank: extras.heading !== undefined || extras.fields !== undefined });
+    card = { displayName: ctx.app.displayName, ...(ctx.app.ownerName ? { ownerName: ctx.app.ownerName } : {}), ...extras };
+    // Checked as it will be sent, before anyone is asked to approve it.
+    requireCardFits(botReplyCard({ ...card, text: body, files: attachments.map(attachment => attachment.filename) }));
+  } else {
+    body = validateMessageText(text, { attaches: attachments.length > 0 });
+    rejectCardOptions(options);
+  }
   requireInScope(ctx, spaceName);
   requireThreadInScope(ctx, threadName);
   const info = await ctx.api.getSpace(spaceName);
@@ -938,18 +1017,47 @@ async function queueChatMessage(
     requestId: crypto.randomUUID(),
     ...(recipients ? { recipients } : {}),
     ...(files.length > 0 ? { attachments: files } : {}),
+    ...(ctx.app && replyToMessage !== undefined ? { replyToMessage } : {}),
+    ...(card ? { card } : {}),
     submittedAt: Date.now(),
   };
+  const where = `${spaceLabel(recipient)}${threadName !== undefined ? `, as a reply in thread ${threadName}` : ""}`;
+  let actionKind = SEND_MESSAGE_ACTION;
+  if (ctx.app) {
+    actionKind = threadName !== undefined || (info.type === "directMessage" && !info.supportsThreads)
+      ? APP_REPLY_ACTION : APP_POST_ACTION;
+  }
+  // The gadget's name is plain (see validateChatBotName()); its owner's, a Google profile's, is
+  // shown as a field so that it reads literally.
+  const description = describeAttachments(buildDescription(ctx.app
+    ? `Post a message${attachedFiles(files)} as the Cloudflare OS app, signed "${ctx.app.displayName}", in ${where}.`
+    : `Post a message${attachedFiles(files)} as ${userLabel(ctx.self)} in ${where}.`), files);
+  if (card?.ownerName) description.inline("Subtitle", `${card.ownerName}'s gadget`);
+  // Everything the card shows besides its header, in its order, so that the approver sees all it
+  // posts, each part apart: icons and styles too. Labels are the gatekeeper's own; whatever the
+  // gadget wrote is a value.
+  if (card?.heading) {
+    description.inline("Heading", card.heading.title);
+    if (card.heading.subtitle !== undefined) description.inline("Heading subtitle", card.heading.subtitle);
+    if (card.heading.icon !== undefined) description.inline("Heading icon", card.heading.icon);
+  }
+  if (body.trim().length > 0) description.verbatim("Message", body);
+  if (card?.fields) description.json("Fields", card.fields);
+  if (card?.notice !== undefined) description.verbatim("Notice", card.notice);
+  if (card?.details) {
+    if (card.details.title !== undefined) description.inline("Details title", card.details.title);
+    description.verbatim("Details", card.details.text);
+  }
+  if (card?.links !== undefined) description.json("Links", card.links);
   const id = await submitChatAction(ctx, action, {
     title: sanitizeTitle(`Send a Google Chat message to ${recipient.name ?? spaceName}`),
-    ...describeMessage(buildDescription(
-      `Post a message${attachedFiles(files)} as ${userLabel(ctx.self)} in ${spaceLabel(recipient)}` +
-      `${threadName !== undefined ? `, as a reply in thread ${threadName}` : ""}.`), body, files)
-      .finish(),
+    ...description.finish(),
     implementsRevert: true,
-    actionKind: SEND_MESSAGE_ACTION,
+    actionKind,
     autoApprovable: true,
   });
+  // A thread not yet created holds no question asked of the app, so a post in it is for none.
+  if (ctx.app) await ctx.app.queued(spaceName, threadName, action.submittedAt, action.replyToMessage, id);
   // The caller's own submission echoed back: nothing here was read from Google.
   return pendingMessageInfo(id, action, ctx.self);
 }
@@ -1271,6 +1379,8 @@ class ChatSessionImpl extends ChatRpcTarget implements ChatSession {
   }
 
   async sendDirectMessage(people: string[], text: string, options?: ChatSendOptions): Promise<ChatMessageEntry> {
+    // A post's options pass type checks here, but a direct message is no Chat bot card.
+    rejectCardOptions(options);
     const attachments = sendAttachments(options);
     return postedEntry(this.ctx, await queueDirectMessage(this.ctx, people, text, attachments));
   }
@@ -1426,9 +1536,9 @@ class ChatSpaceImpl extends ChatRpcTarget implements ChatSpace {
     return membership;
   }
 
-  async post(text: string, options?: ChatSendOptions): Promise<ChatMessageEntry> {
+  async post(text: string, options?: ChatPostOptions): Promise<ChatMessageEntry> {
     const attachments = sendAttachments(options);
-    return postedEntry(this.ctx, await queueChatMessage(this.ctx, this.#spaceName, text, { attachments }));
+    return postedEntry(this.ctx, await queueChatMessage(this.ctx, this.#spaceName, text, { attachments, options }));
   }
 
   async subscribeNewMessages(hook: RpcStub<ChatMessageHookTarget>, options: ChatSubscribeOptions = {}): Promise<void> {
@@ -1479,11 +1589,11 @@ class ChatThreadImpl extends ChatRpcTarget implements ChatThread {
       thread.spaceName);
   }
 
-  async post(text: string, options?: ChatSendOptions): Promise<ChatMessageEntry> {
+  async post(text: string, options?: ChatPostOptions): Promise<ChatMessageEntry> {
     const attachments = sendAttachments(options);
     const thread = resolveThread(this.ctx, this.#name);
     return postedEntry(this.ctx,
-      await queueChatMessage(this.ctx, thread.spaceName, text, { threadName: this.#name, attachments }));
+      await queueChatMessage(this.ctx, thread.spaceName, text, { threadName: this.#name, attachments, options }));
   }
 
   async subscribeNewMessages(hook: RpcStub<ChatMessageHookTarget>, options: ChatSubscribeOptions = {}): Promise<void> {
@@ -1553,7 +1663,7 @@ class ChatMessageImpl extends ChatRpcTarget implements ChatMessage {
     return this.#read();
   }
 
-  async reply(text: string, options?: ChatSendOptions): Promise<ChatMessageEntry> {
+  async reply(text: string, options?: ChatPostOptions): Promise<ChatMessageEntry> {
     const attachments = sendAttachments(options);
     const info = await this.#read();
     requireKnownThread(this.ctx, this.#name);
@@ -1561,11 +1671,15 @@ class ChatMessageImpl extends ChatRpcTarget implements ChatMessage {
       throw new Error(
         "This conversation does not support threaded replies; send a new message instead.");
     }
-    return postedEntry(this.ctx,
-      await queueChatMessage(this.ctx, info.spaceId, text, { threadName: info.threadId, attachments }));
+    // A reply to a question asked of the app settles that question's note alone; one to a pending
+    // message, whose provisional ID names no question, settles none.
+    return postedEntry(this.ctx, await queueChatMessage(this.ctx, info.spaceId, text, {
+      threadName: info.threadId, attachments, replyToMessage: info.id, options,
+    }));
   }
 
   async edit(text: string): Promise<void> {
+    if (this.ctx.app) throw new Error("Not available on a Chat bot connection.");
     const body = validateMessageText(text);
     const current = await this.#read();
     if (current.sender?.id !== this.ctx.self.id) {
@@ -1615,6 +1729,7 @@ class ChatMessageImpl extends ChatRpcTarget implements ChatMessage {
   }
 
   async addReaction(emoji: string): Promise<void> {
+    if (this.ctx.app) throw new Error("Not available on a Chat bot connection.");
     const name = this.#committed("reacted to");
     const value = validateChatEmoji(emoji);
     // Reading the message both runs the private-message check — reactions.create never reads the
@@ -1634,6 +1749,7 @@ class ChatMessageImpl extends ChatRpcTarget implements ChatMessage {
   }
 
   async removeReaction(emoji: string): Promise<void> {
+    if (this.ctx.app) throw new Error("Not available on a Chat bot connection.");
     const name = this.#committed("reacted to");
     const value = validateChatEmoji(emoji);
     // Same as addReaction: the read is the private-message check.
@@ -1728,33 +1844,52 @@ class ChatHookDeliveryImpl extends RpcTarget implements ChatHookDelivery {
   constructor(
     private readonly params: ChatHookParams,
     private readonly context: (approvalQueue: RpcStub<ApprovalQueue>) => Promise<ChatContext>,
+    /**
+     * Whether a Chat bot question may still be handed over, having its status shown if so (see
+     * ChatHookDriver.startQuestion()).
+     */
+    private readonly startQuestion: (queuedFor: ChatAppQuestion, messageName: string, credentialsId?: string) => Promise<boolean>,
+    /** Drop a Chat bot question's status message if its hook is gone (see ChatHookDriver.dropIfSuperseded()). */
+    private readonly dropIfSuperseded: (queuedFor: ChatAppQuestion, messageName?: string) => Promise<void>,
   ) {
     super();
   }
 
   async deliver(callback: RpcStub<ChatMessageHookTarget>, approvalQueue: RpcStub<ApprovalQueue>,
-                raw: ChatMessageRaw): Promise<void> {
+                raw: ChatHookMessage): Promise<void> {
     const { spaceName, threadName } = this.params;
-    const ctx: ChatContext = {
-      ...await this.context(approvalQueue),
-      boundSpace: spaceName,
-      ...(threadName !== undefined ? { boundThread: threadName } : {}),
-    };
-    const info = chatMessageInfoFromRaw(raw);
-    requireMessageInScope(ctx, info);
-    const message = new ChatMessageImpl(ctx, info.id);
-    const conversation = threadName === undefined
-      ? new ChatSpaceImpl(ctx, spaceName)
-      : new ChatThreadImpl(ctx, threadName);
+    const info = { ...chatMessageInfoFromRaw(raw), ...(raw.prompt !== undefined ? { prompt: raw.prompt } : {}) };
+    let message: ChatMessageImpl | undefined;
+    let conversation: ChatSpaceImpl | ChatThreadImpl | undefined;
+    let handedOver = false;
     try {
+      const ctx: ChatContext = {
+        ...await this.context(approvalQueue),
+        boundSpace: spaceName,
+        ...(threadName !== undefined ? { boundThread: threadName } : {}),
+      };
+      requireMessageInScope(ctx, info);
+      message = new ChatMessageImpl(ctx, info.id);
+      conversation = threadName === undefined
+        ? new ChatSpaceImpl(ctx, spaceName)
+        : new ChatThreadImpl(ctx, threadName);
       await observe(ctx, "Receive a new Google Chat message",
         `Read a new message from ${userLabel(info.sender)} in ${threadName ?? spaceName}, ` +
         "including its text, quoted message, cards, buttons, attachments, and reactions.",
         spaceSubresources([spaceName]));
+      // Not a Chat bot question asked before the app was removed from the conversation, nor one
+      // whose hook was dropped or whose owner left while the firing was authorized.
+      if (raw.queuedFor && !await this.startQuestion(raw.queuedFor, info.id, ctx.app?.credentialsId)) return;
+      handedOver = true;
     } catch (error) {
-      message[Symbol.dispose]();
-      conversation[Symbol.dispose]();
+      // Not retried once its hook was replaced meanwhile (see HookRegistry.remove()).
+      if (raw.queuedFor) await this.dropIfSuperseded(raw.queuedFor, raw.name).catch(() => {});
       throw error;
+    } finally {
+      if (!handedOver) {
+        message?.[Symbol.dispose]();
+        conversation?.[Symbol.dispose]();
+      }
     }
     await callback.receiveMessage({ info, message, conversation });
   }
@@ -1772,27 +1907,169 @@ export class GoogleChatGatekeeperImpl
   /** Conversation setups in flight by who they are with: two applied at once would make two group chats. */
   #settingUp = new SingleFlight();
   #spaceWrites = new SpaceWritePacer();
+  /** On a Chat bot connection, the credentials generation the cached token was checked under. */
+  #tokenCredentialsId?: string;
+  /**
+   * On a Chat bot connection, refuses once a reconnect replaced the credentials the token was
+   * checked under, or their grant is lost (see UserAccount.getGrantedCredentialsId()): neither a
+   * retry with a token already in hand, nor an answer it got, nor a read awaiting authorization
+   * reaches the gadget then.
+   */
+  #checkCredentials = async (): Promise<void> => {
+    const granted = await this.#account().getGrantedCredentialsId(GOOGLE_CHAT_APP_SPACE_RESOURCE.urlPattern);
+    if (granted !== this.#tokenCredentialsId) throw new Error(CREDENTIALS_CHANGED);
+  };
   #tokens = new AccessTokenCache(async opts => {
-    const account = this.ctx.exports.UserAccount.get(
-      this.ctx.exports.UserAccount.idFromString(this.ctx.props.userObjectId));
-    let token = await account.getAccessToken(opts);
+    const account = this.#account();
+    // A Chat bot connection holds only while its account still grants it, from the grant's check
+    // until the token's owner is confirmed: a reconnect meanwhile installs new credentials.
+    let credentialsId: string | undefined;
+    const load = async (request?: AccessTokenRequest) => {
+      if (!this.ctx.props.app) return await account.getAccessToken(request);
+      const snapshot = await account.getGrantedCredentialSnapshot([GOOGLE_CHAT_APP_SPACE_RESOURCE.urlPattern], request);
+      credentialsId ??= snapshot.credentialsId;
+      if (snapshot.credentialsId !== credentialsId) throw new Error(CREDENTIALS_CHANGED);
+      return snapshot.token;
+    };
+    // Bounded, so that a stalled Google holds no delivery, nor the driver's alarm behind it.
+    const signal = AbortSignal.timeout(this.profileTimeoutMs());
+    let token = await untilAborted(load(opts), signal);
     // Every newly loaded token is checked before either Chat or People can use it, including a
     // refresh on a live session. A reconnect must never silently change this binding's authority.
     const profile = await getGoogleAccountProfile(async retry => {
-      if (retry) token = await account.getAccessToken(retry);
+      if (retry) token = await untilAborted(load(retry), signal);
       return token.token;
-    });
+    }, { signal });
+    if (credentialsId !== undefined && await account.getCredentialsId() !== credentialsId) {
+      throw new Error(CREDENTIALS_CHANGED);
+    }
     const pinned = this.ctx.storage.kv.get<string>("chat:accountSubject");
     if (pinned !== undefined && pinned !== profile.sub) {
       throw new Error("This Google Chat binding belongs to a different Google account. Reconnect the original account.");
     }
     if (pinned === undefined) this.ctx.storage.kv.put("chat:accountSubject", profile.sub);
     this.#self = { id: `users/${profile.sub}`, ...(profile.name ? { name: profile.name } : {}), type: "human" };
+    this.#tokenCredentialsId = credentialsId;
     return token;
   });
 
-  #api(): ChatApi {
-    return new ChatApi(opts => this.#tokens.get(opts));
+  /** PROFILE_TIMEOUT_MS, which a test may shorten. */
+  protected profileTimeoutMs(): number {
+    return PROFILE_TIMEOUT_MS;
+  }
+
+  /** The connected person's Google account. */
+  #account() {
+    return this.ctx.exports.UserAccount.get(this.ctx.exports.UserAccount.idFromString(this.ctx.props.userObjectId));
+  }
+
+  /** The connected person's client, `signal` aborting its requests. */
+  #api(signal?: AbortSignal): ChatApi {
+    return new ChatApi(async opts => {
+      // A Chat bot connection's cached token serves only while its account's credentials are still
+      // those it was checked under; after a reconnect it is loaded afresh, checking the grant again.
+      if (this.ctx.props.app && !opts?.reloadStored &&
+          await this.#account().getCredentialsId() !== this.#tokenCredentialsId) {
+        return this.#tokens.get({ ...opts, reloadStored: true });
+      }
+      return this.#tokens.get(opts);
+    }, signal, this.ctx.props.app && this.#checkCredentials);
+  }
+
+  /**
+   * The Chat app's own client, through which a Chat bot connection writes. Refuses once the
+   * deployment's Chat app is switched off, which stops every existing bot connection. `signal`
+   * aborts its requests and the token exchanges they start.
+   */
+  #appApi(signal?: AbortSignal): ChatApi {
+    if (!chatAppConfigured(this.env)) throw new Error("The Cloudflare OS Chat app is not configured on this deployment.");
+    return new ChatApi(chatAppTokens(this.env, signal), signal);
+  }
+
+  /**
+   * Whether the connected person `self` has joined `spaceName` (see isJoinedOwner()), failing once
+   * Google takes too long to say.
+   */
+  async #hasJoined(self: ChatUser, spaceName: string): Promise<boolean> {
+    const signal = AbortSignal.timeout(this.profileTimeoutMs());
+    // Raced as well as aborted, so that loading a token is bounded too.
+    return untilAborted(isJoinedOwner(this.#appApi(signal), this.#api(signal), spaceName, self.id), signal);
+  }
+
+  /**
+   * Refuses when another person's gadgets already answer as the Chat app in `spaceName`, unless
+   * they no longer can (see ChatHookDriver.appOwner()). With `probe` false, asks Google nothing:
+   * whoever's gadgets are registered there now answer for it.
+   */
+  async #requireAppOwner(spaceName: string, suffix = "", probe = true): Promise<void> {
+    const { userObjectId } = this.ctx.props;
+    const owner = await this.ctx.exports.ChatHookDriver.getByName(spaceName).appOwner(probe ? userObjectId : undefined);
+    if (owner !== undefined && owner !== userObjectId) throw new Error(ANOTHER_OWNER + suffix);
+  }
+
+  /** This connection's own id, minted on first use: its hooks' keys change with every bind. */
+  #connectionId(): string {
+    let id = this.ctx.storage.kv.get<string>("chat:connectionId");
+    if (id === undefined) {
+      id = crypto.randomUUID();
+      this.ctx.storage.kv.put("chat:connectionId", id);
+    }
+    return id;
+  }
+
+  /**
+   * The Chat bot connection's conversation as the Chat app sees it, with the connected user,
+   * refusing one the app may not answer in for them: one the app is not in, a DM that is not theirs
+   * with the app, or a conversation they are not in or that admits people outside their
+   * organization, or where someone else's gadgets already answer.
+   */
+  async #requireAppSpace(): Promise<{ space: ChatSpaceRaw; self: ChatUser }> {
+    const appApi = this.#appApi();
+    const boundSpace = this.#boundSpaceName()!;
+    const self = await this.#getSelf();
+    let space: ChatSpaceRaw;
+    try {
+      space = await appApi.getRawSpace(boundSpace);
+    } catch (error) {
+      if (error instanceof ChatApiError && (error.status === 403 || error.status === 404)) {
+        throw new Error("Add the Cloudflare OS app to this conversation in Google Chat, then connect again.", { cause: error });
+      }
+      throw error;
+    }
+    if (space.spaceType === "DIRECT_MESSAGE") {
+      if ((await appApi.findDirectMessage(self.id))?.id !== boundSpace) {
+        throw new Error("This is not your direct message with the Cloudflare OS app.");
+      }
+    } else {
+      if (space.externalUserAllowed === true) {
+        throw new Error("This conversation allows people outside your organization, so a gadget can't answer in it.");
+      }
+      if (!await this.#hasJoined(self, boundSpace)) throw new Error("You are not a member of this conversation.");
+    }
+    await this.#requireAppOwner(boundSpace);
+    return { space, self };
+  }
+
+  /**
+   * Refuses, each refusal ending in `suffix`, unless the Chat app may still write in `spaceName` for
+   * the connected person `self`: their account is still connected and grants this connection,
+   * nobody else's gadgets answer there, and they are still in it.
+   */
+  async #requireAppAuthority(self: ChatUser, spaceName: string, suffix: string): Promise<void> {
+    // Who they are, and whether another person's gadgets still hold the conversation, are asked of
+    // Google first, so that whether they are in it is the last answer it gives; then, asking it
+    // nothing, that nobody else's gadgets took the conversation over meanwhile and that their
+    // credentials, and the grant they carry, held.
+    await this.#getSelf();
+    const credentialsId = this.#tokenCredentialsId;
+    await this.#requireAppOwner(spaceName, suffix);
+    if (!await this.#hasJoined(self, spaceName)) {
+      throw new Error(`The person who connected this gadget is no longer in this Google Chat conversation.${suffix}`);
+    }
+    await this.#requireAppOwner(spaceName, suffix, false);
+    const granted = await this.#account().getGrantedCredentialsId(GOOGLE_CHAT_APP_SPACE_RESOURCE.urlPattern);
+    if (granted === undefined) throw new Error(GRANT_LOST + suffix);
+    if (granted !== credentialsId) throw new Error(CREDENTIALS_CHANGED + suffix);
   }
 
   #boundSpaceName(): string | undefined {
@@ -1831,6 +2108,24 @@ export class GoogleChatGatekeeperImpl
         tsType: "ChatSession",
       };
     }
+    const { app } = this.ctx.props;
+    if (app) {
+      const { space, self } = await this.#requireAppSpace();
+      // An unnamed group chat is named after its people, as on any Chat connection.
+      const spaceTitle = space.spaceType === "DIRECT_MESSAGE" ? "Direct message with Cloudflare OS"
+        : space.displayName || (await describeConversation(
+          this.#api(), chatSpaceInfoFromRaw(space), self.id)).name || "Google Chat conversation";
+      // The Workshop keeps the connection once this answers: not one disconnected meanwhile.
+      await this.#checkCredentials();
+      return {
+        url: space.spaceUri ?? `https://chat.google.com/room/${chatSpaceId(boundSpace)}`,
+        title: `${spaceTitle} (bot: ${app.displayName})`,
+        snippet: `Answers in Google Chat as the Cloudflare OS app, signed "${app.displayName}".`,
+        suggestedBindingName: "GOOGLE_CHAT_BOT",
+        tsType: "ChatSpace",
+        hookTsType: "ChatMessageHook",
+      };
+    }
     const api = this.#api();
     const space = await api.getSpace(boundSpace);
     const info = needsDescription(space)
@@ -1851,10 +2146,21 @@ export class GoogleChatGatekeeperImpl
         maxProviderPagesPerCall: 3,
       }).next() ?? [];
       if (!first) throw new Error("This Google Chat thread has no messages this account can see.");
+      const { threadId } = chatThreadParts(boundThread);
+      const rootText = first.text.trim();
+      let title = `Thread in ${spaceTitle}`;
+      if (!first.isReply && rootText) title = `${spaceTitle}: ${previewText(rootText, 80)}`;
+      else if (!first.isReply && first.cards.length > 0) {
+        // A root a Chat app posted only cards in, as the Cloudflare OS app posts its gadgets'
+        // messages, is named by its sender and its thread, never by anything its cards show, header
+        // and collapsed sections included: Workshop shows this title to people outside the
+        // conversation too.
+        const sender = first.sender?.name?.trim();
+        title = sender ? `${spaceTitle}: ${previewText(sender, 60)} (${threadId})` : `${title} (${threadId})`;
+      }
       return {
-        url: `https://chat.google.com/room/${chatSpaceId(boundSpace)}/${chatThreadParts(boundThread).threadId}`,
-        title: first.isReply || !first.text.trim()
-          ? `Thread in ${spaceTitle}` : `${spaceTitle}: ${previewText(first.text, 80)}`,
+        url: `https://chat.google.com/room/${chatSpaceId(boundSpace)}/${threadId}`,
+        title,
         snippet: `Google Chat thread in ${spaceTitle}`,
         suggestedBindingName: "GOOGLE_CHAT_THREAD",
         tsType: "ChatThread",
@@ -1875,8 +2181,14 @@ export class GoogleChatGatekeeperImpl
     return CHAT_TYPES_CODE;
   }
 
+  /**
+   * A Chat bot connection lists both of its kinds, whether or not its conversation threads now: which
+   * one a send is (see queueChatMessage()) follows the conversation's threading, which Google can
+   * turn on in an existing DM or group chat, and asking Google here would fail the Workshop's list
+   * of every connection's kinds whenever it failed.
+   */
   async getAutoApprovableActions(): Promise<ActionKind[]> {
-    return AUTO_APPROVABLE_ACTIONS;
+    return this.ctx.props.app ? [APP_REPLY_ACTION, APP_POST_ACTION] : AUTO_APPROVABLE_ACTIONS;
   }
 
   async startSession(
@@ -1905,12 +2217,27 @@ export class GoogleChatGatekeeperImpl
 
   [restore](params: ChatHookParams): ChatHookDelivery {
     return new ChatHookDeliveryImpl(params,
-      async approvalQueue => this.#context(await this.#getSelf(), approvalQueue));
+      async approvalQueue => this.#context(await this.#getSelf(), approvalQueue),
+      (queuedFor, messageName, credentialsId) =>
+        this.ctx.exports.ChatHookDriver.getByName(params.spaceName).startQuestion(queuedFor, messageName, credentialsId),
+      (queuedFor, messageName) =>
+        this.ctx.exports.ChatHookDriver.getByName(params.spaceName).dropIfSuperseded(queuedFor, messageName));
   }
 
   /** What every capability of this connection shares, over one approval queue. */
   #context(self: ChatUser, approvalQueue: RpcStub<ApprovalQueue>): ChatContext {
     const boundSpace = this.#boundSpaceName();
+    const { app } = this.ctx.props;
+    // Before the queue is duplicated, so that an app switched off leaves no duplicate behind.
+    const ownerName = self.name?.replace(/\s+/g, " ").trim() || undefined;
+    const appContext: ChatContext["app"] = app && {
+      api: this.#appApi(), ...(ownerName ? { ownerName } : {}),
+      displayName: app.displayName, connectionId: this.#connectionId(),
+      // The credentials `self` was confirmed under, read together with it.
+      credentialsId: this.#tokenCredentialsId, checkAccess: this.#checkCredentials,
+      queued: (spaceName, threadName, queuedAt, messageId, actionId) => this.#tellDriver(spaceName,
+        (driver, connectionId) => driver.queued(connectionId, threadName, queuedAt, messageId, actionId)),
+    };
     // A whole-account binding reaches what only the connected account may see (see addObserver),
     // so every read through it reports only the account, including nested capabilities and hooks.
     const queue = new SharedApprovalQueue(approvalQueue.dup(),
@@ -1923,6 +2250,7 @@ export class GoogleChatGatekeeperImpl
       ...(boundSpace !== undefined ? { boundSpace } : {}),
       subscribe: (spaceName, threadName, hook, options) =>
         this.#subscribe(queue, self, spaceName, threadName, hook, options),
+      ...(appContext ? { app: appContext } : {}),
     };
   }
 
@@ -1930,7 +2258,14 @@ export class GoogleChatGatekeeperImpl
     queue: SharedApprovalQueue, self: ChatUser, spaceName: string, threadName: string | undefined,
     hook: RpcStub<ChatMessageHookTarget>, options: ChatSubscribeOptions,
   ): Promise<void> {
-    if (!chatHooksConfigured(this.env)) {
+    const { app } = this.ctx.props;
+    let appSpace: ChatSpaceRaw | undefined;
+    if (app) {
+      // Its hook is told what is addressed to its gadget in the whole conversation, by the app.
+      if (threadName !== undefined) throw new Error("A Chat bot connection subscribes to its whole conversation.");
+      if (options.includeOwnMessages) throw new Error("includeOwnMessages is not available on a Chat bot connection.");
+      appSpace = (await this.#requireAppSpace()).space;
+    } else if (!chatHooksConfigured(this.env)) {
       throw new Error("Google Chat hooks are not configured on this deployment.");
     }
     const params: ChatHookParams = { spaceName, ...(threadName !== undefined ? { threadName } : {}) };
@@ -1941,8 +2276,26 @@ export class GoogleChatGatekeeperImpl
       authority: self.id,
       userObjectId: this.ctx.props.userObjectId,
       ...(options.includeOwnMessages ? { includeOwnMessages: true } : {}),
+      ...(app ? {
+        app: {
+          connectionId: this.#connectionId(), slug: chatBotSlug(app.displayName), displayName: app.displayName,
+          ...(appSpace?.spaceType === "DIRECT_MESSAGE" ? { dm: true } : {}),
+        },
+      } : {}),
       delivery,
     } });
+    if (app) {
+      await queue.bindHook(controller, hook, {
+        title: "Answer in Google Chat as the Cloudflare OS app",
+        description: `Call this hook with each message that @mentions the Cloudflare OS app in ${spaceName}, ` +
+          "or is sent to it directly there, from anyone in that conversation. It can read that conversation " +
+          `as you and queue replies as the app, signed "${app.displayName}", for approval. While a question ` +
+          `waits, the app also posts and updates a public status message there, signed "${app.displayName}", ` +
+          "saying it is thinking, still working, waiting for your approval, sending, or was not allowed to post, " +
+          "without asking you.",
+      });
+      return;
+    }
     const where = threadName ?? spaceName;
     const watched = threadName === undefined ? "conversation" : "thread";
     const delivered = options.includeOwnMessages
@@ -1961,7 +2314,19 @@ export class GoogleChatGatekeeperImpl
     if (!action) throw new Error(`Unknown pending Google Chat action: ${actionId}`);
     store.markSubmitted(actionId);
     await this.#exclusively(actionId, async () => {
-      const revert = await this.#perform(store, actionId, action, await this.#getSelf());
+      let revert: ChatRevertInfo;
+      try {
+        revert = await this.#perform(store, actionId, action, await this.#getSelf());
+      } catch (error) {
+        // The post waits for approval again, as the action does, so its questions' status
+        // messages no longer wait on it being sent.
+        if (this.ctx.props.app && action.type === "sendMessage") {
+          const threadName = action.threadName === undefined ? undefined : store.threadName(action.threadName);
+          await this.#tellDriver(action.spaceName, (driver, connectionId) =>
+            driver.applyFailed(connectionId, threadName, action.submittedAt, action.replyToMessage, actionId));
+        }
+        throw error;
+      }
       store.setRevert(actionId, revert);
       store.remove(actionId);
     });
@@ -2013,7 +2378,9 @@ export class GoogleChatGatekeeperImpl
     action: ChatAction,
     self: ChatUser,
   ): Promise<ChatRevertInfo> {
-    const api = this.#api();
+    const { app } = this.ctx.props;
+    // A Chat bot connection writes only as the Chat app, which may undo only its own messages.
+    const api = app ? this.#appApi() : this.#api();
     const scope = { store, boundSpace: this.#boundSpaceName(), boundThread: this.#boundThreadName() };
     const retried = store.wasAttempted(actionId);
     const readTarget = (name: string) => api.getMessage(name).catch((error: unknown) => {
@@ -2028,6 +2395,25 @@ export class GoogleChatGatekeeperImpl
         const threadName = action.threadName === undefined
           ? undefined : resolveThread(scope, action.threadName).name;
         requireInScope(scope, action.spaceName);
+        // Approved, so its questions no longer wait on their owner, however long Google takes. A
+        // thread not yet created, which this send then refuses, holds no question.
+        if (app) {
+          await this.#tellDriver(action.spaceName, (driver, connectionId) =>
+            driver.applying(connectionId, threadName, action.submittedAt, action.replyToMessage, actionId));
+        }
+        // A Chat bot connection writes as the app, so each upload and each attempt at the post
+        // checks just before it goes out that the app may still write here for this person.
+        const appAuthority = app && (async (mayHavePosted: boolean) => {
+          try {
+            await this.#requireAppAuthority(self, action.spaceName, " Deny this message.");
+          } catch (error) {
+            if (!(error instanceof Error)) throw error;
+            // Refused before anything went out. After an attempt whose outcome is unknown, though, a
+            // failed check must not read as Google refusing the post, which would clear the attempt mark.
+            throw mayHavePosted ? new Error(error.message, { cause: error })
+              : new UnsentWriteError(error.message, { cause: error });
+          }
+        });
         if (threadName && pendingThreadActionId(threadName) !== undefined) {
           throw new Error("Send the thread's root message before its replies.");
         }
@@ -2042,6 +2428,10 @@ export class GoogleChatGatekeeperImpl
               ? await earlierPost(api, store, actionId, action.spaceName, action) : undefined,
           };
         const needsThread = threadName !== undefined || action.startsThread === true;
+        // A Chat bot connection posts only cards, every one of its sends queued with its card.
+        const { card } = action;
+        if (app && !card) throw new Error("This Chat bot reply is missing its card payload. Deny this message.");
+        const payload = card ? sendCard({ ...action, card }) : { text: action.text };
         const post = async () => {
           if (store.filesReleased(actionId)) {
             throw new Error("This message's files were cleared to make room for later messages, since its " +
@@ -2051,7 +2441,7 @@ export class GoogleChatGatekeeperImpl
           // the post checks who is in the conversation once its token is in hand, just before it
           // goes out. Google has no create that holds only while the members are unchanged, so
           // someone added between the check and the request still receives it.
-          const exactAudience = recipients && (async (mayHavePosted: boolean) => {
+          const exactAudience = recipients ? (async (mayHavePosted: boolean) => {
             let exact: boolean;
             try {
               exact = await hasExactly(api, spaceName, recipients);
@@ -2072,7 +2462,11 @@ export class GoogleChatGatekeeperImpl
             // An attempt it refuses was never sent.
             if (!mayHavePosted) throw new UnsentWriteError(audienceChanged(retried));
             throw new Error(audienceChanged(true));
-          });
+          }) : undefined;
+          const beforeSend = async (mayHavePosted: boolean) => {
+            await appAuthority?.(mayHavePosted);
+            await exactAudience?.(mayHavePosted);
+          };
           // Uploads go to the conversation the message is posted to. Google is expected not to show
           // one until a message attaches it, though no live conversation has confirmed that yet, so
           // one a lost response leaves behind is simply uploaded again.
@@ -2082,20 +2476,20 @@ export class GoogleChatGatekeeperImpl
             attachments.push(await this.#spaceWrites.run(spaceName, () => api.uploadAttachment(
               spaceName, { filename, mimeType, content },
               // An upload posts nothing, so each of its attempts is checked as a first one.
-              exactAudience ? { beforeSend: () => exactAudience(false) } : {})));
+              { beforeSend: () => beforeSend(false) })));
           }
           // A send with files waits its turn for its post as for its uploads; any other send only notes it.
           const { id } = await this.#spaceWrites[attachments.length > 0 ? "run" : "note"](spaceName,
             // The request id makes Chat itself idempotent, so a retry after a lost response returns
             // the message the first attempt created rather than posting a second one.
             () => store.attemptWrite(actionId, () => api.createMessage(spaceName, {
-              text: action.text,
+              ...payload,
               ...(threadName !== undefined ? { threadName } : {}),
               ...(attachments.length > 0 ? { attachments } : {}),
             }, {
               requestId: action.requestId,
               messageId: clientMessageId(action),
-              ...(exactAudience ? { beforeSend: exactAudience } : {}),
+              beforeSend,
             })));
           // A replayed create echoes the request, not the message Chat stored.
           return readTarget(id);
@@ -2125,6 +2519,13 @@ export class GoogleChatGatekeeperImpl
         }
         store.setSentMessage(actionId, created);
         store.rebaseEdits(spaceName, created.id, action.text, created.formattedText);
+        // Its time, when Google gave one, and when the gadget queued it, tell the questions it
+        // answered from those asked since.
+        if (app) {
+          const replyTime = created.createdAt.valueOf() || undefined;
+          await this.#tellDriver(spaceName, (driver, connectionId) =>
+            driver.answered(connectionId, threadName, replyTime, action.submittedAt, action.replyToMessage, actionId));
+        }
         return { type: "sentMessage", messageName: created.id };
       }
       case "updateMessage": {
@@ -2194,9 +2595,34 @@ export class GoogleChatGatekeeperImpl
     // Later actions in the same conversation were written against a simulation that included
     // this one, so the gadget has to start again.
     const restart = store.hasLaterInSpace(actionId, chatActionSpaceName(action));
-    if (action.type === "sendMessage" && store.wasAttempted(actionId)) store.markWithdrawnAttempt(actionId);
+    const attempted = action.type === "sendMessage" && store.wasAttempted(actionId);
+    if (attempted) store.markWithdrawnAttempt(actionId);
     store.remove(actionId);
+    if (this.ctx.props.app && action.type === "sendMessage") {
+      const threadName = action.threadName === undefined ? undefined : store.threadName(action.threadName);
+      const messageName = `${action.spaceName}/messages/${clientMessageId(action)}`;
+      // A question asked after the gadget queued this post is not one it was denied for.
+      await this.#tellDriver(action.spaceName, (driver, connectionId) => attempted
+        ? driver.withdrawn(connectionId, threadName, messageName, action.submittedAt, action.replyToMessage, actionId)
+        : driver.declined(connectionId, threadName, action.submittedAt, action.replyToMessage, actionId));
+    }
     return restart ? { restart } : undefined;
+  }
+
+  /**
+   * Tell the conversation's driver, by `tell`, that a post of this Chat bot connection's was
+   * queued for approval, is being sent, failed to be sent, was sent, or was denied, so that it
+   * updates the status messages of the questions the post answers there (see
+   * ChatHookDriver.answered()). Best effort: the post's outcome stands either way.
+   */
+  async #tellDriver(spaceName: string,
+                    tell: (driver: DurableObjectStub<ChatHookDriver>, connectionId: string) => Promise<unknown>,
+  ): Promise<void> {
+    try {
+      await tell(this.ctx.exports.ChatHookDriver.getByName(spaceName), this.#connectionId());
+    } catch (error) {
+      logger.warn("failed to update the Chat app's notes on a question", { event: "chat.app.note.failed", error });
+    }
   }
 
   async revertAction(actionId: number): Promise<RevertResult> {
@@ -2210,7 +2636,12 @@ export class GoogleChatGatekeeperImpl
     }
     return this.#exclusively(actionId, async () => {
       try {
-        const result = await undo(this.#api(), this.#spaceWrites, await this.#getSelf(), info);
+        const self = await this.#getSelf();
+        const { app } = this.ctx.props;
+        // The app deletes with its own credentials, only while it may still write here for this
+        // person, which each attempt at the delete checks just before it goes out.
+        const result = await undo(app ? this.#appApi() : this.#api(), this.#spaceWrites, self, info,
+          app && (() => this.#requireAppAuthority(self, this.#boundSpaceName()!, "")));
         if (result) return result;
       } catch (error) {
         if (!isChatMessageGone(error)) throw error;

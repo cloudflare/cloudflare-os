@@ -88,13 +88,15 @@ export class HookRegistry<Hook extends RpcTarget, Message, Registration> {
 
   /**
    * @param kv The driver's `ctx.storage.kv`.
-   * @param onDrop Called once for each message dropped after repeated delivery failures.
+   * @param onDrop Called once for each message dropped after repeated delivery failures, with its
+   * hook's key and the id it was queued under.
    * @param screen Asked before a message's firing is started: resolve `false` to finish the message
    * without one. For a provider that can't narrow what it pushes to what a hook watches for, whose
    * every event would otherwise start a firing in each hook's workspace. A throw is retried, as a
    * delivery's is.
    */
-  constructor(kv: KvScannable, onDrop: () => void, screen?: Screen<Hook, Message, Registration>) {
+  constructor(kv: KvScannable, onDrop: (key: string, messageId: string) => void,
+              screen?: Screen<Hook, Message, Registration>) {
     this.#kv = kv;
     this.#screen = screen;
     this.#queue = new HookDeliveryQueue<Message>(kv, onDrop);
@@ -138,9 +140,9 @@ export class HookRegistry<Hook extends RpcTarget, Message, Registration> {
       ([key, registration]) => [key.slice(REGISTRATIONS.length), registration]);
   }
 
-  /** Queue `message` for hook `key`, as `HookDeliveryQueue.enqueue()` does. */
-  enqueue(key: string, messageId: string, message: Message, now: number): void {
-    this.#queue.enqueue(key, messageId, message, now);
+  /** Queue `message` for hook `key`, as `HookDeliveryQueue.enqueue()` does, answering whether it was queued. */
+  enqueue(key: string, messageId: string, message: Message, now: number): boolean {
+    return this.#queue.enqueue(key, messageId, message, now);
   }
 
   /**

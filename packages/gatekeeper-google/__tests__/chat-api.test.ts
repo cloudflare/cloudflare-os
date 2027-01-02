@@ -476,6 +476,8 @@ describe("Chat response mapping", () => {
               { chipList: { chips: [
                 { label: "Docs", onClick: { openLink: { url: "https://example.com/docs" } } },
                 { label: "Archive", disabled: true, onClick: { openLink: { url: "https://example.com/archive" } } },
+                // Does nothing on a click: text the card shows, as a Chat bot reply's notice is.
+                { label: "As of 10:00", disabled: true },
               ] } },
               { columns: { columnItems: [{ widgets: [
                 { textParagraph: { text: "left" } },
@@ -493,7 +495,7 @@ describe("Chat response mapping", () => {
       }],
     });
     expect(info.cards).toEqual([{
-      text: "Hosts\nhost-1\nup\nleft\nslide",
+      text: "Hosts\nhost-1\nup\nAs of 10:00\nleft\nslide",
       links: [
         { label: "Docs", url: "https://example.com/docs" },
         { label: "Next", url: "https://example.com/next" },
@@ -512,6 +514,11 @@ describe("Chat response mapping", () => {
   ])("reports API thread support for %s / %s", (spaceType, spaceThreadingState, supported) => {
     expect(chatSpaceInfoFromRaw({name: "spaces/AAAA", spaceType, spaceThreadingState})
       .supportsThreads).toBe(supported);
+  });
+
+  it("reports thread support for a DM with an app that keeps conversations in threads", () => {
+    expect(chatSpaceInfoFromRaw({name: "spaces/DM", spaceType: "DIRECT_MESSAGE", sessionState: "THREAD"}).supportsThreads)
+      .toBe(true);
   });
 
   // A Drive-backed attachment has no Chat media reference, so it must never be advertised as
@@ -626,6 +633,23 @@ describe("Chat provider error handling", () => {
     const api = stubResponse(400, { error: { status: "INVALID_ARGUMENT" } });
     expect(await api.findDirectMessage("nobody@example.com")).toBeNull();
     expect(await api.getMembership("spaces/AAAA", "nobody@example.com")).toBeNull();
+  });
+
+  it.each([
+    { state: "JOINED", joined: true },
+    { state: "MEMBERSHIP_STATE_UNSPECIFIED", joined: false },
+    { state: undefined, joined: false },
+    { state: "INVITED", joined: false },
+  ])("takes a membership stating $state as joined only when it says JOINED", async ({ state, joined }) => {
+    const api = stubResponse(200, { name: "spaces/AAAA/members/111", ...(state ? { state } : {}) });
+    expect(await api.isJoinedMember("spaces/AAAA", "users/111")).toBe(joined);
+  });
+
+  it("takes no membership as not joined, and fails on any other refusal", async () => {
+    await expect(stubResponse(404, { error: { status: "NOT_FOUND" } }).isJoinedMember("spaces/AAAA", "users/111"))
+      .resolves.toBe(false);
+    await expect(stubResponse(403, { error: { status: "PERMISSION_DENIED" } }).isJoinedMember("spaces/AAAA", "users/111"))
+      .rejects.toThrow(/members.get failed/);
   });
 
   it("batches People profile names, matching aliased responses by the requested name", async () => {

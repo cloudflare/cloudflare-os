@@ -590,6 +590,28 @@ describe("Chat identities", () => {
       .toMatchObject({title: `Send a Google Chat message to ${SPACE_NAME}`});
   });
 
+  it("refuses card options and blank text outside a Chat bot connection, queueing nothing", async () => {
+    const chat = chatHarness(chatBackend());
+    using space = await chat.session();
+    const refused = "Card options (heading, fields, notice, links, details) are only available on a Chat bot connection.";
+    for (const options of [
+      {notice: "Updated"},
+      {links: [{label: "Open", url: "https://example.com/"}]},
+      {heading: {title: "Standup"}},
+      {fields: [{label: "When", value: "Tue"}]},
+      {details: {text: "More"}},
+      // An empty list is still a card option that this connection cannot send.
+      {fields: []},
+      {links: []},
+    ]) {
+      await expect(Promise.resolve(space.post("hi", options))).rejects.toThrow(refused);
+    }
+    // A heading makes no blank text sendable here, as it does on a Chat bot connection.
+    await expect(Promise.resolve(space.post(" ", {heading: {title: "Standup"}})))
+      .rejects.toThrow("A message needs some text.");
+    expect((await chat.readQueue()).submissions).toEqual([]);
+  });
+
   it("admits an observer only when their own account can open the conversation", async () => {
     const backend = directMessage();
     const chat = chatHarness(backend);
@@ -1682,6 +1704,24 @@ describe("Google Chat thread capabilities", () => {
     expect(await chat.describe()).toMatchObject({title: "Thread in Project", tsType: "ChatThread"});
   });
 
+  it("titles a thread a Chat app's card started by its sender and the thread, never what the card shows", async () => {
+    const backend = chatBackend();
+    const root = {
+      ...threadMessage("root", "A", "2024-01-01T00:00:00Z"), text: "", sender: {name: "users/app", type: "BOT"},
+      cardsV2: [{cardId: "bot-reply", card: {header: {title: "Incident 7 postmortem"}, sections: [
+        {widgets: [{textParagraph: {text: "Deploy 42 is [done](https://ci.example/run?sig=secret)", textSyntax: "MARKDOWN"}}]},
+        {header: "Details", collapsible: true, uncollapsibleWidgetsCount: 0, widgets: [
+          {textParagraph: {text: "Private incident notes", textSyntax: "MARKDOWN"}},
+        ]},
+      ]}}],
+    };
+    backend.state.messages.push(root);
+    const chat = chatHarness(backend, undefined, "thread");
+    expect((await chat.describe()).title).toBe("Thread in Project (A)");
+    Object.assign(root.sender, {displayName: "Cloudflare OS"});
+    expect((await chat.describe()).title).toBe("Project: Cloudflare OS (A)");
+  });
+
   it("binds one thread as the whole session", async () => {
     const backend = chatBackend();
     backend.state.messages.push(
@@ -1934,6 +1974,16 @@ describe("Starting Google Chat conversations", () => {
     backend.state.members = ["100", BOB.id, "400"].map(joined);
     using account = await chat.account();
     await expect(Promise.resolve(account.sendDirectMessage(people, "hi"))).rejects.toThrow(error);
+    expect((await chat.readQueue()).submissions).toEqual([]);
+  });
+
+  it("refuses a Chat bot post's card options on a direct message rather than dropping them, queueing nothing", async () => {
+    const {chat} = accountChat();
+    using account = await chat.account();
+    // A post's options, which type-check as a direct message's.
+    const options = {attachments: [], notice: "Updated", links: [{label: "Open", url: "https://example.com/"}]};
+    await expect(Promise.resolve(account.sendDirectMessage([BOB.email], "hi", options)))
+      .rejects.toThrow("Card options (heading, fields, notice, links, details) are only available on a Chat bot connection.");
     expect((await chat.readQueue()).submissions).toEqual([]);
   });
 

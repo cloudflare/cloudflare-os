@@ -113,7 +113,7 @@ function backoffDelayMs(attempt: number, retryAfter: string | null): number {
  * `wait`, or a rejection with `signal`'s reason once it aborts, as an aborted fetch rejects. What
  * `wait` stands for is not stopped: a token being minted is still minted, for the next request.
  */
-function untilAborted<T>(wait: Promise<T>, signal: AbortSignal | null | undefined): Promise<T> {
+export function untilAborted<T>(wait: Promise<T>, signal: AbortSignal | null | undefined): Promise<T> {
   if (!signal) return wait;
   return new Promise<T>((resolve, reject) => {
     let stop = () => reject(signal.reason);
