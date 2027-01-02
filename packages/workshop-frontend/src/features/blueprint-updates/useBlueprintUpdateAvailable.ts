@@ -25,8 +25,8 @@ export const hasNewerRelease = (upstream: GadgetUpstream, blueprint: BlueprintMe
  * for a gadget built from scratch.
  *
  * The blueprint is read when the gadget's upstream changes, which includes the accept of an
- * update. Nothing announces a blueprint being republished, so one published while the workspace
- * stays open is not noticed until then.
+ * update, and again every minute while the tab is visible and when it is shown again. Nothing
+ * announces a blueprint being republished, so polling is what notices one.
  */
 export const useBlueprintUpdateAvailable = (
   publicApi: RpcStub<PublicApi>,
@@ -39,11 +39,19 @@ export const useBlueprintUpdateAvailable = (
   useEffect(() => {
     if (blueprintId === undefined || takenRelease === undefined) return
     let cancelled = false
-    publicApi.getBlueprint(blueprintId).then(
+    const read = () => publicApi.getBlueprint(blueprintId).then(
       blueprint => { if (!cancelled) setFollowed(blueprint) },
       err => { logRpcFailure('Failed to check a blueprint for updates:', err) },
     )
-    return () => { cancelled = true }
+    const readIfVisible = () => { if (document.visibilityState === 'visible') void read() }
+    void read()
+    document.addEventListener('visibilitychange', readIfVisible)
+    const timer = setInterval(readIfVisible, 60_000)
+    return () => {
+      cancelled = true
+      document.removeEventListener('visibilitychange', readIfVisible)
+      clearInterval(timer)
+    }
   }, [publicApi, blueprintId, takenRelease])
 
   // `followed` may still be the blueprint of the gadget selected before this one.
