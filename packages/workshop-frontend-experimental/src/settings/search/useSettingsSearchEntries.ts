@@ -5,6 +5,7 @@ import type { SettingsSection } from '../settingsSections'
 import { useModelSettings } from '../useModelSettings'
 import { usePreferenceSettings } from '../usePreferenceSettings'
 import { useProfileSettings } from '../useProfileSettings'
+import { useShareEmailSetting } from '../useShareEmailSetting'
 import { accountEntries } from './accountEntries'
 import { sectionEntries } from './sectionEntries'
 import { settingEntry } from './settingEntry'
@@ -31,6 +32,7 @@ export const useSettingsSearchEntries = (
   const preferences = usePreferenceSettings()
   const models = useModelSettings(enabled)
   const { defaultModel, quickModel } = modelChoiceSettings(models.state, models)
+  const shareEmails = useShareEmailSetting(enabled)
 
   const definitions: SettingDefinition[] = [
     profile.displayName,
@@ -42,6 +44,8 @@ export const useSettingsSearchEntries = (
     preferences.autoOpenOutputs,
     preferences.thinking,
     preferences.developerMode,
+    // Only where the deployment sends them, once read.
+    ...(shareEmails ? [shareEmails] : []),
   ]
   // What is reached for most, and what bothers someone enough to look for it: the model, the
   // theme, the animations. The model is there before its value is read.

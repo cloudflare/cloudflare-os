@@ -141,6 +141,8 @@ const EXPECTED: Record<string, ExpectedArea> = {
       "PREVIEW_FLAGSHIP_APP_ID",
       "PREVIEW_GITHUB_CLIENT_ID", "PREVIEW_GITHUB_CLIENT_SECRET", "PREVIEW_NAME", "PREVIEW_PR_NUMBER",
       "PREVIEW_WORKERS_DEV_HOST", "PREVIEW_WRANGLER", "SUPER_ADMINS", "VITE_BACKEND_HOST",
+      // Read by `run-dev-server.ts` to add the share email binding (see its comment there).
+      "SHARE_EMAIL_FROM", "SHARE_EMAIL_REDIRECT_TO", "SHARE_EMAIL_REMOTE",
       // Read by `vp/concurrency.ts` in the wrapper before `vp` starts, never inside a task.
       "VP_RUN_CONCURRENCY_LIMIT",
     ],

@@ -1091,6 +1091,19 @@ export interface AuthenticatedApi extends RpcTarget {
   setOwnCommitEmail(email: string | null): Promise<void>;
 
   /**
+   * Whether the user is emailed when someone adds them as a collaborator (see
+   * `setShareEmailsEnabled()`), or null when they can't be: the deployment sends no such emails,
+   * or the account has no email address to send them to.
+   */
+  getShareEmailsEnabled(): Promise<boolean | null>;
+
+  /**
+   * Turn on or off the email the user gets when someone adds them as a collaborator. On until
+   * turned off. Turning it off also drops those not yet sent.
+   */
+  setShareEmailsEnabled(enabled: boolean): Promise<void>;
+
+  /**
    * Find other users of this deployment by a case-insensitive substring of
    * their display name or id, for inviting collaborators. Excludes the caller
    * and every user named by `excludeIds`. Returns at most 10 records, earliest

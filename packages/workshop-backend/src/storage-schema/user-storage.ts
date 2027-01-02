@@ -12,6 +12,7 @@ import type {
 import { chatKey } from "./overseer-storage.js";
 import type { AccountDescription, GatekeeperUser } from "@gadgets/workshop-shared/gatekeeper";
 import type { DeviceSessionHandoff } from "../auth/device-session-handoff.js";
+import type { ShareInvite } from "../share-email.js";
 
 export type ConnectedAccountRecord = {
   id: number;
@@ -272,6 +273,23 @@ export type CloudflareBilling = {
   creditsUpdatedAt?: number;
 };
 
+/** One email about a share to this user (see `shareEmails`). */
+export type ShareEmailRecord = {
+  invite: ShareInvite;
+  /** When it was taken from the Overseer, which counts it against SHARE_EMAILS_PER_DAY. */
+  queuedAt: number;
+  /** When it was sent; absent until it is. */
+  sentAt?: number;
+  /**
+   * When it was dropped unsent (see setShareEmailsEnabled() and the revocations that drop one):
+   * kept from then only so that the same invite delivered again is not taken again.
+   */
+  droppedAt?: number;
+  /** Failed attempts to send it so far, and when to try again. */
+  attempts: number;
+  retryAt: number;
+};
+
 export function makeUserStorage(storage: DurableObjectStorage) {
   return createTypedStorage(storage, {
     collections: {
@@ -349,6 +367,12 @@ export function makeUserStorage(storage: DurableObjectStorage) {
       listingRevs: collection<{workspaceId: string; rev: number}>()({
         primaryKey: "workspaceId",
       }),
+      // Emails about shares to this user (see recordShareInvites()): those still to send, and,
+      // for a week after, those sent, so that neither one delivered again nor the same share given
+      // again is sent twice. New, so no version bump.
+      shareEmails: collection<ShareEmailRecord>()({
+        primaryKey: record => record.invite.id,
+      }),
     },
     singletons: {
       // AI Gateway billing state (selected account + cached balance) for the optional top-up flow;
@@ -391,6 +415,16 @@ export function makeUserStorage(storage: DurableObjectStorage) {
 
       // Exponentially decayed visit scores per workspace/output (see src/frecency.ts).
       visitScores: <Record<string, VisitScoreEntry>>{},
+
+      // Whether shares to this user are emailed (see AuthenticatedApi.setShareEmailsEnabled()).
+      shareEmailsEnabled: true,
+      // When the user last turned them on again (epoch ms; 0: never off). Shares given before then
+      // are not emailed, however late they reach this DO (see recordShareInvites()).
+      shareEmailsOnAt: 0,
+
+      // When each attempt in the last day to send a share email from this user's shares took its
+      // allowance (see takeShareEmailAllowance()).
+      shareEmailAllowance: <number[]>[],
 
       // Per-user free-tier daily LLM-call counter (only used when ENABLE_CLOUDFLARE_LIMITS is on).
       // Stores the current UTC day and the calls made that day; a stale `day` implicitly resets the

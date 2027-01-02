@@ -6,6 +6,7 @@ import { logRpcFailure } from "../../rpcErrors";
 import {
   browserPushEnabled, browserPushSupport, disableBrowserPush, enableBrowserPush,
 } from "./browserPush";
+import { useShareEmails } from "./useShareEmails";
 
 type Status = "loading" | "on" | "off" | "denied";
 
@@ -13,12 +14,16 @@ const readStatus = async (userId: string): Promise<Status> =>
   Notification.permission === "denied" ? "denied"
     : await browserPushEnabled(userId) ? "on" : "off";
 
-/** The profile page's notification settings: whether this browser shows push notifications. */
+/**
+ * The profile page's notification settings: whether this browser shows push notifications, and
+ * whether the user is emailed when something is shared with them, each where the deployment has it.
+ */
 export const NotificationSettings = () => {
   const { authenticatedApi, currentUser, isCurrentUserConfirmed } = useAuthenticatedApi();
   const publicKey = useServerConfig()?.webPushPublicKey;
   const toasts = useKumoToastManager();
   const support = browserPushSupport();
+  const shareEmails = useShareEmails();
   const [status, setStatus] = useState<Status>("loading");
   const [pending, setPending] = useState(false);
   // Mid-reconnect, currentUser can still be the previous account while the API is the next one's.
@@ -31,10 +36,11 @@ export const NotificationSettings = () => {
     return () => { cancelled = true; };
   }, [userId, publicKey, support]);
 
-  if (!publicKey || support === "unsupported") return null;
+  const showsBrowser = !!publicKey && support !== "unsupported";
+  if (!showsBrowser && shareEmails.enabled == null) return null;
 
   const toggle = async () => {
-    if (!userId) return;
+    if (!userId || !publicKey) return;
     setPending(true);
     try {
       if (status === "on") {
@@ -59,8 +65,8 @@ export const NotificationSettings = () => {
       <h2 className="px-1 text-[12px] font-medium uppercase tracking-[0.08em] text-kumo-inactive">
         Notifications
       </h2>
-      <div className="rounded-xl border border-kumo-line bg-kumo-base p-5">
-        {support === "supported" ? (
+      <div className="flex flex-col gap-5 rounded-xl border border-kumo-line bg-kumo-base p-5">
+        {showsBrowser && (support === "supported" ? (
           <div className="flex flex-col gap-2">
             <Switch
               label="Browser notifications"
@@ -83,6 +89,20 @@ export const NotificationSettings = () => {
               ? "On iPhone and iPad, notifications come from the Cloudflare OS app."
               : "Browser notifications aren't available on Android yet."}
           </p>
+        ))}
+        {shareEmails.enabled != null && (
+          <div className="flex flex-col gap-2">
+            <Switch
+              label="Emails about shares"
+              checked={shareEmails.enabled}
+              disabled={shareEmails.pending}
+              transitioning={shareEmails.pending}
+              onClick={() => void shareEmails.toggle()}
+            />
+            <p className="text-sm text-kumo-subtle">
+              Get an email when someone shares a workspace or gadget with you.
+            </p>
+          </div>
         )}
       </div>
     </section>
